@@ -10,6 +10,30 @@ VivaPad 是一个原生支持 **Windows、Linux、macOS** 的跨平台编辑器�
    - 收口时提交 1 个汇总 PR（正文包含 `Closes #123`），由 GitHub Actions 原生三端矩阵（Windows / Linux / macOS）执行自动化测试与三端构建校验。
 3. **Viva 框架边界**：保持 `go.mod` 中已固定的 Viva 版本稳定；除非阻塞核心跨平台功能且获用户明确同意，不在日常任务中频繁升级 Viva 依赖。
 
+## Viva dependency
+
+`go.mod` requires upstream `github.com/vivaui/viva v0.6.9`, but replaces it with
+`github.com/caichangqing1120/viva v0.6.1-0.20261127095051-9295ef07d6c4`
+(fork commit `9295ef07d6c4`). The replacement pins the tested VivaPad integration
+snapshot while retaining the upstream import path. Repository history records
+native clipboard/portability fixes (`df3581a`) and GTK/Fcitx integration fixes
+(`42dd739`) carried alongside upstream changes. The latest dependency update,
+`2035bc2`, records synchronization through upstream commit `0ec90b26`. These are
+local records, not a verification of the current upstream or fork branches.
+
+At an authorized milestone boundary, compare the pinned fork with upstream,
+merge the selected upstream changes into the fork, review the remaining VivaPad
+changes, and pin the resulting verified snapshot in `go.mod`/`go.sum`. Run the
+native Windows, Linux and macOS tests and desktop package builds before adopting
+it. Keep dependency updates batched and record the upstream commit being synced.
+
+Once all required fork changes have been merged upstream and included in an
+official upstream tag, update `require` to that tag, remove this `replace`, run
+`go mod tidy`, review the module diff, and repeat the same three-platform checks.
+TODO: confirm the exact remaining fork-only changes, their upstream merge status,
+and the first official tag containing them; local `go.mod` and Git history do not
+establish these facts.
+
 ## 验证分级
 
 ### 日常子任务验证（秒级）

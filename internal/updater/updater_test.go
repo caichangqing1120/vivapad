@@ -199,6 +199,21 @@ func TestCancelUpdateResumesAndNeverFallsBackOnCancel(t *testing.T) {
 	}
 }
 
+func TestSignedUpdateDoesNotOfferDowngrade(t *testing.T) {
+	// The fixture serves a valid, trusted 1.1.0 feed; only the installed version
+	// changes. Exercise semantic ordering as well as an already-current build.
+	for _, current := range []string{"1.1.0", "1.2.0", "1.10.0", "2.0.0"} {
+		t.Run(current, func(t *testing.T) {
+			fixture := newFixtureWithCurrent(t, "no patch", current)
+			candidate, err := fixture.engine.Check(t.Context())
+			if err != nil || candidate != nil || fixture.downloads.Load() != 0 || fixture.deltaRequests.Load() != 0 {
+				t.Fatalf("current %s, feed 1.1.0: candidate = %v, error = %v, full requests = %d, delta requests = %d",
+					current, candidate, err, fixture.downloads.Load(), fixture.deltaRequests.Load())
+			}
+		})
+	}
+}
+
 func TestInstallManagedExternallyDoesNotQuit(t *testing.T) {
 	fixture := newFixture(t, "no patch")
 	candidate, err := fixture.engine.Check(t.Context())
@@ -249,6 +264,11 @@ type updateFixture struct {
 }
 
 func newFixture(t *testing.T, mode string) *updateFixture {
+	t.Helper()
+	return newFixtureWithCurrent(t, mode, "1.0.0")
+}
+
+func newFixtureWithCurrent(t *testing.T, mode, current string) *updateFixture {
 	t.Helper()
 	publicKey, privateKey, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -313,7 +333,7 @@ func newFixture(t *testing.T, mode string) *updateFixture {
 	if mode == "tampered signature" {
 		sig[0] ^= 1
 	}
-	fixture.engine, err = New(t.TempDir(), "1.0.0", "stable", server.URL+"/latest.json", base64.StdEncoding.EncodeToString(publicKey), server.Client())
+	fixture.engine, err = New(t.TempDir(), current, "stable", server.URL+"/latest.json", base64.StdEncoding.EncodeToString(publicKey), server.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
