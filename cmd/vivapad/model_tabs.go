@@ -1,0 +1,212 @@
+package main
+
+import (
+	"errors"
+	"strconv"
+
+	"vivapad/internal/document"
+	"vivapad/internal/searchfiles"
+	"vivapad/internal/workspace"
+)
+
+func (state *model) closeTab(index int) {
+	closed := state.space.Documents[index]
+	if state.space.IsSoleBlankUntitled() && !state.isPinned(closed) {
+		return
+	}
+	if err := state.space.Close(index, false); errors.Is(err, workspace.ErrDirty) {
+		state.pendingClose = index
+	} else if err != nil {
+		state.notice = err.Error()
+	} else if len(state.space.Documents) == 1 && state.space.Documents[0] == closed {
+		return
+	} else {
+		state.recordClosed(closed)
+		state.releaseDocument(closed)
+		state.rebindClosedDocument(closed)
+	}
+}
+
+func (state *model) releaseDocument(doc *document.Document) {
+	state.releaseExternalWatch(doc)
+	delete(state.udlHighlights, doc)
+	state.releaseDocumentComposition(doc)
+	state.stopMonitor(doc)
+	if state.largeSearch != nil && state.largeSearch.doc == doc {
+		state.cancelLargeSearch()
+	}
+	if state.largeDragDoc == doc {
+		state.largeDrag, state.largeDragDoc = 0, nil
+	}
+	delete(state.largeViews, doc)
+	_ = doc.Close()
+	// A tab strip may not paint again while its view is hidden. Rebuild its
+	// scratch list on demand instead of keeping a closed document alive.
+	state.paneTabScratch = [2][]*document.Document{}
+	delete(state.tabHitIndices, doc)
+	for pane, anchor := range state.paneTabAnchor {
+		if anchor == doc {
+			state.paneTabAnchor[pane] = nil
+		}
+	}
+	delete(state.editors, doc)
+	delete(state.secondEditors, doc)
+	delete(state.paneOwner, doc)
+	delete(state.languages, doc)
+	delete(state.goHighlighters, doc)
+	delete(state.json5Highlighters, doc)
+	delete(state.innoHighlighters, doc)
+	delete(state.asn1Highlighters, doc)
+	delete(state.kixHighlighters, doc)
+	delete(state.csoundHighlighters, doc)
+	delete(state.rebolHighlighters, doc)
+	delete(state.avsHighlighters, doc)
+	delete(state.freeBasicHighlighters, doc)
+	delete(state.oscriptHighlighters, doc)
+	delete(state.pureBasicHighlighters, doc)
+	delete(state.gui4CliHighlighters, doc)
+	delete(state.txt2tagsHighlighters, doc)
+	delete(state.hollywoodHighlighters, doc)
+	delete(state.visualPrologHighlighters, doc)
+	delete(state.escriptHighlighters, doc)
+	delete(state.baanHighlighters, doc)
+	delete(state.serverPageHighlighters, doc)
+	delete(state.resourceHighlighters, doc)
+	delete(state.ansiBackgrounds, doc)
+	delete(state.bookmarks, doc)
+	delete(state.changeView, doc)
+	if state.noChangeNoticeDoc == doc {
+		state.retireNoChangeNotice("")
+	}
+	for pane := range state.multiSelections {
+		if state.multiSelections[pane].doc == doc {
+			state.multiSelections[pane] = multiSelectionState{}
+		}
+	}
+	delete(state.folded, doc)
+	delete(state.foldCache, doc)
+	delete(state.hiddenLines, doc)
+	delete(state.hiddenValue, doc)
+	delete(state.functionSymbols, doc)
+	if state.documentListAnchor == doc {
+		state.documentListAnchor = nil
+	}
+	for _, ids := range state.documentListRowIDs {
+		delete(ids, doc)
+	}
+	delete(state.windowsSelected, doc)
+	delete(state.windowsRowIDs, doc)
+	if state.windowsFocused == doc {
+		state.windowsFocused = nil
+	}
+	if state.functionPaintDoc == doc {
+		state.functionPaintDoc, state.functionPaintValue, state.functionPaintMode = nil, "", ""
+	}
+	delete(state.readOnly, doc)
+	delete(state.pinned, doc)
+	delete(state.tabColors, doc)
+	if state.altEditorGesture.doc == doc {
+		state.altEditorGesture = altEditorGesture{}
+	}
+	for pane := range state.selectAnchors {
+		if state.selectAnchors[pane].doc == doc {
+			state.selectAnchors[pane] = selectAnchor{}
+		}
+		if state.rectangles[pane].doc == doc {
+			state.rectangles[pane] = rectangleSelection{}
+		}
+		for _, transition := range state.rectangleHistory[pane] {
+			if transition.doc == doc {
+				state.rectangleHistory[pane] = nil
+				state.rectangleHistoryIndex[pane] = 0
+				break
+			}
+		}
+		for _, transition := range state.multiSelectionHistory[pane] {
+			if transition.doc == doc {
+				state.multiSelectionHistory[pane] = nil
+				state.multiSelectionHistoryIndex[pane] = 0
+				break
+			}
+		}
+	}
+	if state.marks.doc == doc {
+		state.marks = searchMarkCache{}
+	}
+	if state.markedDocument == doc {
+		state.markedDocument, state.markedValue, state.markedSpans = nil, "", nil
+		state.markedTracking = indicatorTracker{}
+	}
+	delete(state.styledMarks, doc)
+	if state.resultDocument == doc {
+		state.discardFileResults()
+	}
+	if state.resultOpenDocuments {
+		matches := state.fileResults.Matches[:0]
+		sources := state.resultDocuments[:0]
+		rowIDs := state.resultRowIDs[:0]
+		previousCount := len(state.resultDocuments)
+		removedBefore, selectedRemoved := 0, false
+		offsetRemoved := 0
+		for index, source := range state.resultDocuments {
+			if source != doc {
+				matches = append(matches, state.fileResults.Matches[index])
+				sources = append(sources, source)
+				rowIDs = append(rowIDs, state.resultRowIDs[index])
+			} else {
+				if index < state.resultSelected {
+					removedBefore++
+				}
+				if index < state.resultOffset {
+					offsetRemoved++
+				}
+				selectedRemoved = selectedRemoved || index == state.resultSelected
+			}
+		}
+		if selectedRemoved {
+			state.resultSelected = -1
+		} else if state.resultSelected >= 0 {
+			state.resultSelected -= removedBefore
+		}
+		for index := len(matches); index < len(state.fileResults.Matches); index++ {
+			state.fileResults.Matches[index] = searchfiles.Match{}
+			state.resultDocuments[index] = nil
+		}
+		state.fileResults.Matches, state.resultDocuments, state.resultRowIDs = matches, sources, rowIDs
+		state.resultOffset = min(state.resultOffset-offsetRemoved, max(0, len(matches)-1))
+		if len(sources) < previousCount {
+			if len(sources) == 0 {
+				state.discardFileResults()
+				state.notice = "No search results remain"
+			} else if state.fileResults.Truncated {
+				state.notice = strconv.Itoa(len(matches)) + " matches remain from a truncated search"
+			} else {
+				state.notice = strconv.Itoa(len(matches)) + " matches remain in open documents"
+			}
+		}
+	}
+}
+
+func (state *model) clearCloseSnapshot() {
+	state.pendingClose, state.allowClose = -1, nil
+	state.closingDocs, state.closingActive = nil, nil
+	state.closingTabSettings = nil
+	state.closingOwners, state.closingPaneDocs = nil, [2]*document.Document{}
+	state.closingSplit = false
+}
+
+func (state *model) continueWindowClose(allow func()) {
+	for index, doc := range state.space.Documents {
+		if doc.Dirty() && !state.updates.approved[doc] {
+			state.pendingClose, state.allowClose = index, allow
+			state.invalidator.Invalidate()
+			return
+		}
+	}
+	if state.updates.restarting {
+		state.finishUpdateInstall(allow)
+		return
+	}
+	state.persistSession()
+	allow()
+}

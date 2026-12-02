@@ -1,0 +1,307 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+
+	"vivapad/internal/document"
+	"vivapad/internal/macro"
+	"vivapad/internal/preferences"
+	"vivapad/internal/projects"
+	"vivapad/internal/recent"
+	"vivapad/internal/recovery"
+	"vivapad/internal/runcommand"
+	"vivapad/internal/session"
+	"vivapad/internal/shortcuts"
+	"vivapad/internal/syntax"
+)
+
+func newModelWithFiles(paths []string) *model {
+	return newStartupModel(paths, "")
+}
+
+func newStartupModel(paths []string, sessionPath string) *model {
+	return newStartupModelMode(paths, sessionPath, false)
+}
+
+func newStartupModelMode(paths []string, sessionPath string, independent bool) *model {
+	state := newModel()
+	state.sessionPath = sessionPath
+	state.independentWindow = independent
+	if sessionPath != "" {
+		state.udlPath = filepath.Join(filepath.Dir(sessionPath), "udl.json")
+		if definitions, err := syntax.LoadUDLs(state.udlPath); err == nil {
+			state.udls = definitions
+		} else {
+			state.notice = "User languages not restored: " + err.Error()
+		}
+		state.projectsPath = filepath.Join(filepath.Dir(sessionPath), "projects.json")
+		if groups, err := projects.Load(state.projectsPath); err == nil {
+			state.projects.groups = groups
+			if len(groups) != 0 {
+				state.projects.selected = 0
+			}
+		} else {
+			state.notice = "Projects not restored: " + err.Error()
+		}
+		state.closedPath = filepath.Join(filepath.Dir(sessionPath), "closed.json")
+		if entries, err := recent.Load(state.closedPath); err != nil {
+			state.notice = "Closed files unavailable: " + err.Error()
+		} else {
+			state.closedHistory = entries
+		}
+		state.recentPath = filepath.Join(filepath.Dir(sessionPath), "recent.json")
+		if entries, err := recent.Load(state.recentPath); err != nil {
+			state.notice = "Recent files unavailable: " + err.Error()
+		} else {
+			state.recentEntries = entries
+		}
+		state.macroPath = filepath.Join(filepath.Dir(sessionPath), "macro.json")
+		if steps, err := macro.Load(state.macroPath); err != nil {
+			state.notice = "Macro unavailable: " + err.Error()
+		} else {
+			state.macroLast = steps
+		}
+		state.namedMacroPath = filepath.Join(filepath.Dir(sessionPath), "named-macros.json")
+		if named, err := macro.LoadNamed(state.namedMacroPath); err != nil {
+			state.notice = "Named macros unavailable: " + err.Error()
+		} else {
+			state.namedMacros = named
+		}
+		state.runPath = filepath.Join(filepath.Dir(sessionPath), "run.json")
+		if named, err := runcommand.Load(state.runPath); err != nil {
+			state.notice = "Run commands unavailable: " + err.Error()
+		} else {
+			state.namedRuns = named
+		}
+		var shortcutErr error
+		state.shortcuts, shortcutErr = shortcuts.Load(filepath.Join(filepath.Dir(sessionPath), "shortcuts.json"), state.shortcutCatalog())
+		if shortcutErr != nil {
+			state.notice = "Shortcuts not restored: " + shortcutErr.Error()
+		}
+		state.preferencesPath = filepath.Join(filepath.Dir(sessionPath), "settings.json")
+		if stored, err := preferences.Load(state.preferencesPath); err != nil {
+			state.notice = "Settings not restored: " + err.Error()
+		} else {
+			state.applyPreferences(stored)
+		}
+		state.recoveryPath = filepath.Join(filepath.Dir(sessionPath), "recovery.json")
+		if !independent {
+			state.recoveryWriter = recovery.NewWriter(state.recoveryPath, state.invalidator.Invalidate)
+		}
+	}
+	var stored session.State
+	var sessionErr error
+	if sessionPath != "" {
+		stored, sessionErr = session.Load(sessionPath)
+	}
+	if independent {
+		state.openArguments(paths, stored.Encodings)
+		state.restoreSessionLanguages(stored.Languages)
+		state.paneDocs[0] = state.space.Current()
+		state.resetPaneOwnership()
+		return state
+	}
+	state.documentMapVisible = stored.DocumentMapVisible
+	if len(paths) != 0 {
+		state.openArguments(paths, stored.Encodings)
+		state.restoreSessionLanguages(stored.Languages)
+		state.restoreSessionFolds(stored.Folds)
+		state.restoreSessionReadOnly(stored.ReadOnly)
+		state.restoreSessionPinned(stored.Pinned)
+		state.restoreSessionDirection(stored.RTL)
+		state.restoreTabColors(stored.TabColors)
+		state.restoreFolderWorkspace(stored)
+		state.restoreFunctionDock(stored)
+		state.paneDocs[0] = state.space.Current()
+		state.resetPaneOwnership()
+		state.restoreRecovery(state.space.Current())
+		return state
+	}
+	if sessionPath == "" {
+		return state
+	}
+	if sessionErr != nil {
+		state.notice = "Session not restored: " + sessionErr.Error()
+	} else {
+		for _, path := range stored.Paths {
+			if err := state.openRecordedSessionPath(path, stored.Encodings[path]); err != nil {
+				state.notice = "Session file unavailable: " + filepath.Base(path)
+			}
+		}
+		state.restoreSessionLanguages(stored.Languages)
+		state.restoreSessionFolds(stored.Folds)
+		for index, doc := range state.space.Documents {
+			if doc.Path == stored.Active {
+				state.space.Select(index)
+				break
+			}
+		}
+	}
+	state.paneDocs[0] = state.space.Current()
+	state.resetPaneOwnership()
+	state.restoreSessionReadOnly(stored.ReadOnly)
+	state.restoreSessionPinned(stored.Pinned)
+	state.restoreSessionDirection(stored.RTL)
+	state.restoreTabColors(stored.TabColors)
+	if sessionErr == nil {
+		state.restoreFolderWorkspace(stored)
+		state.restoreFunctionDock(stored)
+		state.applySessionView(stored.View)
+	}
+	state.restoreRecovery(nil)
+	if state.splitEnabled {
+		// The restored active view should accept input on the first frame.
+		state.focusViewRequested, state.focusViewArmed = true, true
+	}
+	return state
+}
+
+func (state *model) openRecordedSessionPath(path, label string) error {
+	if label == "" {
+		return state.space.OpenRecorded(path, document.UTF8)
+	}
+	format, ok := document.EncodingFromLabel(label)
+	if !ok || !format.IsLegacy() {
+		return fmt.Errorf("unsupported session encoding %q", label)
+	}
+	return state.space.OpenRecorded(path, format)
+}
+
+func defaultSessionPath() (string, error) {
+	root, err := os.UserConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, "VivaPad", "session.json"), nil
+}
+
+func (state *model) persistSession() {
+	state.closingAccepted = true
+	if state.independentWindow {
+		return
+	}
+	if state.recoveryWriter != nil {
+		if err := state.recoveryWriter.Clear(); err != nil {
+			state.notice = "Recovery not cleared: " + err.Error()
+		}
+	}
+	if state.sessionPath == "" {
+		return
+	}
+	stored := session.State{}
+	stored.FolderRoots = append([]string(nil), state.folderRoots...)
+	stored.FolderVisible = state.folderVisible
+	stored.DocumentMapVisible = state.documentMapVisible
+	stored.FunctionListVisible = state.functionListVisible
+	stored.DocumentListVisible = state.documentListVisible
+	stored.ActiveLeftDock = state.activeLeftDock
+	if stored.ActiveLeftDock == "characters" || stored.ActiveLeftDock == "projects" {
+		stored.ActiveLeftDock = ""
+	}
+	for _, doc := range state.closingDocs {
+		if doc.Path != "" {
+			stored.Paths = append(stored.Paths, doc.Path)
+			settings, closed := state.closingTabSettings[doc]
+			if !closed {
+				settings = state.sessionSettingsForTab(doc)
+			}
+			if len(settings.folds.Headers) != 0 {
+				if stored.Folds == nil {
+					stored.Folds = make(map[string]session.FoldState)
+				}
+				stored.Folds[doc.Path] = settings.folds
+			}
+			if settings.languageSelected {
+				if stored.Languages == nil {
+					stored.Languages = make(map[string]string)
+				}
+				stored.Languages[doc.Path] = settings.language
+			}
+			if settings.readOnly {
+				if stored.ReadOnly == nil {
+					stored.ReadOnly = make(map[string]bool)
+				}
+				stored.ReadOnly[doc.Path] = true
+			}
+			if settings.pinned {
+				if stored.Pinned == nil {
+					stored.Pinned = make(map[string]bool)
+				}
+				stored.Pinned[doc.Path] = true
+			}
+			if doc.RTL {
+				if stored.RTL == nil {
+					stored.RTL = make(map[string]bool)
+				}
+				stored.RTL[doc.Path] = true
+			}
+			if settings.color > 0 {
+				if stored.TabColors == nil {
+					stored.TabColors = make(map[string]uint8)
+				}
+				stored.TabColors[doc.Path] = settings.color
+			}
+			if spec, ok := doc.SavedEncoding().LegacySpec(); ok {
+				if stored.Encodings == nil {
+					stored.Encodings = make(map[string]string)
+				}
+				stored.Encodings[doc.Path] = spec.Label
+			}
+		}
+	}
+	if state.closingActive != nil {
+		stored.Active = state.closingActive.Path
+	}
+	if stored.Active != "" {
+		found := false
+		for _, path := range stored.Paths {
+			found = found || path == stored.Active
+		}
+		if !found {
+			stored.Active = ""
+		}
+	}
+	if state.closingSplit {
+		stored.View = session.ViewState{Split: true, ActivePane: state.closingActivePane, Divider: state.closingDivider}
+		if doc := state.closingPaneDocs[0]; doc != nil {
+			stored.View.Left = doc.Path
+		}
+		if doc := state.closingPaneDocs[1]; doc != nil {
+			stored.View.Right = doc.Path
+		}
+		for _, doc := range state.closingDocs {
+			if doc.Path != "" && state.closingOwners[doc] == 1 {
+				stored.View.RightPaths = append(stored.View.RightPaths, doc.Path)
+			}
+		}
+	}
+	if err := session.Save(state.sessionPath, stored); err != nil {
+		state.notice = "Session not saved: " + err.Error()
+	}
+	state.closingDocs, state.closingActive = nil, nil
+	state.closingTabSettings = nil
+	state.closingOwners, state.closingPaneDocs = nil, [2]*document.Document{}
+}
+
+type sessionTabSettings struct {
+	folds            session.FoldState
+	language         string
+	languageSelected bool
+	readOnly, pinned bool
+	color            uint8
+}
+
+func (state *model) sessionSettingsForTab(doc *document.Document) sessionTabSettings {
+	mode, selected := state.languages[doc]
+	settings := sessionTabSettings{
+		language: mode, languageSelected: selected,
+		readOnly: state.readOnly[doc], pinned: state.isPinned(doc), color: state.tabColors[doc],
+	}
+	// Fold rows from a discarded draft cannot be paired with the saved digest.
+	if !doc.Dirty() {
+		settings.folds = session.FoldState{Digest: doc.DiskDigest(), Headers: state.foldHeaders(doc)}
+	}
+	return settings
+}
