@@ -46,14 +46,19 @@ const { join } = require('node:path');
 
 async function main() {
   const [release, stage] = process.argv.slice(2);
-  const encoded = process.env.VIVAPAD_UPDATE_PUBLIC_KEY.trim();
-  const raw = Buffer.from(encoded, /^[0-9a-f]{64}$/i.test(encoded) ? 'hex' : 'base64');
-  if (raw.length !== 32) throw new Error('Expected a 32-byte Ed25519 public key');
-  const der = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), raw]);
-  const key = createPublicKey({ key: der, format: 'der', type: 'spki' });
+  const keys = process.env.VIVAPAD_UPDATE_PUBLIC_KEY.split(',').map(key => key.trim()).filter(Boolean).map(encoded => {
+    if (!/^(?:[A-Za-z0-9+/]{43}=?|[0-9a-f]{64})$/i.test(encoded)) {
+      throw new Error('Expected a base64 or hexadecimal Ed25519 public key');
+    }
+    const raw = Buffer.from(encoded, /^[0-9a-f]{64}$/i.test(encoded) ? 'hex' : 'base64');
+    if (raw.length !== 32) throw new Error('Expected a 32-byte Ed25519 public key');
+    const der = Buffer.concat([Buffer.from('302a300506032b6570032100', 'hex'), raw]);
+    return createPublicKey({ key: der, format: 'der', type: 'spki' });
+  });
+  if (keys.length === 0) throw new Error('Expected at least one Ed25519 public key');
   const body = readFileSync(join(stage, 'latest.json'));
   const signature = Buffer.from(readFileSync(join(stage, 'latest.json.sig'), 'utf8').trim(), 'base64');
-  if (!verify(null, body, key, signature)) throw new Error('Feed signature does not match the release public key');
+  if (!keys.some(key => verify(null, body, key, signature))) throw new Error('Feed signature does not match any release public key');
 
   const files = readdirSync(release, { withFileTypes: true })
     .filter(entry => !entry.name.startsWith('.'));

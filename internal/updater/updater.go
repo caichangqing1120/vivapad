@@ -66,11 +66,22 @@ func New(configDir, current, channel, feedURL, publicKey string, httpClient *htt
 	if configDir == "" || channel == "" || feedURL == "" || publicKey == "" {
 		return nil, ErrNotConfigured
 	}
-	key, err := update.ParsePublicKey(publicKey)
-	if err != nil {
-		return nil, err
+	var keys []ed25519.PublicKey
+	for _, encoded := range strings.Split(publicKey, ",") {
+		encoded = strings.TrimSpace(encoded)
+		if encoded == "" {
+			continue
+		}
+		key, err := update.ParsePublicKey(encoded)
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, key)
 	}
-	client, err := update.New(update.Config{FeedURL: feedURL, PublicKeys: []ed25519.PublicKey{key}, App: AppID, Channel: channel, Current: current, HTTP: httpClient})
+	if len(keys) == 0 {
+		return nil, ErrNotConfigured
+	}
+	client, err := update.New(update.Config{FeedURL: feedURL, PublicKeys: keys, App: AppID, Channel: channel, Current: current, HTTP: httpClient})
 	if err != nil {
 		return nil, err
 	}

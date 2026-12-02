@@ -25,6 +25,98 @@ import (
 	"github.com/vivaui/viva/update"
 )
 
+func TestNewPublicKeys(t *testing.T) {
+	primary := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{1}, ed25519.PublicKeySize))
+	backup := fmt.Sprintf("%x", bytes.Repeat([]byte{2}, ed25519.PublicKeySize))
+	for _, test := range []struct {
+		name, keys    string
+		wantError     bool
+		notConfigured bool
+	}{
+		{name: "single key", keys: primary},
+		{name: "single unpadded key", keys: strings.TrimRight(primary, "=")},
+		{name: "single hex key", keys: backup},
+		{name: "two keys", keys: primary + "," + backup},
+		{name: "bad backup", keys: primary + ",not-a-key", wantError: true},
+		{name: "bad primary", keys: "not-a-key," + backup, wantError: true},
+		{name: "empty string", wantError: true, notConfigured: true},
+		{name: "only empty segments", keys: " , , ", wantError: true, notConfigured: true},
+		{name: "duplicate key", keys: primary + "," + primary},
+		{name: "ignore empty segments", keys: " , " + primary + ", , " + backup + ", "},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			engine, err := New(t.TempDir(), "1.0.0", "stable", "https://example.com/latest.json", test.keys, nil)
+			if (err != nil) != test.wantError {
+				t.Fatalf("New() error = %v, want error = %v", err, test.wantError)
+			}
+			if test.notConfigured && !errors.Is(err, ErrNotConfigured) {
+				t.Fatalf("New() error = %v, want ErrNotConfigured", err)
+			}
+			if (engine == nil) != test.wantError {
+				t.Fatalf("New() engine = %v, want error = %v", engine, test.wantError)
+			}
+		})
+	}
+}
+
+func TestSignedUpdateAcceptsRotatedKey(t *testing.T) {
+	// Fixed test-only seeds: no release keys are generated or stored.
+	primary := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, ed25519.SeedSize))
+	backup := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{2}, ed25519.SeedSize))
+	untrusted := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{3}, ed25519.SeedSize))
+	trusted := base64.StdEncoding.EncodeToString(primary.Public().(ed25519.PublicKey)) + "," +
+		fmt.Sprintf("%x", []byte(backup.Public().(ed25519.PublicKey)))
+	for _, test := range []struct {
+		name      string
+		signer    ed25519.PrivateKey
+		wantError bool
+	}{
+		{name: "primary", signer: primary},
+		{name: "backup", signer: backup},
+		{name: "untrusted", signer: untrusted, wantError: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var body, signature []byte
+			server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				switch request.URL.Path {
+				case "/latest.json":
+					_, _ = writer.Write(body)
+				case "/latest.json.sig":
+					_, _ = writer.Write(signature)
+				default:
+					http.NotFound(writer, request)
+				}
+			}))
+			t.Cleanup(server.Close)
+			format := update.FormatZIP
+			if runtime.GOOS == "linux" {
+				format = update.FormatTarGz
+			}
+			asset := update.Asset{OS: runtime.GOOS, Arch: runtime.GOARCH, Format: format, URL: server.URL + "/full", Size: 1, SHA256: digest([]byte("x"))}
+			var err error
+			body, err = json.Marshal(update.Feed{Schema: update.SchemaVersion, App: AppID, Channel: "stable", Latest: update.Release{Version: "1.1.0", Assets: []update.Asset{asset}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			signature = []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(test.signer, body)))
+			engine, err := New(t.TempDir(), "1.0.0", "stable", server.URL+"/latest.json", trusted, server.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			candidate, err := engine.Check(t.Context())
+			if test.wantError {
+				if !errors.Is(err, update.ErrSignature) || candidate != nil {
+					t.Fatalf("untrusted feed: candidate = %v, error = %v", candidate, err)
+				}
+				return
+			}
+			if err != nil || candidate == nil || candidate.Version() != "1.1.0" {
+				t.Fatalf("trusted feed: candidate = %v, error = %v", candidate, err)
+			}
+		})
+	}
+}
+
 func TestSignedUpdatePrefersPatchAndFallsBack(t *testing.T) {
 	for _, mode := range []string{"delta", "base mismatch", "no patch", "tampered signature", "corrupt full"} {
 		t.Run(mode, func(t *testing.T) {

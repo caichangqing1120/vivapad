@@ -5,5 +5,5 @@ var (
 	Commit    = "unknown"
 	Channel   = "development"
 	FeedURL   = ""
-	PublicKey = ""
+	PublicKey = "" // Comma-separated Ed25519 public keys, primary first, then backups.
 )
