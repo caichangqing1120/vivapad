@@ -88,6 +88,7 @@ func newStartupModelMode(paths []string, sessionPath string, independent bool) *
 		} else {
 			state.applyPreferences(stored)
 		}
+		state.sessionDraftsPath = filepath.Join(filepath.Dir(sessionPath), "session-drafts.json")
 		state.recoveryPath = filepath.Join(filepath.Dir(sessionPath), "recovery.json")
 		if !independent {
 			state.recoveryWriter = recovery.NewWriter(state.recoveryPath, state.invalidator.Invalidate)
@@ -95,7 +96,7 @@ func newStartupModelMode(paths []string, sessionPath string, independent bool) *
 	}
 	var stored session.State
 	var sessionErr error
-	if sessionPath != "" {
+	if sessionPath != "" && (independent || state.restorePreviousSession) {
 		stored, sessionErr = session.Load(sessionPath)
 	}
 	if independent {
@@ -105,23 +106,43 @@ func newStartupModelMode(paths []string, sessionPath string, independent bool) *
 		state.resetPaneOwnership()
 		return state
 	}
-	state.documentMapVisible = stored.DocumentMapVisible
+	hasCrashRecovery := state.hasCrashRecoveryFile()
+	if state.restorePreviousSession {
+		state.documentMapVisible = stored.DocumentMapVisible
+	}
 	if len(paths) != 0 {
-		state.openArguments(paths, stored.Encodings)
-		state.restoreSessionLanguages(stored.Languages)
-		state.restoreSessionFolds(stored.Folds)
-		state.restoreSessionReadOnly(stored.ReadOnly)
-		state.restoreSessionPinned(stored.Pinned)
-		state.restoreSessionDirection(stored.RTL)
-		state.restoreTabColors(stored.TabColors)
-		state.restoreFolderWorkspace(stored)
-		state.restoreFunctionDock(stored)
+		if state.restorePreviousSession {
+			state.openArguments(paths, stored.Encodings)
+			state.restoreSessionLanguages(stored.Languages)
+			state.restoreSessionFolds(stored.Folds)
+			state.restoreSessionReadOnly(stored.ReadOnly)
+			state.restoreSessionPinned(stored.Pinned)
+			state.restoreSessionDirection(stored.RTL)
+			state.restoreTabColors(stored.TabColors)
+			state.restoreFolderWorkspace(stored)
+			state.restoreFunctionDock(stored)
+		} else {
+			state.openArguments(paths, nil)
+		}
 		state.paneDocs[0] = state.space.Current()
 		state.resetPaneOwnership()
-		state.restoreRecovery(state.space.Current())
+		if hasCrashRecovery {
+			state.restoreRecovery(state.space.Current())
+		} else if state.restorePreviousSession {
+			state.restoreSessionDrafts(state.space.Current())
+		}
 		return state
 	}
 	if sessionPath == "" {
+		return state
+	}
+	if !state.restorePreviousSession {
+		state.paneDocs[0] = state.space.Current()
+		state.resetPaneOwnership()
+		state.restoreRecovery(nil)
+		if state.splitEnabled {
+			state.focusViewRequested, state.focusViewArmed = true, true
+		}
 		return state
 	}
 	if sessionErr != nil {
@@ -152,7 +173,11 @@ func newStartupModelMode(paths []string, sessionPath string, independent bool) *
 		state.restoreFunctionDock(stored)
 		state.applySessionView(stored.View)
 	}
-	state.restoreRecovery(nil)
+	if hasCrashRecovery {
+		state.restoreRecovery(nil)
+	} else {
+		state.restoreSessionDrafts(nil)
+	}
 	if state.splitEnabled {
 		// The restored active view should accept input on the first frame.
 		state.focusViewRequested, state.focusViewArmed = true, true
@@ -179,24 +204,53 @@ func defaultSessionPath() (string, error) {
 	return filepath.Join(root, "VivaPad", "session.json"), nil
 }
 
-func (state *model) persistSession() {
+func (state *model) persistSession() bool {
 	// Update discard approvals retire journals only when installation actually
 	// invokes quit. A failed installation leaves subscriptions and edits intact.
-
-	state.shutdownOverlayJournals(true)
-	state.closingAccepted = true
 	if state.independentWindow {
-		return
-	}
-	if state.recoveryWriter != nil {
-		if err := state.recoveryWriter.Clear(); err != nil {
-			state.notice = "Recovery not cleared: " + err.Error()
-		}
+		state.shutdownOverlayJournals(true)
+		state.closingAccepted = true
+		return true
 	}
 	if state.sessionPath == "" {
-		return
+		state.shutdownOverlayJournals(true)
+		state.closingAccepted = true
+		if state.recoveryWriter != nil {
+			if err := state.recoveryWriter.Clear(); err != nil {
+				state.notice = "Recovery not cleared: " + err.Error()
+			}
+		}
+		return true
 	}
+	if !state.restorePreviousSession {
+		state.shutdownOverlayJournals(true)
+		state.closingAccepted = true
+		if state.recoveryWriter != nil {
+			if err := state.recoveryWriter.Clear(); err != nil {
+				state.notice = "Recovery not cleared: " + err.Error()
+			}
+		}
+		if err := session.Clear(state.sessionPath); err != nil {
+			state.notice = "Session not cleared: " + err.Error()
+		}
+		if state.sessionDraftsPath != "" {
+			if err := session.ClearDrafts(state.sessionDraftsPath); err != nil {
+				state.notice = "Session drafts not cleared: " + err.Error()
+			}
+		}
+		state.closingDocs, state.closingActive = nil, nil
+		state.closingTabSettings = nil
+		state.closingOwners, state.closingPaneDocs = nil, [2]*document.Document{}
+		return true
+	}
+
+	liveDocs := make(map[*document.Document]bool, len(state.space.Documents))
+	for _, doc := range state.space.Documents {
+		liveDocs[doc] = true
+	}
+
 	stored := session.State{}
+	drafts := session.EmptyDraftState()
 	stored.FolderRoots = append([]string(nil), state.folderRoots...)
 	stored.FolderVisible = state.folderVisible
 	stored.DocumentMapVisible = state.documentMapVisible
@@ -206,7 +260,24 @@ func (state *model) persistSession() {
 	if stored.ActiveLeftDock == "characters" || stored.ActiveLeftDock == "projects" {
 		stored.ActiveLeftDock = ""
 	}
-	for _, doc := range state.closingDocs {
+	for tabIndex, doc := range state.closingDocs {
+		if liveDocs[doc] && doc.Dirty() && state.willStoreInSession(doc) {
+			if draft, ok := state.sessionDraftSnapshot(doc, tabIndex); ok {
+				drafts.Tabs = append(drafts.Tabs, draft)
+				draftIdx := len(drafts.Tabs) - 1
+				if doc == state.closingActive {
+					drafts.Active = draftIdx
+				}
+				if state.closingSplit {
+					if doc == state.closingPaneDocs[0] {
+						drafts.LeftActive = draftIdx
+					}
+					if doc == state.closingPaneDocs[1] {
+						drafts.RightActive = draftIdx
+					}
+				}
+			}
+		}
 		if doc.Path != "" {
 			stored.Paths = append(stored.Paths, doc.Path)
 			settings, closed := state.closingTabSettings[doc]
@@ -282,6 +353,26 @@ func (state *model) persistSession() {
 				stored.View.RightPaths = append(stored.View.RightPaths, doc.Path)
 			}
 		}
+		if len(drafts.Tabs) != 0 {
+			drafts.Split, drafts.ActivePane, drafts.Divider = true, state.closingActivePane, state.closingDivider
+		}
+	}
+	if state.sessionDraftsPath != "" {
+		if len(drafts.Tabs) != 0 {
+			if err := session.SaveDrafts(state.sessionDraftsPath, drafts); err != nil {
+				state.notice = "Session drafts not saved: " + err.Error()
+				return false
+			}
+		} else if err := session.ClearDrafts(state.sessionDraftsPath); err != nil {
+			state.notice = "Session drafts not cleared: " + err.Error()
+		}
+	}
+	state.shutdownOverlayJournals(true)
+	state.closingAccepted = true
+	if state.recoveryWriter != nil {
+		if err := state.recoveryWriter.Clear(); err != nil {
+			state.notice = "Recovery not cleared: " + err.Error()
+		}
 	}
 	if err := session.Save(state.sessionPath, stored); err != nil {
 		state.notice = "Session not saved: " + err.Error()
@@ -289,6 +380,7 @@ func (state *model) persistSession() {
 	state.closingDocs, state.closingActive = nil, nil
 	state.closingTabSettings = nil
 	state.closingOwners, state.closingPaneDocs = nil, [2]*document.Document{}
+	return true
 }
 
 type sessionTabSettings struct {

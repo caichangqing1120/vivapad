@@ -9,6 +9,9 @@ import (
 func (state *model) applyPreferences(stored preferences.State) {
 	state.language, state.uiTextSize = stored.Language, stored.UITextSize
 	state.showTabNumbers, state.autoCheckUpdates, state.autoUpdate = stored.ShowTabNumbers, stored.AutoCheckUpdates, stored.AutoUpdate
+	state.restorePreviousSession = stored.RestorePreviousSession
+	state.restoreUnsavedChanges = stored.RestorePreviousSession && stored.RestoreUnsavedChanges
+	state.restoreTemporaryFiles = stored.RestorePreviousSession && stored.RestoreTemporaryFiles
 	state.updateChannel = stored.UpdateChannel
 	if state.updateChannel == "" {
 		state.updateChannel = defaultUpdateChannel()
@@ -46,7 +49,11 @@ func (state *model) savePreferences() error {
 
 func (state *model) currentPreferences() preferences.State {
 	return preferences.State{
-		Language: state.language, UITextSize: state.uiTextSize, ShowTabNumbers: state.showTabNumbers, AutoCheckUpdates: state.autoCheckUpdates, AutoUpdate: state.autoUpdate, UpdateChannel: state.updateChannel,
+		Language: state.language, UITextSize: state.uiTextSize, ShowTabNumbers: state.showTabNumbers,
+		RestorePreviousSession: state.restorePreviousSession,
+		RestoreUnsavedChanges:  state.restorePreviousSession && state.restoreUnsavedChanges,
+		RestoreTemporaryFiles:  state.restorePreviousSession && state.restoreTemporaryFiles,
+		AutoCheckUpdates:       state.autoCheckUpdates, AutoUpdate: state.autoUpdate, UpdateChannel: state.updateChannel,
 		Styles:   state.styles,
 		Theme:    state.themeChoice,
 		FontSize: state.fontSize, SubFontSize: state.subFontSize, ZoomSync: state.zoomSync, TabWidth: state.tabWidth,

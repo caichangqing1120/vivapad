@@ -762,6 +762,9 @@ type model struct {
 	language                      string
 	uiTextSize                    string
 	showTabNumbers                bool
+	restorePreviousSession        bool
+	restoreUnsavedChanges         bool
+	restoreTemporaryFiles         bool
 	autoCheckUpdates              bool
 	autoUpdate                    bool
 	updateChannel                 string
@@ -807,6 +810,7 @@ type model struct {
 	tabNextHitIndex               int
 	allowClose                    func()
 	sessionPath                   string
+	sessionDraftsPath             string
 	closingDocs                   []*document.Document
 	closingTabSettings            map[*document.Document]sessionTabSettings
 	closingActive                 *document.Document
@@ -901,7 +905,7 @@ func newModel() *model {
 		tabWidth: 4, indentMode: "language", autoIndent: true, autoClose: true, npcMode: "abbreviation",
 		printSettings:  printing.DefaultSettings(),
 		dateTimeFormat: datetime.DefaultFormat, clock: time.Now,
-		language: "system", uiTextSize: "medium", updateChannel: defaultUpdateChannel(),
+		language: "system", uiTextSize: "medium", restorePreviousSession: true, updateChannel: defaultUpdateChannel(),
 		lastRecovery: recovery.State{Active: -1},
 	}
 	state.shortcuts, _ = shortcuts.Load("", state.shortcutCatalog())

@@ -21,15 +21,20 @@ const (
 	preferencesPrintFontPage
 	preferencesSymbolsPage
 	preferencesGeneralPage
+	preferencesSessionPage
 	preferencesAboutPage
 )
 
 var (
 	preferencesGeneralID      = tree.ID(page, "preferences-general")
+	preferencesSessionID      = tree.ID(page, "preferences-session")
 	preferencesAboutID        = tree.ID(page, "preferences-about-updates")
 	interfaceLanguageScope    = tree.Sub(page, tree.Name("preferences-interface-language"))
 	interfaceSizeScope        = tree.Sub(page, tree.Name("preferences-interface-size"))
 	tabNumbersID              = tree.ID(page, "preferences-tab-numbers")
+	restorePreviousSessionID  = tree.ID(page, "preferences-restore-previous-session")
+	restoreUnsavedChangesID   = tree.ID(page, "preferences-restore-unsaved-changes")
+	restoreTemporaryFilesID   = tree.ID(page, "preferences-restore-temporary-files")
 	autoCheckUpdatesID        = tree.ID(page, "preferences-auto-check-updates")
 	openConfigFolderID        = tree.ID(page, "preferences-open-config-folder")
 	resetPreferencesID        = tree.ID(page, "preferences-reset")
@@ -190,7 +195,7 @@ var preferenceChinese = map[string]string{
 	commandLineHelpCommand: "命令行参数", checkUpdatesCommand: "检查更新…",
 
 	// Preferences & dock panels
-	"General": "通用", "Editing": "编辑", "Print": "打印", "Header/Footer": "页眉和页脚", "Print Fonts": "打印字体", "Symbols": "符号", "About & Updates": "关于与更新",
+	"General": "通用", "Session": "会话", "Editing": "编辑", "Print": "打印", "Header/Footer": "页眉和页脚", "Print Fonts": "打印字体", "Symbols": "符号", "About & Updates": "关于与更新",
 	"Tab width": "制表符宽度", "Indent using": "缩进方式", "Tabs": "制表符", "Spaces": "空格",
 	"Classic Light": "经典浅色", "Modern Dark": "现代深色", "Follow System": "跟随系统",
 	"Line Numbers": "行号", "Show Space and Tab": "显示空格和制表符", "Show End of Line": "显示行尾符", "Show Indent Guide": "显示缩进参考线",
@@ -456,6 +461,35 @@ func (state *model) paintGeneralPreferences(canvas *gfx.Canvas, body gfx.Rect, h
 	}
 	if state.settingsAction(canvas, card.row(canvas, height, height), state.tr("Default preferences", "默认设置"), resetPreferencesID, state.tr("Reset Defaults", "恢复默认设置")) {
 		state.resetPreferencesPending = true
+	}
+}
+
+func (state *model) paintSessionPreferences(canvas *gfx.Canvas, body gfx.Rect, height float32) {
+	card := state.settingsCard(canvas, body, height*3)
+	parentLabel := state.tr("Restore previous session", "恢复上次会话")
+	if state.paintPreferenceToggleState(canvas, restorePreviousSessionID, card.row(canvas, 0, height), parentLabel, parentLabel, state.restorePreviousSession, true) {
+		state.restorePreviousSession = !state.restorePreviousSession
+		if !state.restorePreviousSession {
+			state.restoreUnsavedChanges = false
+			state.restoreTemporaryFiles = false
+		}
+		state.saveGeneralPreferences()
+	}
+	indent := func(row gfx.Rect) gfx.Rect {
+		shift := min(float32(20), max(0, row.Width-80))
+		row.X += shift
+		row.Width -= shift
+		return row
+	}
+	unsavedLabel := state.tr("Unsaved changes", "未保存的更改")
+	if state.paintPreferenceToggleState(canvas, restoreUnsavedChangesID, indent(card.row(canvas, height, height)), unsavedLabel, unsavedLabel, state.restoreUnsavedChanges, state.restorePreviousSession) {
+		state.restoreUnsavedChanges = !state.restoreUnsavedChanges
+		state.saveGeneralPreferences()
+	}
+	tempLabel := state.tr("Temporary files", "临时文件")
+	if state.paintPreferenceToggleState(canvas, restoreTemporaryFilesID, indent(card.row(canvas, height*2, height)), tempLabel, tempLabel, state.restoreTemporaryFiles, state.restorePreviousSession) {
+		state.restoreTemporaryFiles = !state.restoreTemporaryFiles
+		state.saveGeneralPreferences()
 	}
 }
 

@@ -16,18 +16,30 @@ func TestGeneralSettingsMigrationAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state.Language != "system" || state.UITextSize != "medium" || state.ShowTabNumbers || state.AutoCheckUpdates || state.AutoUpdate || state.UpdateChannel != "" || state.FontSize != 17 || state.SubFontSize != 15 || !state.Wrap || state.Theme != ModernDark {
+	if state.Language != "system" || state.UITextSize != "medium" || state.ShowTabNumbers || !state.RestorePreviousSession || state.RestoreUnsavedChanges || state.RestoreTemporaryFiles || state.AutoCheckUpdates || state.AutoUpdate || state.UpdateChannel != "" || state.FontSize != 17 || state.SubFontSize != 15 || !state.Wrap || state.Theme != ModernDark {
 		t.Fatalf("unexpected migration: %+v", state)
 	}
 	state.Language, state.UITextSize, state.ShowTabNumbers, state.AutoCheckUpdates = "zh-CN", "large", true, true
+	state.RestorePreviousSession, state.RestoreUnsavedChanges, state.RestoreTemporaryFiles = true, true, true
 	state.AutoUpdate = true
 	state.UpdateChannel = "beta"
 	if err := Save(path, state); err != nil {
 		t.Fatal(err)
 	}
 	got, err := Load(path)
-	if err != nil || got.Language != "zh-CN" || got.UITextSize != "large" || !got.ShowTabNumbers || !got.AutoCheckUpdates || !got.AutoUpdate || got.UpdateChannel != "beta" || got.FontSize != 17 {
+	if err != nil || got.Language != "zh-CN" || got.UITextSize != "large" || !got.ShowTabNumbers || !got.RestorePreviousSession || !got.RestoreUnsavedChanges || !got.RestoreTemporaryFiles || !got.AutoCheckUpdates || !got.AutoUpdate || got.UpdateChannel != "beta" || got.FontSize != 17 {
 		t.Fatalf("round trip = %+v, %v", got, err)
+	}
+	state.RestorePreviousSession = false
+	if err := Save(path, state); err == nil {
+		t.Fatal("saved session sub-options with restore previous session disabled")
+	}
+	state.RestoreUnsavedChanges, state.RestoreTemporaryFiles = false, false
+	if err := Save(path, state); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Load(path); err != nil || got.RestorePreviousSession || got.RestoreUnsavedChanges || got.RestoreTemporaryFiles {
+		t.Fatalf("disabled session round trip = %+v, %v", got, err)
 	}
 	state.Language = "unknown"
 	if err := Save(path, state); err == nil {

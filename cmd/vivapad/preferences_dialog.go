@@ -42,6 +42,7 @@ func (state *model) paintPreferencesDialog(canvas *gfx.Canvas, size gfx.Size) {
 		title, detail, zh string
 	}{
 		{preferencesGeneralID, preferencesGeneralPage, "General", "Language, text size, and startup", "语言、文字大小和启动选项"},
+		{preferencesSessionID, preferencesSessionPage, "Session", "Restore previous session and drafts", "恢复上次会话、未保存更改和临时文件"},
 		{preferencesEditingID, preferencesEditingPage, "Editing", "Tabs, indentation, and brackets", "制表符、缩进和括号"},
 		{preferencesViewID, preferencesViewPage, "View", "Appearance and editor display", "主题和编辑器显示"},
 		{preferencesSymbolsID, preferencesSymbolsPage, "Symbols", "Non-printing characters", "不可打印字符"},
@@ -51,7 +52,7 @@ func (state *model) paintPreferencesDialog(canvas *gfx.Canvas, size gfx.Size) {
 		{preferencesAboutID, preferencesAboutPage, "About & Updates", "VivaPad build and software updates", "VivaPad 构建信息和软件更新"},
 	}
 	active := categories[0]
-	navHeight := min(float32(34), max(0, (height-94)/8))
+	navHeight := min(float32(32), max(0, (height-62-float32(len(categories)-1)*4)/float32(len(categories))))
 	for index, category := range categories {
 		bounds := gfx.Rect{X: x + 10, Y: y + 52 + float32(index)*(navHeight+4), Width: sidebar - 20, Height: navHeight}
 		selected := state.preferencesPage == category.page
@@ -104,6 +105,8 @@ func (state *model) paintPreferencesDialog(canvas *gfx.Canvas, size gfx.Size) {
 		state.paintSymbolPreferences(canvas, body, rowHeight)
 	case preferencesGeneralPage:
 		state.paintGeneralPreferences(canvas, body, rowHeight)
+	case preferencesSessionPage:
+		state.paintSessionPreferences(canvas, body, rowHeight)
 	case preferencesAboutPage:
 		state.paintUpdatePreferences(canvas, body)
 	}
@@ -323,13 +326,19 @@ func (state *model) preferenceToggle(canvas *gfx.Canvas, id gfx.ID, row gfx.Rect
 }
 
 func (state *model) paintPreferenceToggle(canvas *gfx.Canvas, id gfx.ID, row gfx.Rect, text, label string, checked bool) bool {
+	return state.paintPreferenceToggleState(canvas, id, row, text, label, checked, true)
+}
+
+func (state *model) paintPreferenceToggleState(canvas *gfx.Canvas, id gfx.ID, row gfx.Rect, text, label string, checked, enabled bool) bool {
 	palette := state.palette()
-	if canvas.Hovered() == id {
+	if enabled && canvas.Hovered() == id {
 		canvas.Rounded(row.Inset(gfx.Insets{Top: 3, Bottom: 3}), 6, palette.toolbarHover)
 	}
 	track := settingsControl(row, 34, 20)
 	fill := palette.border
-	if checked {
+	if !enabled {
+		fill = palette.tab
+	} else if checked {
 		fill = palette.accent
 	}
 	canvas.Rounded(track, 10, fill)
@@ -337,15 +346,25 @@ func (state *model) paintPreferenceToggle(canvas *gfx.Canvas, id gfx.ID, row gfx
 	if checked {
 		thumb.X = track.X + track.Width - 17
 	}
-	canvas.Elevate(thumb, 7, gfx.ShadowXS)
-	canvas.Rounded(thumb, 7, gfx.RGB24(0xffffff))
-	if canvas.FocusVisible() == id {
+	if enabled {
+		canvas.Elevate(thumb, 7, gfx.ShadowXS)
+		canvas.Rounded(thumb, 7, gfx.RGB24(0xffffff))
+	} else {
+		canvas.Rounded(thumb, 7, palette.border)
+	}
+	if enabled && canvas.FocusVisible() == id {
 		ring := gfx.Rect{X: track.X - 2, Y: track.Y - 2, Width: track.Width + 4, Height: track.Height + 4}
 		canvas.RoundedBorder(ring, 12, 1, palette.accent, gfx.Color{})
 	}
-	state.settingsRowLabel(canvas, text, row, track)
-	canvas.HitWithOptions(id, row, label, gfx.HitOptions{Role: gfx.RoleCheckbox, Checked: checked})
-	return canvas.Clicked(id)
+	labelRect := row
+	labelRect.Width = track.X - row.X - 8
+	ink := palette.text
+	if !enabled {
+		ink = palette.muted
+	}
+	state.settingsLabel(canvas, text, labelRect, ink, 13, gfx.WeightMedium)
+	canvas.HitWithOptions(id, row, label, gfx.HitOptions{Role: gfx.RoleCheckbox, Checked: checked, Disabled: !enabled})
+	return enabled && canvas.Clicked(id)
 }
 
 func (state *model) paintPreferenceChoice(canvas *gfx.Canvas, id gfx.ID, bounds gfx.Rect, text, label string, checked bool) bool {

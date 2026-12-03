@@ -16,7 +16,7 @@ import (
 
 const (
 	maxSize = 64 << 10
-	version = 9
+	version = 10
 )
 
 type Theme string
@@ -38,10 +38,13 @@ func (theme Theme) Normalized() Theme {
 }
 
 type State struct {
-	Language             string `json:"language,omitempty"`
-	UITextSize           string `json:"ui_text_size,omitempty"`
-	ShowTabNumbers       bool   `json:"show_tab_numbers,omitempty"`
-	AutoCheckUpdates     bool   `json:"auto_check_updates,omitempty"`
+	Language               string `json:"language,omitempty"`
+	UITextSize             string `json:"ui_text_size,omitempty"`
+	ShowTabNumbers         bool   `json:"show_tab_numbers,omitempty"`
+	RestorePreviousSession bool   `json:"restore_previous_session"`
+	RestoreUnsavedChanges  bool   `json:"restore_unsaved_changes,omitempty"`
+	RestoreTemporaryFiles  bool   `json:"restore_temporary_files,omitempty"`
+	AutoCheckUpdates       bool   `json:"auto_check_updates,omitempty"`
 	AutoUpdate           bool   `json:"auto_update,omitempty"`
 	UpdateChannel        string `json:"update_channel,omitempty"`
 	Styles               Styles `json:"styles,omitzero"`
@@ -78,7 +81,7 @@ type diskState struct {
 }
 
 func Default() State {
-	return State{Language: "system", UITextSize: "medium", Theme: ClassicLight, FontSize: 13, SubFontSize: 13, TabWidth: 4, LineNumbers: true, AutoIndent: true, AutoClose: true, IndentMode: "language", DateTimeFormat: datetime.DefaultFormat, ShowIndentGuides: true, ShowControls: true, NPCMode: "abbreviation", ChangeHistoryView: "margin", Print: printing.DefaultSettings()}
+	return State{Language: "system", UITextSize: "medium", RestorePreviousSession: true, Theme: ClassicLight, FontSize: 13, SubFontSize: 13, TabWidth: 4, LineNumbers: true, AutoIndent: true, AutoClose: true, IndentMode: "language", DateTimeFormat: datetime.DefaultFormat, ShowIndentGuides: true, ShowControls: true, NPCMode: "abbreviation", ChangeHistoryView: "margin", Print: printing.DefaultSettings()}
 }
 
 func (state *State) defaultGeneral() {
@@ -105,6 +108,9 @@ func (state State) validate() error {
 	case "small", "medium", "large":
 	default:
 		return fmt.Errorf("invalid interface text size %q", state.UITextSize)
+	}
+	if !state.RestorePreviousSession && (state.RestoreUnsavedChanges || state.RestoreTemporaryFiles) {
+		return fmt.Errorf("session sub-options require restoring previous session")
 	}
 	for _, theme := range []Theme{ClassicLight, ModernDark, Monokai} {
 		if err := state.Styles.For(theme).Validate(); err != nil {
@@ -182,6 +188,11 @@ func Load(path string) (State, error) {
 	if stored.Version < 6 {
 		// Older files had no setting: keep the margin on, as it was before.
 		stored.State.ChangeHistoryView = "margin"
+	}
+	if stored.Version < 10 {
+		stored.State.RestorePreviousSession = true
+		stored.State.RestoreUnsavedChanges = false
+		stored.State.RestoreTemporaryFiles = false
 	}
 	if stored.State.DateTimeFormat == "" {
 		stored.State.DateTimeFormat = datetime.DefaultFormat

@@ -170,7 +170,7 @@ func TestPreferencesDialogLayoutAcrossThemesAndLanguages(t *testing.T) {
 					if err := driver.Resize(size[0], size[1]); err != nil {
 						t.Fatal(err)
 					}
-					for _, id := range []gfx.ID{preferencesGeneralID, preferencesEditingID, preferencesViewID, preferencesSymbolsID, preferencesPrintID, preferencesPrintBandsID, preferencesPrintFontsID, preferencesAboutID} {
+					for _, id := range []gfx.ID{preferencesGeneralID, preferencesSessionID, preferencesEditingID, preferencesViewID, preferencesSymbolsID, preferencesPrintID, preferencesPrintBandsID, preferencesPrintFontsID, preferencesAboutID} {
 						clickID(t, driver, id)
 						checkPreferencesLayout(t, driver, state.preferencesPage)
 						if id == preferencesPrintBandsID {

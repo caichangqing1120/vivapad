@@ -216,7 +216,7 @@ func (state *model) clearCloseSnapshot() {
 
 func (state *model) continueWindowClose(allow func()) {
 	for index, doc := range state.space.Documents {
-		if doc.Dirty() && !state.updates.approved[doc] {
+		if doc.Dirty() && !state.updates.approved[doc] && !state.willStoreInSession(doc) {
 			state.pendingClose, state.allowClose = index, allow
 			state.invalidator.Invalidate()
 			return
@@ -226,6 +226,10 @@ func (state *model) continueWindowClose(allow func()) {
 		state.finishUpdateInstall(allow)
 		return
 	}
-	state.persistSession()
+	if !state.persistSession() {
+		state.clearCloseSnapshot()
+		state.invalidator.Invalidate()
+		return
+	}
 	allow()
 }

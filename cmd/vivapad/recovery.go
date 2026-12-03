@@ -23,6 +23,7 @@ func (state *model) restoreRecovery(explicitActive *document.Document) {
 	if len(stored.Tabs) == 0 && !stored.Split {
 		return
 	}
+	state.lastRecovery = stored
 	var recoveredActive *document.Document
 	var restoreWarning string
 	var historyErr error
