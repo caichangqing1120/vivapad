@@ -11,17 +11,32 @@ import (
 	"vivapad/internal/recovery"
 )
 
+type recoveryRestoreOutcome uint8
+
+const (
+	recoveryMissing recoveryRestoreOutcome = iota
+	recoveryLoaded
+	recoveryLoadFailed
+)
+
 func (state *model) restoreRecovery(explicitActive *document.Document) {
+	state.restoreRecoveryWithStatus(explicitActive)
+}
+
+func (state *model) restoreRecoveryWithStatus(explicitActive *document.Document) recoveryRestoreOutcome {
 	if state.recoveryPath == "" {
-		return
+		return recoveryMissing
 	}
-	stored, err := recovery.Load(state.recoveryPath)
+	stored, exists, err := recovery.LoadExisting(state.recoveryPath)
+	if !exists {
+		return recoveryMissing
+	}
 	if err != nil {
 		state.notice = "Recovery unavailable: " + err.Error()
-		return
+		return recoveryLoadFailed
 	}
 	if len(stored.Tabs) == 0 && !stored.Split {
-		return
+		return recoveryLoaded
 	}
 	state.lastRecovery = stored
 	var recoveredActive *document.Document
@@ -145,6 +160,7 @@ func (state *model) restoreRecovery(explicitActive *document.Document) {
 	if historyErr != nil {
 		state.notice += "; " + historyErr.Error()
 	}
+	return recoveryLoaded
 }
 
 func (state *model) recoveryTab(doc *document.Document) recovery.Tab {

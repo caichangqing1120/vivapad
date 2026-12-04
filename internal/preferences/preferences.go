@@ -45,25 +45,25 @@ type State struct {
 	RestoreUnsavedChanges  bool   `json:"restore_unsaved_changes,omitempty"`
 	RestoreTemporaryFiles  bool   `json:"restore_temporary_files,omitempty"`
 	AutoCheckUpdates       bool   `json:"auto_check_updates,omitempty"`
-	AutoUpdate           bool   `json:"auto_update,omitempty"`
-	UpdateChannel        string `json:"update_channel,omitempty"`
-	Styles               Styles `json:"styles,omitzero"`
-	Theme                Theme  `json:"theme,omitempty"`
-	FontSize             int    `json:"font_size"`
-	SubFontSize          int    `json:"sub_font_size"`
-	ZoomSync             bool   `json:"zoom_sync,omitempty"`
-	TabWidth             int    `json:"tab_width"`
-	Wrap                 bool   `json:"wrap"`
-	LineNumbers          bool   `json:"line_numbers"`
-	AutoIndent           bool   `json:"auto_indent"`
-	AutoClose            bool   `json:"auto_close"`
-	IndentMode           string `json:"indent_mode"`
-	DateTimeFormat       string `json:"date_time_format,omitempty"`
-	DateTimeReverseOrder bool   `json:"date_time_reverse_order,omitempty"`
-	ShowWhitespace       bool   `json:"show_whitespace,omitempty"`
-	ShowEOL              bool   `json:"show_eol,omitempty"`
-	ShowIndentGuides     bool   `json:"show_indent_guides,omitempty"`
-	ShowWrapSymbol       bool   `json:"show_wrap_symbol,omitempty"`
+	AutoUpdate             bool   `json:"auto_update,omitempty"`
+	UpdateChannel          string `json:"update_channel,omitempty"`
+	Styles                 Styles `json:"styles,omitzero"`
+	Theme                  Theme  `json:"theme,omitempty"`
+	FontSize               int    `json:"font_size"`
+	SubFontSize            int    `json:"sub_font_size"`
+	ZoomSync               bool   `json:"zoom_sync,omitempty"`
+	TabWidth               int    `json:"tab_width"`
+	Wrap                   bool   `json:"wrap"`
+	LineNumbers            bool   `json:"line_numbers"`
+	AutoIndent             bool   `json:"auto_indent"`
+	AutoClose              bool   `json:"auto_close"`
+	IndentMode             string `json:"indent_mode"`
+	DateTimeFormat         string `json:"date_time_format,omitempty"`
+	DateTimeReverseOrder   bool   `json:"date_time_reverse_order,omitempty"`
+	ShowWhitespace         bool   `json:"show_whitespace,omitempty"`
+	ShowEOL                bool   `json:"show_eol,omitempty"`
+	ShowIndentGuides       bool   `json:"show_indent_guides,omitempty"`
+	ShowWrapSymbol         bool   `json:"show_wrap_symbol,omitempty"`
 	// ChangeHistoryView selects how the change history is drawn: "margin"
 	// (default lane), "indicator" (in-text marks only), "both", or "off".
 	ChangeHistoryView  string            `json:"change_history_view,omitempty"`

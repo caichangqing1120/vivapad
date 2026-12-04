@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 
 	"github.com/vivaui/viva/text"
@@ -11,12 +10,30 @@ import (
 	"vivapad/internal/session"
 )
 
-func (state *model) hasCrashRecoveryFile() bool {
-	if state.recoveryPath == "" {
-		return false
+func (state *model) overflowSessionDraftIndex() (int, bool) {
+	if state.independentWindow || state.sessionPath == "" || !state.restorePreviousSession {
+		return -1, false
 	}
-	_, err := os.Lstat(state.recoveryPath)
-	return !errors.Is(err, os.ErrNotExist)
+	_, drafts := state.buildSessionCloseState()
+	if len(drafts.Tabs) == 0 {
+		return -1, false
+	}
+	if err := session.CheckDraftsSize(drafts); !errors.Is(err, session.ErrDraftsTooLarge) {
+		return -1, false
+	}
+	bestIndex, bestSize := -1, -1
+	for index, doc := range state.space.Documents {
+		if doc.Dirty() && !state.updates.approved[doc] && state.willStoreInSession(doc) {
+			size := len(doc.Editor.String())
+			if size > bestSize {
+				bestIndex, bestSize = index, size
+			}
+		}
+	}
+	if bestIndex >= 0 {
+		return bestIndex, true
+	}
+	return -1, false
 }
 
 func (state *model) willStoreInSession(doc *document.Document) bool {
@@ -115,17 +132,39 @@ func (state *model) sessionDraftSnapshot(doc *document.Document, tabIndex int) (
 	}, true
 }
 
-func (state *model) restoreSessionDrafts(explicitActive *document.Document) {
+func (state *model) restoreSessionDrafts(explicitActive *document.Document, storedPaths []string) {
 	if state.sessionDraftsPath == "" {
 		return
 	}
 	drafts, err := session.LoadDrafts(state.sessionDraftsPath)
 	if err != nil {
+		state.unrestoredDrafts = true
 		state.notice = "Session drafts not restored: " + err.Error()
 		return
 	}
 	if len(drafts.Tabs) == 0 && !drafts.Split {
 		return
+	}
+	tempSlots := make(map[int]bool, len(drafts.Tabs))
+	for _, tab := range drafts.Tabs {
+		if tab.Path == "" {
+			tempSlots[tab.Index] = true
+		}
+	}
+	pathSlot := make(map[string]int, len(storedPaths))
+	nextSlot := 0
+	for _, path := range storedPaths {
+		for tempSlots[nextSlot] {
+			nextSlot++
+		}
+		pathSlot[path] = nextSlot
+		nextSlot++
+	}
+	docSlot := make(map[*document.Document]int, len(state.space.Documents)+len(drafts.Tabs))
+	for _, doc := range state.space.Documents {
+		if slot, ok := pathSlot[doc.Path]; ok {
+			docSlot[doc] = slot
+		}
 	}
 	restoredDocs := make([]*document.Document, len(drafts.Tabs))
 	var restoreWarning string
@@ -163,10 +202,20 @@ func (state *model) restoreSessionDrafts(explicitActive *document.Document) {
 			wasSoleBlank := state.space.IsSoleBlankUntitled()
 			doc = document.New(name)
 			state.space.AddRecovered(doc)
-			if explicitActive == nil && !wasSoleBlank && tab.Index >= 0 && tab.Index < len(state.space.Documents)-1 {
+			docSlot[doc] = tab.Index
+			if explicitActive == nil && !wasSoleBlank {
 				last := len(state.space.Documents) - 1
-				copy(state.space.Documents[tab.Index+1:last+1], state.space.Documents[tab.Index:last])
-				state.space.Documents[tab.Index] = doc
+				insertAt := last
+				for pos := 0; pos < last; pos++ {
+					if slot, ok := docSlot[state.space.Documents[pos]]; ok && slot > tab.Index {
+						insertAt = pos
+						break
+					}
+				}
+				if insertAt < last {
+					copy(state.space.Documents[insertAt+1:last+1], state.space.Documents[insertAt:last])
+					state.space.Documents[insertAt] = doc
+				}
 			}
 		}
 		doc.Editor.SetSelection(text.Range{Start: 0, End: doc.Editor.RuneCount()})

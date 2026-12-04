@@ -1,11 +1,14 @@
 package session
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"vivapad/internal/document"
@@ -94,5 +97,95 @@ func TestDraftsValidationRejectsInvalidState(t *testing.T) {
 		if err := SaveDrafts(path, tc); err == nil {
 			t.Errorf("case %d: expected validation error", index)
 		}
+	}
+}
+
+func TestLoadDraftsRejectsFutureUnknownAndTruncatedJSON(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "session-drafts.json")
+	valid := DraftState{
+		Tabs:        []DraftTab{{Index: 0, Name: "new 1", Content: "unique payload"}},
+		Active:      0,
+		LeftActive:  -1,
+		RightActive: -1,
+	}
+	if err := SaveDrafts(path, valid); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := map[string][]byte{
+		"future version": bytes.Replace(raw, []byte(`"version":1`), []byte(`"version":2`), 1),
+		"unknown field":  bytes.Replace(raw, []byte(`"version":1`), []byte(`"version":1,"future_flag":true`), 1),
+		"truncated JSON": raw[:len(raw)-3],
+	}
+	for name, data := range cases {
+		t.Run(name, func(t *testing.T) {
+			casePath := filepath.Join(t.TempDir(), "session-drafts.json")
+			if err := os.WriteFile(casePath, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LoadDrafts(casePath); err == nil {
+				t.Fatalf("LoadDrafts accepted %s", name)
+			}
+		})
+	}
+}
+
+func TestCheckDraftsSizeAndPreserveBackup(t *testing.T) {
+	// 3 tabs x 2 MiB of '<' is 6 MiB raw, but >36 MiB once JSON-escaped.
+	chunk := strings.Repeat("<", 2<<20)
+	overflow := DraftState{
+		Tabs: []DraftTab{
+			{Index: 0, Name: "new 1", Content: chunk},
+			{Index: 1, Name: "new 2", Content: chunk},
+			{Index: 2, Name: "new 3", Content: chunk},
+		},
+		Active:      0,
+		LeftActive:  -1,
+		RightActive: -1,
+	}
+	if err := CheckDraftsSize(overflow); !errors.Is(err, ErrDraftsTooLarge) {
+		t.Fatalf("CheckDraftsSize(escaped overflow) = %v, want ErrDraftsTooLarge", err)
+	}
+	overflow.Tabs = overflow.Tabs[:2]
+	if err := CheckDraftsSize(overflow); err != nil {
+		t.Fatalf("CheckDraftsSize(two tabs) = %v, want nil", err)
+	}
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "session-drafts.json")
+	original1 := []byte(`{"version":2,"tabs":[{"name":"future-1"}]}`)
+	if err := os.WriteFile(path, original1, 0600); err != nil {
+		t.Fatal(err)
+	}
+	backup1, err := PreserveDraftsBackup(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got1, err := os.ReadFile(backup1)
+	if err != nil || !bytes.Equal(got1, original1) {
+		t.Fatalf("backup1 = %q, %v; want %q", got1, err, original1)
+	}
+	original2 := []byte(`{"version":3,"tabs":[{"name":"future-2"}]}`)
+	if err := os.WriteFile(path, original2, 0600); err != nil {
+		t.Fatal(err)
+	}
+	backup2, err := PreserveDraftsBackup(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if backup2 == backup1 {
+		t.Fatalf("second backup overwrote first backup path: %q", backup2)
+	}
+	got1After, err := os.ReadFile(backup1)
+	if err != nil || !bytes.Equal(got1After, original1) {
+		t.Fatalf("first backup was modified: %q, %v", got1After, err)
+	}
+	got2, err := os.ReadFile(backup2)
+	if err != nil || !bytes.Equal(got2, original2) {
+		t.Fatalf("backup2 = %q, %v; want %q", got2, err, original2)
 	}
 }

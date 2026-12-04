@@ -320,6 +320,25 @@ func TestRecoveryFoldHeadersRoundTripAndRejectUnsafeLines(t *testing.T) {
 	}
 }
 
+func TestLoadExistingDistinguishesMissingEmptyAndCorrupt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "recovery.json")
+	if got, exists, err := LoadExisting(path); exists || err != nil || got.Active != -1 {
+		t.Fatalf("missing recovery = (%+v, %v, %v)", got, exists, err)
+	}
+	if err := Save(path, State{Active: -1}); err != nil {
+		t.Fatal(err)
+	}
+	if got, exists, err := LoadExisting(path); !exists || err != nil || len(got.Tabs) != 0 || got.Active != -1 {
+		t.Fatalf("valid empty recovery = (%+v, %v, %v)", got, exists, err)
+	}
+	if err := os.WriteFile(path, []byte("{broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists, err := LoadExisting(path); !exists || err == nil {
+		t.Fatalf("corrupt recovery = (exists=%v, err=%v), want exists=true and error", exists, err)
+	}
+}
+
 // privateMode reports whether mode carries the private-file metadata this
 // platform supports: POSIX 0600 on macOS and Linux, or a writable regular file
 // on Windows, where Go reports synthetic permission bits and VivaPad keeps the

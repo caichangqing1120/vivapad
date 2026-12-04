@@ -811,6 +811,9 @@ type model struct {
 	allowClose                    func()
 	sessionPath                   string
 	sessionDraftsPath             string
+	unrestoredDrafts              bool
+	removeRecovery                func(string) error
+	preserveDraftsBackup          func(string) (string, error)
 	closingDocs                   []*document.Document
 	closingTabSettings            map[*document.Document]sessionTabSettings
 	closingActive                 *document.Document

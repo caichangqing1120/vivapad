@@ -136,25 +136,35 @@ func encodedContentsFit(tabs []Tab, limit int) bool {
 }
 
 func Load(path string) (State, error) {
+	state, _, err := LoadExisting(path)
+	return state, err
+}
+
+// LoadExisting loads the recovery file and reports whether a file existed on
+// disk. Callers can distinguish a missing file (exists=false, err=nil), a valid
+// empty or populated recovery record (exists=true, err=nil), and a corrupt or
+// unreadable file (exists=true, err!=nil).
+func LoadExisting(path string) (State, bool, error) {
 	file, err := openRecoveryFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return State{Active: -1}, nil
+		return State{Active: -1}, false, nil
 	}
 	if err != nil {
-		return State{}, err
+		return State{}, true, err
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return State{}, err
+		return State{}, true, err
 	}
 	if !info.Mode().IsRegular() {
-		return State{}, fmt.Errorf("recovery backup is not a regular file")
+		return State{}, true, fmt.Errorf("recovery backup is not a regular file")
 	}
 	if info.Size() > maxBytes {
-		return State{}, fmt.Errorf("recovery backup exceeds 32 MiB")
+		return State{}, true, fmt.Errorf("recovery backup exceeds 32 MiB")
 	}
-	return decodeRecovery(file, maxBytes)
+	state, err := decodeRecovery(file, maxBytes)
+	return state, true, err
 }
 
 func decodeRecovery(source io.Reader, limit int64) (State, error) {

@@ -21,6 +21,8 @@ const (
 	MaxDraftBytes = 32 << 20
 )
 
+var ErrDraftsTooLarge = errors.New("session drafts exceed 32 MiB")
+
 type DraftTab struct {
 	Index            int                 `json:"index"`
 	Path             string              `json:"path,omitempty"`
@@ -62,19 +64,34 @@ func EmptyDraftState() DraftState {
 	return DraftState{Active: -1, LeftActive: -1, RightActive: -1}
 }
 
-func SaveDrafts(path string, state DraftState) error {
+func marshalDrafts(state DraftState) ([]byte, error) {
 	if err := validateDrafts(state); err != nil {
-		return err
+		return nil, err
 	}
 	if !encodedDraftsFit(state.Tabs, MaxDraftBytes) {
-		return fmt.Errorf("session drafts exceed 32 MiB")
+		return nil, ErrDraftsTooLarge
 	}
 	data, err := json.Marshal(diskDraftState{Version: draftsVersion, DraftState: state})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(data) > MaxDraftBytes {
-		return fmt.Errorf("session drafts exceed 32 MiB")
+		return nil, ErrDraftsTooLarge
+	}
+	return data, nil
+}
+
+// CheckDraftsSize validates state and verifies its JSON-encoded size fits
+// within MaxDraftBytes, returning ErrDraftsTooLarge when over capacity.
+func CheckDraftsSize(state DraftState) error {
+	_, err := marshalDrafts(state)
+	return err
+}
+
+func SaveDrafts(path string, state DraftState) error {
+	data, err := marshalDrafts(state)
+	if err != nil {
+		return err
 	}
 	directory := filepath.Dir(path)
 	if err := os.MkdirAll(directory, 0700); err != nil {
@@ -109,6 +126,66 @@ func SaveDrafts(path string, state DraftState) error {
 	return privatejson.Replace(file.Name(), path)
 }
 
+// PreserveDraftsBackup copies the raw bytes of an unrestored session-drafts
+// file to a unique sibling path without overwriting any existing backup.
+func PreserveDraftsBackup(path string) (string, error) {
+	source, _, err := openRegularSession(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	defer source.Close()
+	directory := filepath.Dir(path)
+	info, err := os.Lstat(directory)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("session directory is not a regular directory")
+	}
+	base := filepath.Base(path)
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	var backup *os.File
+	var backupPath string
+	for attempt := 0; attempt < 10000; attempt++ {
+		name := fmt.Sprintf("%s.preserved%s", stem, ext)
+		if attempt > 0 {
+			name = fmt.Sprintf("%s.preserved-%d%s", stem, attempt, ext)
+		}
+		candidate := filepath.Join(directory, name)
+		file, openErr := os.OpenFile(candidate, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if errors.Is(openErr, os.ErrExist) {
+			continue
+		}
+		if openErr != nil {
+			return "", openErr
+		}
+		backup, backupPath = file, candidate
+		break
+	}
+	if backup == nil {
+		return "", fmt.Errorf("unable to allocate unique backup path for session drafts")
+	}
+	if _, err := io.Copy(backup, source); err != nil {
+		backup.Close()
+		_ = os.Remove(backupPath)
+		return "", err
+	}
+	if err := backup.Sync(); err != nil {
+		backup.Close()
+		_ = os.Remove(backupPath)
+		return "", err
+	}
+	if err := backup.Close(); err != nil {
+		_ = os.Remove(backupPath)
+		return "", err
+	}
+	return backupPath, nil
+}
+
 func LoadDrafts(path string) (DraftState, error) {
 	file, size, err := openRegularSession(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -119,7 +196,7 @@ func LoadDrafts(path string) (DraftState, error) {
 	}
 	defer file.Close()
 	if size > MaxDraftBytes {
-		return EmptyDraftState(), fmt.Errorf("session drafts exceed 32 MiB")
+		return EmptyDraftState(), ErrDraftsTooLarge
 	}
 	return decodeDrafts(file, MaxDraftBytes)
 }
@@ -151,7 +228,7 @@ func decodeDrafts(source io.Reader, limit int64) (DraftState, error) {
 		}
 	}
 	if limited.N == 0 {
-		return EmptyDraftState(), fmt.Errorf("session drafts exceed 32 MiB")
+		return EmptyDraftState(), ErrDraftsTooLarge
 	}
 	if err != nil {
 		return EmptyDraftState(), err
@@ -266,7 +343,7 @@ func validateDrafts(state DraftState) error {
 		}
 		total += len(tab.Content) + len(tab.Path) + len(tab.Name) + len(tab.LineEndings)
 		if total > MaxDraftBytes {
-			return fmt.Errorf("session drafts exceed 32 MiB")
+			return ErrDraftsTooLarge
 		}
 	}
 	return nil
