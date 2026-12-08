@@ -30,7 +30,60 @@ func startDriver(t *testing.T) (*model, *app.Driver) {
 		t.Fatal(err)
 	}
 	t.Cleanup(driver.Close)
+	bindDriverClipboardSource(t, driver)
 	return state, driver
+}
+
+type driverRTFEntry struct {
+	rtf string
+	alt string
+}
+
+var driverRTFStore = map[*app.Driver]driverRTFEntry{}
+
+func setDriverClipboardRTF(driver *app.Driver, rtf, alt string) {
+	driver.SetClipboard(alt)
+	if rtf == "" {
+		delete(driverRTFStore, driver)
+		return
+	}
+	driverRTFStore[driver] = driverRTFEntry{rtf: rtf, alt: alt}
+}
+
+func bindDriverClipboardSource(t *testing.T, driver *app.Driver) {
+	t.Helper()
+	prev := readClipboardSource
+	readClipboardSource = func(format clipboardSourceFormat, limit int) ([]byte, error) {
+		var raw string
+		switch format {
+		case clipboardHTMLSource:
+			raw = driver.ClipboardHTML()
+		case clipboardRTFSource:
+			if entry, ok := driverRTFStore[driver]; ok && driver.ClipboardHTML() == "" && driver.Clipboard() == entry.alt {
+				raw = entry.rtf
+			}
+		}
+		if raw == "" {
+			return nil, errNoClipboardSource
+		}
+		if len(raw) > limit {
+			return nil, errClipboardSourceTooLarge
+		}
+		return []byte(raw), nil
+	}
+	t.Cleanup(func() {
+		delete(driverRTFStore, driver)
+		readClipboardSource = prev
+	})
+}
+
+func isClipboardRectangular(t *testing.T) bool {
+	t.Helper()
+	_, rectangular, err := app.ClipboardTextWithFormat()
+	if err != nil {
+		t.Fatalf("ClipboardTextWithFormat: %v", err)
+	}
+	return rectangular
 }
 
 func clickID(t *testing.T, driver *app.Driver, id gfx.ID) {

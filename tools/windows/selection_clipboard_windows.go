@@ -48,7 +48,7 @@ func CheckSelectionClipboard() error {
 		value, column, err = app.ClipboardTextWithFormat()
 		return err
 	})
-	if err != nil || value != want || !column || !app.ClipboardRectangular() {
+	if err != nil || value != want || !column {
 		return fmt.Errorf("clipboard = %q, column=%v, error=%v; want %q and MSDEVColumnSelect", value, column, err, want)
 	}
 	runtime.LockOSThread()

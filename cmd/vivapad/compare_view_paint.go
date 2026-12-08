@@ -551,12 +551,12 @@ func (state *model) syncCompareFrom(view *compareView, side int) {
 		return
 	}
 	source, peer := state.compareEditor(view, side), state.compareEditor(view, 1-side)
-	if row, ok := source.VisualRowAtY(source.ScrollY()); ok {
-		line := sort.SearchInts(view.starts[side], row.Start+1) - 1
+	if rowStart, ok := source.OffsetAtY(source.ScrollY()); ok {
+		line := sort.SearchInts(view.starts[side], rowStart+1) - 1
 		peerLine := view.result.PeerLine(side, max(0, line))
 		peerOffset := view.offset(1-side, peerLine)
-		if offset := view.starts[side][max(0, line)]; row.Start > offset && view.offset(1-side, peerLine+1) > peerOffset {
-			peerOffset += min(row.Start-offset, view.offset(1-side, peerLine+1)-peerOffset-1)
+		if offset := view.starts[side][max(0, line)]; rowStart > offset && view.offset(1-side, peerLine+1) > peerOffset {
+			peerOffset += min(rowStart-offset, view.offset(1-side, peerLine+1)-peerOffset-1)
 		}
 		if position, ok := peer.YAtOffset(peerOffset); ok {
 			peer.SetScrollY(position)

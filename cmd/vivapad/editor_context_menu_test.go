@@ -234,7 +234,7 @@ func TestEditorRightClickRetainsMultipleAndRectangularSelections(t *testing.T) {
 		}
 	}
 	clickContextMenu(t, driver, "Copy")
-	if !app.ClipboardRectangular() {
+	if !isClipboardRectangular(t) {
 		t.Fatal("context Copy lost rectangular clipboard format")
 	}
 	rightClickEditor(t, driver, editorID)

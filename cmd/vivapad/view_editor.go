@@ -424,7 +424,11 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 		s.pendingFollowBottom = false
 		ed.SetScrollY(ed.MaxScrollY())
 	}
-	state.paintStickyScroll(canvas, bounds, pane, doc, value, snapshot.FoldGutter || len(snapshot.FoldMarkers) > 0, len(snapshot.ChangeLines) > 0)
+	decorationLane := float32(0)
+	if dec, ok := snapshot.Decorations.(*components.CodeEditorDecorations); ok && dec != nil && dec.GutterWidth > 0 {
+		decorationLane = dec.GutterWidth
+	}
+	state.paintStickyScroll(canvas, bounds, pane, doc, value, snapshot.FoldGutter || len(snapshot.FoldMarkers) > 0, decorationLane)
 	for _, marker := range snapshot.FoldMarkers {
 		if !canvas.Clicked(marker.ID) && !canvas.Clicked(marker.PlaceholderID) {
 			continue

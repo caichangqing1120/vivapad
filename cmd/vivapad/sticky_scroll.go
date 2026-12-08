@@ -358,7 +358,7 @@ func leadingIndentColumns(line string) int {
 	return cols
 }
 
-func (state *model) paintStickyScroll(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc *document.Document, value string, hasFoldGutter, hasChangeLane bool) {
+func (state *model) paintStickyScroll(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc *document.Document, value string, hasFoldGutter bool, decorationLane float32) {
 	if !state.stickyScroll || doc == nil || doc.LargeFile() != nil || doc.Lightweight() || bounds.Width < 260 || bounds.Height < 140 {
 		return
 	}
@@ -390,10 +390,7 @@ func (state *model) paintStickyScroll(canvas *gfx.Canvas, bounds gfx.Rect, pane 
 	inset := uiMetrics.TextInsetX()
 	cellW := max(6.5, canvas.TextWidth("0", editorFont))
 	lineH := editorFont * 1.45
-	changeLane := float32(0)
-	if hasChangeLane {
-		changeLane = max(4, min(cellW*0.4, 8))
-	}
+	changeLane := max(0, decorationLane)
 	foldLane := float32(0)
 	if hasFoldGutter {
 		foldLane = 16

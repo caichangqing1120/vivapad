@@ -90,7 +90,7 @@ func TestPasteRTFSourceInTheActiveSplit(t *testing.T) {
 	state.splitEnabled = true
 	state.activatePane(1)
 	const rtf = `{\rtf1\ansi \u25991?}`
-	driver.SetClipboardRTF(rtf, "readable text")
+	setDriverClipboardRTF(driver, rtf, "readable text")
 	state.readOnly[right] = true
 	state.command("Paste RTF Content")
 	if got := right.Editor.String(); got != "right" || state.notice != "Read-only document" {
@@ -115,6 +115,7 @@ func TestMissingClipboardSourceDoesNotCommitOrCancelPreedit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer driver.Close()
+	bindDriverClipboardSource(t, driver)
 	driver.SetClipboard("plain")
 	state.wordCompletion = nil
 	before := captureComposition(state, doc)

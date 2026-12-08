@@ -115,36 +115,54 @@ func (state *model) paintDocumentMap(canvas *gfx.Canvas, bounds gfx.Rect, editor
 	viewport := documentMapViewport(content, editor.ScrollY(), editor.MaxScrollY(), editorHeight)
 	canvas.RoundedBorder(viewport, 2, 1, palette.accent, palette.mapViewport)
 	if content.Height > 0 && len(value) != 0 {
-		samples := max(1, int(content.Height/3))
-		step := content.Height / float32(samples)
-		visualHeight := editor.MaxScrollY() + editorHeight
-		previousRow := -1
-		for index := 0; index < samples; index++ {
-			row, ok := editor.VisualRowAtY(float32(index) / float32(samples) * visualHeight)
-			if !ok || row.End > len(value) {
-				break
-			}
-			if row.Start == previousRow {
-				continue
-			}
-			previousRow = row.Start
-			line := documentMapPreview(value[:row.End], row.Start)
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			indent := 0
-			for _, character := range line {
-				if character != ' ' && character != '\t' {
+		pane := 0
+		if state.splitEnabled {
+			pane = state.activePane
+		}
+		fontSize := float32(state.paneFontSize(pane))
+		face := state.editorMonoFace()
+		if state.languageFor(doc) == ".nfo" {
+			face = gfx.MonoClassic
+		}
+		_, cellHeight := canvas.MonoCellSize(fontSize, face)
+		lineHeight := max(cellHeight, float32(int(fontSize*1.5+0.5)))
+		if lineHeight > 0 {
+			samples := max(1, int(content.Height/3))
+			step := content.Height / float32(samples)
+			visualHeight := editor.MaxScrollY() + editorHeight
+			previousRow := -1
+			for index := 0; index < samples; index++ {
+				rowIndex := int((float32(index) / float32(samples) * visualHeight) / lineHeight)
+				if rowIndex == previousRow {
+					continue
+				}
+				previousRow = rowIndex
+				rowStart, ok := editor.OffsetAtY(float32(rowIndex) * lineHeight)
+				if !ok || rowStart < 0 || rowStart >= len(value) {
 					break
 				}
-				indent++
+				rowEnd, ok := editor.OffsetAtY(float32(rowIndex+1) * lineHeight)
+				if !ok || rowEnd <= rowStart {
+					continue
+				}
+				line := documentMapPreview(value[:min(len(value), rowEnd)], rowStart)
+				if strings.TrimSpace(line) == "" {
+					continue
+				}
+				indent := 0
+				for _, character := range line {
+					if character != ' ' && character != '\t' {
+						break
+					}
+					indent++
+				}
+				x := content.X + 4 + min(float32(indent)*0.8, 18)
+				width := min(max(3, float32(utf8.RuneCountInString(line))*0.85), max(3, content.X+content.Width-x-4))
+				if doc.RTL {
+					x = content.X + content.Width - (x - content.X) - width
+				}
+				canvas.Fill(gfx.Rect{X: x, Y: content.Y + float32(index)*step + 1, Width: width, Height: 1.5}, palette.mapLine)
 			}
-			x := content.X + 4 + min(float32(indent)*0.8, 18)
-			width := min(max(3, float32(utf8.RuneCountInString(line))*0.85), max(3, content.X+content.Width-x-4))
-			if doc.RTL {
-				x = content.X + content.Width - (x - content.X) - width
-			}
-			canvas.Fill(gfx.Rect{X: x, Y: content.Y + float32(index)*step + 1, Width: width, Height: 1.5}, palette.mapLine)
 		}
 	}
 	state.paintDocumentMapMarkers(canvas, content, doc, value)

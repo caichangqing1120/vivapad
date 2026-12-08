@@ -2,11 +2,43 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 )
+
+type clipboardSourceFormat uint8
+
+const (
+	clipboardHTMLSource clipboardSourceFormat = iota + 1
+	clipboardRTFSource
+)
+
+var (
+	errNoClipboardSource       = errors.New("clipboard does not hold the requested source format")
+	errClipboardSourceTooLarge = errors.New("clipboard source exceeds the byte limit")
+	readClipboardSource        = nativeClipboardSource
+)
+
+func (format clipboardSourceFormat) targets() []string {
+	if format == clipboardRTFSource {
+		return []string{"text/rtf", "application/rtf"}
+	}
+	return []string{"text/html"}
+}
+
+func clipboardSource(format clipboardSourceFormat, limit int) ([]byte, error) {
+	if format != clipboardHTMLSource && format != clipboardRTFSource {
+		return nil, fmt.Errorf("unknown clipboard source format %d", format)
+	}
+	if limit <= 0 {
+		return nil, fmt.Errorf("invalid clipboard source byte limit %d", limit)
+	}
+	return readClipboardSource(format, limit)
+}
 
 const (
 	pasteSpecialCommand    = "Paste Special"
@@ -28,11 +60,11 @@ func (state *model) pasteClipboardSource(command string) {
 		state.notice = "Read-only document"
 		return
 	}
-	format := app.ClipboardHTMLSource
+	format := clipboardHTMLSource
 	if command == pasteRTFCommand {
-		format = app.ClipboardRTFSource
+		format = clipboardRTFSource
 	}
-	source, err := app.ClipboardSource(format, maxClipboardSourceSize)
+	source, err := clipboardSource(format, maxClipboardSourceSize)
 	if err != nil {
 		state.notice = "Paste failed: " + err.Error()
 		return

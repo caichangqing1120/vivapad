@@ -184,7 +184,7 @@ func TestMultiSelectionCopyCutAndRedactUseEveryRange(t *testing.T) {
 	doc.Editor.ClearHistory()
 	state.multiSelectAll(document.SearchOptions{})
 	state.command("Copy")
-	if got := driver.Clipboard(); got != "red\nred\nred\n" || !app.ClipboardRectangular() {
+	if got := driver.Clipboard(); got != "red\nred\nred\n" || !isClipboardRectangular(t) {
 		t.Fatalf("multi-selection clipboard = %q", got)
 	}
 	state.command("Redact Selection")
@@ -196,7 +196,7 @@ func TestMultiSelectionCopyCutAndRedactUseEveryRange(t *testing.T) {
 		t.Fatalf("multi-selection redaction undo = %q, ranges=%+v", doc.Editor.String(), state.multiSelections[0].ranges)
 	}
 	state.command("Cut")
-	if doc.Editor.String() != "  " || driver.Clipboard() != "red\nred\nred\n" || !app.ClipboardRectangular() {
+	if doc.Editor.String() != "  " || driver.Clipboard() != "red\nred\nred\n" || !isClipboardRectangular(t) {
 		t.Fatalf("multi-selection cut = %q, clipboard=%q", doc.Editor.String(), driver.Clipboard())
 	}
 	state.command("Undo")
@@ -248,10 +248,10 @@ func TestMultiSelectionNativeCopyCutUsesDisjointClipboard(t *testing.T) {
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
 	}
-	if handled, err := driver.ShortcutChord(primary(), 'c'); err != nil || !handled || driver.Clipboard() != clipboard || !app.ClipboardRectangular() {
+	if handled, err := driver.ShortcutChord(primary(), 'c'); err != nil || !handled || driver.Clipboard() != clipboard || !isClipboardRectangular(t) {
 		t.Fatalf("native multi-copy handled=%v err=%v clipboard=%q", handled, err, driver.Clipboard())
 	}
-	if handled, err := driver.ShortcutChord(primary(), 'x'); err != nil || !handled || doc.Editor.String() != " gap  gap " || driver.Clipboard() != clipboard || !app.ClipboardRectangular() {
+	if handled, err := driver.ShortcutChord(primary(), 'x'); err != nil || !handled || doc.Editor.String() != " gap  gap " || driver.Clipboard() != clipboard || !isClipboardRectangular(t) {
 		t.Fatalf("native multi-cut handled=%v err=%v text=%q clipboard=%q", handled, err, doc.Editor.String(), driver.Clipboard())
 	}
 	state.command("Undo")
@@ -289,11 +289,11 @@ func TestMultiSelectionClipboardPreservesPhysicalLineEndings(t *testing.T) {
 			doc.Editor.SetSelection(ranges[2])
 			state.multiSelections[0] = multiSelectionState{doc: doc, value: doc.Editor.String(), active: true, ranges: ranges}
 			state.command("Copy")
-			if driver.Clipboard() != tc.want || !app.ClipboardRectangular() || doc.Dirty() || doc.Editor.CanUndo() {
-				t.Fatalf("copy = %q, rectangular=%v, dirty=%v", driver.Clipboard(), app.ClipboardRectangular(), doc.Dirty())
+			if driver.Clipboard() != tc.want || !isClipboardRectangular(t) || doc.Dirty() || doc.Editor.CanUndo() {
+				t.Fatalf("copy = %q, rectangular=%v, dirty=%v", driver.Clipboard(), isClipboardRectangular(t), doc.Dirty())
 			}
 			state.command("Cut")
-			if driver.Clipboard() != tc.want || !app.ClipboardRectangular() || doc.Editor.String() != "b\n" {
+			if driver.Clipboard() != tc.want || !isClipboardRectangular(t) || doc.Editor.String() != "b\n" {
 				t.Fatalf("cut = %q, remaining text = %q", driver.Clipboard(), doc.Editor.String())
 			}
 			state.command("Undo")
@@ -319,8 +319,8 @@ func TestMultiSelectionClipboardSingleAndEmptyRanges(t *testing.T) {
 		doc.Editor.SetSelection(tc.ranges[len(tc.ranges)-1])
 		state.multiSelections[0] = multiSelectionState{doc: doc, value: doc.Editor.String(), active: true, ranges: tc.ranges}
 		state.command("Copy")
-		if driver.Clipboard() != tc.want || app.ClipboardRectangular() {
-			t.Fatalf("copy %v = %q, rectangular=%v", tc.ranges, driver.Clipboard(), app.ClipboardRectangular())
+		if driver.Clipboard() != tc.want || isClipboardRectangular(t) {
+			t.Fatalf("copy %v = %q, rectangular=%v", tc.ranges, driver.Clipboard(), isClipboardRectangular(t))
 		}
 	}
 }
