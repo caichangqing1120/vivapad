@@ -69,6 +69,7 @@ func TestHexOfferDecodeEntrypoints(t *testing.T) {
 	for _, entry := range []string{"batch", "arguments", "reload"} {
 		for _, chinese := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/chinese=%t", entry, chinese), func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "binary.bin")
 				state, driver := startDriver(t)
 				defer state.discardHexView()
 				if err := driver.Resize(1280, 760); err != nil {
@@ -78,7 +79,6 @@ func TestHexOfferDecodeEntrypoints(t *testing.T) {
 				if chinese {
 					state.themeChoice = preferences.ModernDark
 				}
-				path := filepath.Join(t.TempDir(), "binary.bin")
 				original := state.space.Current()
 				if entry == "reload" {
 					original = hexOfferReloadFixture(t, state, path)
@@ -404,8 +404,8 @@ func TestHexOfferStartupAndUndecodableText(t *testing.T) {
 }
 
 func TestHexOfferReloadDiscardPreservesUnsavedText(t *testing.T) {
-	state, driver := startDriver(t)
 	path := filepath.Join(t.TempDir(), "dirty.txt")
+	state, driver := startDriver(t)
 	doc := hexOfferReloadFixture(t, state, path)
 	doc.Editor.Insert("local edits ")
 	before := doc.Editor.String()

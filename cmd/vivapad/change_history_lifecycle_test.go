@@ -538,6 +538,8 @@ func TestChangeHistoryLifecycleDirectoryReplacePartialError(t *testing.T) {
 // Save As publishes it. Save deliberately does not sync (H05/H06 consumes), so
 // these assertions use the synced helper as the next legitimate consumer.
 func TestChangeHistoryLifecycleSaveCancelAndFailure(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(t.TempDir(), "saved.txt")
 	state, driver := startDriver(t)
 	doc := state.space.Current()
 	doc.Editor.Insert("draft")
@@ -555,7 +557,6 @@ func TestChangeHistoryLifecycleSaveCancelAndFailure(t *testing.T) {
 		t.Fatalf("cancelled Save As emitted a save point: mask = %d, want 4", mask)
 	}
 
-	directory := t.TempDir()
 	if err := driver.QueueSaveFile(directory, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -566,7 +567,6 @@ func TestChangeHistoryLifecycleSaveCancelAndFailure(t *testing.T) {
 		t.Fatalf("failed Save As emitted a save point: mask = %d, want 4", mask)
 	}
 
-	path := filepath.Join(t.TempDir(), "saved.txt")
 	if err := driver.QueueSaveFile(path, nil); err != nil {
 		t.Fatal(err)
 	}

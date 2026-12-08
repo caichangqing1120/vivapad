@@ -17,8 +17,8 @@ func TestChangeHistoryNavigationReplacesActiveSelectionMode(t *testing.T) {
 	for _, mode := range []string{"multiple", "rectangle"} {
 		for _, command := range []string{"Next Change", "Previous Change"} {
 			t.Run(mode+"/"+command, func(t *testing.T) {
-				state, driver := startDriver(t)
 				path := filepath.Join(t.TempDir(), "selection.txt")
+				state, driver := startDriver(t)
 				if err := os.WriteFile(path, []byte("cat\ncat\nlast\n"), 0600); err != nil {
 					t.Fatal(err)
 				}

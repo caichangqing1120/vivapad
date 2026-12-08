@@ -29,7 +29,10 @@ func startDriver(t *testing.T) (*model, *app.Driver) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(driver.Close)
+	t.Cleanup(func() {
+		driver.Close()
+		waitPendingFileWatchers(2 * time.Second)
+	})
 	bindDriverClipboardSource(t, driver)
 	return state, driver
 }
@@ -1090,7 +1093,10 @@ func TestSettingsMenuChangesCodeEditingAndPersists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(driver.Close)
+	t.Cleanup(func() {
+		driver.Close()
+		waitPendingFileWatchers(2 * time.Second)
+	})
 	clickID(t, driver, menuScope.At(5))
 	clickID(t, driver, menuItemScope.At(1))
 	for _, index := range []int{3, 5, 7, 8} {
@@ -1141,7 +1147,10 @@ func TestKeyboardZoomPersists(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(driver.Close)
+	t.Cleanup(func() {
+		driver.Close()
+		waitPendingFileWatchers(2 * time.Second)
+	})
 	clickID(t, driver, editorID)
 	if handled, err := driver.ShortcutChord(primary(), '+'); err != nil || !handled {
 		t.Fatalf("zoom shortcut handled=%v, err=%v", handled, err)
@@ -1863,12 +1872,12 @@ func TestFailedConfirmedReloadKeepsDirtyDocument(t *testing.T) {
 }
 
 func TestUntitledReloadIsRejectedAndEscapeCancelsDirtyReload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reload.txt")
 	state, driver := startDriver(t)
 	state.command("Reload from Disk")
 	if state.pendingReload != -1 || !strings.Contains(state.notice, "Save the document") {
 		t.Fatalf("untitled reload = pending:%d notice:%q", state.pendingReload, state.notice)
 	}
-	path := filepath.Join(t.TempDir(), "reload.txt")
 	if err := os.WriteFile(path, []byte("disk"), 0600); err != nil {
 		t.Fatal(err)
 	}

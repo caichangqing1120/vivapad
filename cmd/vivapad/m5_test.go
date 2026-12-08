@@ -22,7 +22,10 @@ func m5Driver(t *testing.T, paths ...string) (*model, *app.Driver) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(driver.Close)
+	t.Cleanup(func() {
+		driver.Close()
+		waitPendingFileWatchers(2 * time.Second)
+	})
 	return state, driver
 }
 

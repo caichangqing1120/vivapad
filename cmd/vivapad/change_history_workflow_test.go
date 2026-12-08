@@ -213,8 +213,8 @@ func TestChangeHistoryWorkflowEditingVariants(t *testing.T) {
 		}},
 	} {
 		t.Run(variant.name, func(t *testing.T) {
-			state, driver := startDriver(t)
 			path := filepath.Join(t.TempDir(), "workflow.txt")
+			state, driver := startDriver(t)
 			if err := os.WriteFile(path, []byte(initial), 0600); err != nil {
 				t.Fatal(err)
 			}
