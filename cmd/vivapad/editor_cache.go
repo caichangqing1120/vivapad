@@ -166,13 +166,13 @@ func (state *model) paintLargeModePopup(canvas *gfx.Canvas, size gfx.Size) {
 		return
 	}
 	doc := state.space.Current()
-	if doc == nil || (!doc.Lightweight() && doc.LargeFile() == nil) {
+	if doc == nil || (!doc.Lightweight() && doc.LargeFile() == nil) || state.editorCommandFocusBlocked() || state.distractionFree || state.postIt.active {
 		state.statusPopup = statusPopup{}
 		return
 	}
 	palette := state.palette()
 	surface := state.settingsColors()
-	canvas.PushLayer(3)
+	canvas.PushLayer(7)
 	defer canvas.PopLayer()
 
 	canvas.HitWithOptions(largeModePopupDismissID, gfx.Rect{Width: size.Width, Height: size.Height},
@@ -181,6 +181,8 @@ func (state *model) paintLargeModePopup(canvas *gfx.Canvas, size gfx.Size) {
 		state.statusPopup = statusPopup{}
 		return
 	}
+	canvas.PushLayer(8)
+	defer canvas.PopLayer()
 
 	w := min(float32(340), size.Width-16)
 	h := float32(214)

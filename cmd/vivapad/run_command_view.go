@@ -21,7 +21,8 @@ func (state *model) paintRunMenu(canvas *gfx.Canvas, size gfx.Size, origin float
 	state.runMenuOffset = min(max(0, state.runMenuOffset), max(0, count-visible))
 	height := float32(visible)*rowHeight + controls + 8
 	y := menuHeight
-	canvas.PushLayer(2)
+	_, panelLayer, _ := state.openMenuLayers()
+	canvas.PushLayer(panelLayer)
 	canvas.PushOverlayClip(gfx.Rect{Width: size.Width, Height: size.Height})
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	state.paintElevatedSurface(canvas, panel, 8)

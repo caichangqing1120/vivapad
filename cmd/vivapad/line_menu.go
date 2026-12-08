@@ -61,7 +61,8 @@ func (state *model) paintLineMenu(canvas *gfx.Canvas, size gfx.Size, parentRight
 	height := float32(visible)*rowHeight + controls + 8
 	x := parentRight
 	y := min(menuHeight+4+10*27, max(menuHeight, size.Height-statusHeight-height-4))
-	canvas.PushLayer(3)
+	_, _, childLayer := state.openMenuLayers()
+	canvas.PushLayer(childLayer)
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	state.paintElevatedSurface(canvas, panel, 8)
 	canvas.HitWithOptions(linePanelID, panel, "Line Operations", gfx.HitOptions{Role: gfx.RoleMenu})

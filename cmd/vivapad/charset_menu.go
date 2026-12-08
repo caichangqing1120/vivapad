@@ -26,7 +26,8 @@ func (state *model) paintCharsetMenu(canvas *gfx.Canvas, size gfx.Size, parentRi
 	height := float32(visible)*rowHeight + controls + 8
 	x := min(parentRight, size.Width-width-4)
 	y := max(menuHeight, min(menuHeight+4, size.Height-statusHeight-height-4))
-	canvas.PushLayer(3)
+	_, _, childLayer := state.openMenuLayers()
+	canvas.PushLayer(childLayer)
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	state.paintElevatedSurface(canvas, panel, 8)
 	canvas.HitWithOptions(charsetPanelID, panel, "Character sets", gfx.HitOptions{Role: gfx.RoleMenu})

@@ -418,8 +418,8 @@ func TestMenuIconsRenderAcrossMenusAndContextMenu(t *testing.T) {
 		if state.menuOpen != menuIndex {
 			t.Fatalf("expected menu %d open, got %d", menuIndex, state.menuOpen)
 		}
-		if !slices.ContainsFunc(driver.Snapshot().Primitives, func(p app.Primitive) bool { return p.Layer == 2 }) {
-			t.Fatalf("menu %d did not paint elevated primitives on layer 2", menuIndex)
+		if !slices.ContainsFunc(driver.Snapshot().Primitives, func(p app.Primitive) bool { return p.Layer >= 8 }) {
+			t.Fatalf("menu %d did not paint elevated primitives on layer >= 8", menuIndex)
 		}
 		if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
 			t.Fatalf("menu %d layout problems with icons: %+v", menuIndex, problems)

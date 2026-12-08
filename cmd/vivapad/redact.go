@@ -62,7 +62,8 @@ func (state *model) paintOnSelectionMenu(canvas *gfx.Canvas, size gfx.Size, pare
 	height := float32(5*27 + 8)
 	x := parentRight
 	y := min(menuHeight+4+23*24, max(menuHeight, size.Height-statusHeight-height-4))
-	canvas.PushLayer(3)
+	_, _, childLayer := state.openMenuLayers()
+	canvas.PushLayer(childLayer)
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	state.paintElevatedSurface(canvas, panel, 8)
 	canvas.HitWithOptions(onSelectionScope.At(3), panel, "On Selection", gfx.HitOptions{Role: gfx.RoleMenu})

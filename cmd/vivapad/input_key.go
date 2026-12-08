@@ -49,7 +49,7 @@ func (state *model) handleKey(event gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if state.markDialogOpen {
-		if event.Key == gfx.KeyEscape && state.menuOpen < 0 {
+		if event.Key == gfx.KeyEscape && state.menuOpen < 0 && !state.menuOverflowOpen {
 			state.markDialogOpen = false
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
@@ -59,7 +59,7 @@ func (state *model) handleKey(event gfx.KeyEvent) gfx.EventResult {
 		}
 	}
 	if state.byteRangeOpen {
-		if event.Key == gfx.KeyEscape {
+		if event.Key == gfx.KeyEscape && state.menuOpen < 0 && !state.menuOverflowOpen {
 			state.byteRangeOpen = false
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}

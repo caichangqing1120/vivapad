@@ -18,7 +18,8 @@ func (state *model) paintAutoCompletionMenu(canvas *gfx.Canvas, size gfx.Size, p
 	height := float32(len(autoCompletionCommands))*27 + 8
 	x := parentRight
 	y := min(menuHeight+4+17*27, max(menuHeight, size.Height-statusHeight-height-4))
-	canvas.PushLayer(3)
+	_, _, childLayer := state.openMenuLayers()
+	canvas.PushLayer(childLayer)
 	state.paintElevatedSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: height}, 8)
 	selected := -1
 	for index, command := range autoCompletionCommands {

@@ -46,16 +46,9 @@ func (state *model) handleEscapeKey(event gfx.KeyEvent) (gfx.EventResult, bool) 
 		state.cancelLargeReplace()
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
-	if state.filesDialogOpen {
-		state.cancelFilesDialog()
-		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}, true
-	}
 	if state.selectedSearchMenuOpen {
 		state.selectedSearchMenuOpen = false
 		return gfx.EventResult{Handled: true, Repaint: true}, true
-	}
-	if state.fileResultsVisible() {
-		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.dismissFileResults(event.Target)}, true
 	}
 	if state.pendingClose >= 0 {
 		state.cancelClose()
@@ -177,16 +170,24 @@ func (state *model) handleEscapeKey(event gfx.KeyEvent) (gfx.EventResult, bool) 
 		state.readOnlyMenuOpen = false
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
+	if state.menuOpen >= 0 {
+		state.menuOpen = -1
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
 	if state.searchAssist.popover != searchPopoverNone {
 		state.searchAssist.popover = searchPopoverNone
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
-	if state.menuOpen >= 0 || state.searchOpen || state.goToOpen {
-		result := gfx.EventResult{Handled: true, Repaint: true}
-		if state.searchOpen || state.goToOpen {
-			result.Focus = state.commandEditorFocusID()
-		}
-		state.menuOpen, state.searchOpen, state.goToOpen = -1, false, false
+	if state.filesDialogOpen {
+		state.cancelFilesDialog()
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}, true
+	}
+	if state.fileResultsVisible() {
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.dismissFileResults(event.Target)}, true
+	}
+	if state.searchOpen || state.goToOpen {
+		result := gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}
+		state.searchOpen, state.goToOpen = false, false
 		return result, true
 	}
 	if state.incrementOpen {

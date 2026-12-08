@@ -84,19 +84,7 @@ func (state *model) resetLanguageMenuFilter() {
 	state.languageOffset = 0
 }
 
-func (state *model) hasLegacyLayer3SubmenuOpen() bool {
-	return state.recentOpen || state.charsetMenuOpen || state.lineMenuOpen || state.insertDateOpen ||
-		state.hashMenuOpen || state.productivityMenu != "" || state.sessionMenuOpen || state.caseMenuOpen ||
-		state.commentMenuOpen || state.eolMenuOpen || state.blankMenuOpen || state.copyPathsMenuOpen ||
-		state.pasteSpecialOpen || state.onSelectionMenuOpen || state.readOnlyMenuOpen || state.bookmarkMenuOpen ||
-		state.changeHistoryMenuOpen || state.markJumpMenuOpen || state.styleMenuMode != "" ||
-		state.closeMultipleMenuOpen || state.containingMenuOpen || state.autoMenuOpen || state.selectedSearchMenuOpen
-}
-
 func (state *model) openMenuLayers() (dismissLayer, panelLayer, childLayer uint16) {
-	if state.menuOpen == menuIndexView || state.hasLegacyLayer3SubmenuOpen() {
-		return 1, 2, 3
-	}
 	return 7, 8, 9
 }
 
@@ -221,7 +209,8 @@ func (state *model) paintMenuBar(canvas *gfx.Canvas, width float32) {
 		enabled := index < len(menuCommands) && len(menuCommands[index]) > 0 && menuCommands[index][0] != ""
 		activeAnchor := state.menuOpen >= 0 && menuBarAnchorIndex(state.menuOpen) == index
 		if activeAnchor {
-			canvas.PushLayer(2)
+			_, panelLayer, _ := state.openMenuLayers()
+			canvas.PushLayer(panelLayer)
 		}
 		if activeAnchor || hovered == id && enabled {
 			canvas.Rounded(item.Inset(gfx.All(2)), 5, palette.toolbarHover)
@@ -268,6 +257,11 @@ func (state *model) paintMenuBar(canvas *gfx.Canvas, width float32) {
 
 func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 	palette := state.palette()
+	if state.hasBlockingModal() {
+		state.menuOpen = -1
+		state.closeAllMenuSubmenus()
+		return
+	}
 	if state.menuOpen < 0 || state.menuOpen >= len(menuCommands) || menuHidden(state.menuOpen) {
 		return
 	}

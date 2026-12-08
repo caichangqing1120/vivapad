@@ -291,7 +291,13 @@ func TestStatusLanguagePopupKeyboardTypingFiltersChoices(t *testing.T) {
 }
 
 func TestStatusLanguagePopupKeyboardNavEnterEmptyGuardTabSpaceAndLayer(t *testing.T) {
-	state, driver := startDriver(t)
+	state := newModel()
+	session, err := headless.Open(newConfig(state), nil, headless.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	driver := session.Driver()
 	if err := driver.Resize(1280, 800); err != nil {
 		t.Fatal(err)
 	}
@@ -336,6 +342,14 @@ func TestStatusLanguagePopupKeyboardNavEnterEmptyGuardTabSpaceAndLayer(t *testin
 	}
 	if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
 		t.Fatalf("status language keyboard selection layout problems: %+v", problems)
+	}
+	if shotDir := os.Getenv("VIVAPAD_REDTEAM_SHOT_DIR"); shotDir != "" {
+		if err := os.MkdirAll(shotDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := session.Screenshot(filepath.Join(shotDir, "04-status-language-keyboard-selected.png")); err != nil && !strings.Contains(err.Error(), "no offscreen renderer") {
+			t.Fatalf("screenshot status language keyboard selection: %v", err)
+		}
 	}
 	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
 		t.Fatal(err)

@@ -31,7 +31,8 @@ func (state *model) paintStylePopup(canvas *gfx.Canvas, size gfx.Size, parentRig
 	height := float32(len(labels))*27 + 8
 	x := parentRight
 	y := min(parentY, max(menuHeight, size.Height-statusHeight-height-4))
-	canvas.PushLayer(3)
+	_, _, childLayer := state.openMenuLayers()
+	canvas.PushLayer(childLayer)
 	state.paintElevatedSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: height}, 8)
 	selected := -1
 	for index, label := range labels {

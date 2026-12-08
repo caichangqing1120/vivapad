@@ -84,7 +84,8 @@ func TestChangeHistoryKeyboardCloseRestoresParentAndCanReopen(t *testing.T) {
 }
 
 func TestChangeHistoryKeyboardTakesOverPointerHighlight(t *testing.T) {
-	_, driver, _ := submenuDocument(t)
+	state, driver, _ := submenuDocument(t)
+	_, _, wantChildLayer := state.openMenuLayers()
 	clickID(t, driver, menuScope.At(2))
 	clickID(t, driver, searchCommandID(t, "Change History"))
 	second := syncScrollHit(t, driver, changeHistoryScope.At(1))
@@ -100,7 +101,7 @@ func TestChangeHistoryKeyboardTakesOverPointerHighlight(t *testing.T) {
 	first := syncScrollHit(t, driver, changeHistoryScope.At(0))
 	highlights := 0
 	for _, primitive := range driver.Snapshot().Primitives {
-		if primitive.Layer == 3 && primitive.Color == classicPalette.hover {
+		if primitive.Layer == wantChildLayer && primitive.Color == classicPalette.hover {
 			highlights++
 			if primitive.Bounds != first {
 				t.Errorf("keyboard highlight remains on a different row: %+v", primitive.Bounds)

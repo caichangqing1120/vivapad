@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -450,10 +451,30 @@ func TestUnifiedMenuSpecRestoresGlobalReadOnlyAndFullSettingsParity(t *testing.T
 }
 
 func TestMenuSubmenuOffsetsWheelTargetsLanguageFilterResetAndLayering(t *testing.T) {
-	state, driver := startDriver(t)
+	state := newModel()
+	session, err := headless.Open(newConfig(state), nil, headless.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	driver := session.Driver()
+	shotDir := os.Getenv("VIVAPAD_REDTEAM_SHOT_DIR")
+	maybeShot := func(name string) {
+		t.Helper()
+		if shotDir == "" {
+			return
+		}
+		if err := os.MkdirAll(shotDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := session.Screenshot(filepath.Join(shotDir, name)); err != nil && !strings.Contains(err.Error(), "no offscreen renderer") {
+			t.Fatalf("screenshot %s: %v", name, err)
+		}
+	}
 	if err := driver.Resize(1280, 800); err != nil {
 		t.Fatal(err)
 	}
+	state.space.Current().Editor.Insert("package main\n\nfunc main() {\n\tprintln(\"VivaPad RedTeam Audit\")\n}\n")
 	state.namedMacros = []macro.Named{{Name: "DemoMacro", Steps: []macro.Step{{Kind: macro.TextStep, Text: "x"}}}}
 	for i := range 24 {
 		state.namedRuns = append(state.namedRuns, runcommand.Named{Name: "RunItem", Template: "echo"})
@@ -513,6 +534,7 @@ func TestMenuSubmenuOffsetsWheelTargetsLanguageFilterResetAndLayering(t *testing
 	if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
 		t.Fatalf("Saved Macros submenu layout problems: %+v", problems)
 	}
+	maybeShot("03a-submenu-saved-macros-aligned.png")
 	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -538,6 +560,7 @@ func TestMenuSubmenuOffsetsWheelTargetsLanguageFilterResetAndLayering(t *testing
 	if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
 		t.Fatalf("Window Sort By submenu layout problems: %+v", problems)
 	}
+	maybeShot("03b-submenu-window-sort-by-aligned.png")
 	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -622,18 +645,35 @@ func TestMenuSubmenuOffsetsWheelTargetsLanguageFilterResetAndLayering(t *testing
 		t.Fatal(err)
 	}
 
-	// 6. Top-level dropdown menu renders on Layer >= 8 above modeless floating panels (Layer <= 6).
+	// 6. All top-level dropdown menus (including View and Tools + nested submenus) render on Layer >= 8/9
+	// strictly above modeless floating panels (Find in Files on Layer 2, Byte Range on Layer 3).
+	if err := driver.Resize(960, 760); err != nil {
+		t.Fatal(err)
+	}
+	state.command("Find in Files...")
+	state.filesRoot = text.NewEditor(".")
+	state.query = text.NewEditor("VivaPad")
+	clickID(t, driver, menuScope.At(menuIndexView))
+	hViewPanel, ok := findHit(viewMenuPanelID)
+	if !ok || hViewPanel.Layer < 8 {
+		t.Fatalf("View menu panel layer = %d (found=%t), want >= 8 above Find in Files", hViewPanel.Layer, ok)
+	}
+	maybeShot("01a-find-in-files-under-view-menu.png")
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
 	if err := driver.Resize(1280, 800); err != nil {
 		t.Fatal(err)
 	}
-	state.filesDialogOpen = true
-	state.menuOpen = menuIndexTools
-	state.invalidator.Invalidate()
-	if err := driver.Pump(); err != nil {
-		t.Fatal(err)
-	}
+	clickID(t, driver, menuScope.At(menuIndexTools))
+	clickID(t, driver, menuItemScope.At(slices.Index(menuCommands[menuIndexTools], structuredToolsMenu)))
 	hItem, ok := findHit(menuItemScope.At(0))
 	if !ok || hItem.Layer < 8 {
 		t.Fatalf("dropdown menu hit layer = %d (found=%t), want >= 8 above floating windows", hItem.Layer, ok)
 	}
+	hProd, ok := findHit(productivityScope.At(0))
+	if !ok || hProd.Layer < 9 {
+		t.Fatalf("productivity child submenu hit layer = %d (found=%t), want >= 9 above floating windows", hProd.Layer, ok)
+	}
+	maybeShot("01b-find-in-files-under-tools-json-menu.png")
 }

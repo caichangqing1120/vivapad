@@ -311,6 +311,20 @@ func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 	if !state.distractionFree && !postIt {
 		state.paintStatus(canvas, size.Width, size.Height-statusHeight)
 	}
+	if state.provisional.doc == nil || state.wordCompletion == nil || state.wordCompletion.doc != state.provisional.doc {
+		state.paintWordCompletionPopup(canvas, size)
+	}
+	state.paintCalltip(canvas, size)
+	state.checkMacroSource()
+	if state.markDialogOpen {
+		state.paintMarkDialog(canvas, size)
+	}
+	if state.filesDialogOpen {
+		state.paintFilesDialog(canvas, size)
+	}
+	if state.byteRangeOpen {
+		state.paintByteRangeDialog(canvas, size)
+	}
 	state.paintStatusPopup(canvas, size)
 	state.paintTabOverflowPicker(canvas, size)
 	if state.usesNativeMenuBar() {
@@ -322,17 +336,6 @@ func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 		if !postIt && state.menuOverflowOpen {
 			state.paintOverflowMenu(canvas, size)
 		}
-	}
-	if state.provisional.doc == nil || state.wordCompletion == nil || state.wordCompletion.doc != state.provisional.doc {
-		state.paintWordCompletionPopup(canvas, size)
-	}
-	state.paintCalltip(canvas, size)
-	state.checkMacroSource()
-	if state.markDialogOpen {
-		state.paintMarkDialog(canvas, size)
-	}
-	if state.filesDialogOpen {
-		state.paintFilesDialog(canvas, size)
 	}
 	if state.replaceConfirmOpen {
 		state.paintReplaceConfirm(canvas, size)
@@ -408,9 +411,6 @@ func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	if state.columnDialogOpen {
 		state.paintColumnDialog(canvas, size)
-	}
-	if state.byteRangeOpen {
-		state.paintByteRangeDialog(canvas, size)
 	}
 	if state.saveSessionOptionsOpen {
 		state.paintSaveSessionOptions(canvas, size)

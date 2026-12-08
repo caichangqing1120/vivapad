@@ -113,7 +113,8 @@ func (state *model) paintProductivityMenu(canvas *gfx.Canvas, size gfx.Size, par
 		x = max(2, parentLeft-width)
 	}
 	y := min(parentY, max(menuHeight, size.Height-statusHeight-height-4))
-	canvas.PushLayer(3)
+	_, _, childLayer := state.openMenuLayers()
+	canvas.PushLayer(childLayer)
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	state.paintElevatedSurface(canvas, panel, 8)
 	hot := canvas.Hovered()

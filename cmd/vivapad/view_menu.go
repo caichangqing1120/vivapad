@@ -30,7 +30,8 @@ func (state *model) paintViewMenu(canvas *gfx.Canvas, size gfx.Size, origin floa
 	state.viewMenuOffset = min(max(0, state.viewMenuOffset), len(commands)-visible)
 	height := float32(visible)*rowHeight + controls + 8
 	y := menuHeight
-	canvas.PushLayer(2)
+	_, panelLayer, _ := state.openMenuLayers()
+	canvas.PushLayer(panelLayer)
 	canvas.PushOverlayClip(gfx.Rect{Width: size.Width, Height: size.Height})
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	state.paintElevatedSurface(canvas, panel, 8)

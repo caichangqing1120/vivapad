@@ -120,6 +120,10 @@ func (state *model) paintWindowMenu(canvas *gfx.Canvas, size gfx.Size, origin fl
 }
 
 func (state *model) paintOverflowMenu(canvas *gfx.Canvas, size gfx.Size) {
+	if state.hasBlockingModal() {
+		state.menuOverflowOpen = false
+		return
+	}
 	palette := state.palette()
 	dismissLayer, panelLayer, _ := state.openMenuLayers()
 	canvas.SetEscapeTarget(menuDismissID)

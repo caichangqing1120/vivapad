@@ -276,7 +276,8 @@ func (state *model) paintSubmenu(canvas *gfx.Canvas, size gfx.Size, parentRight 
 	}
 	height := float32(len(spec.Commands))*27 + 8
 	y := min(spec.AnchorY, max(menuHeight, size.Height-statusHeight-height-4))
-	canvas.PushLayer(3)
+	_, _, childLayer := state.openMenuLayers()
+	canvas.PushLayer(childLayer)
 	state.paintElevatedSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: height}, 8)
 	hot := canvas.Hovered()
 	if focus := canvas.FocusVisible(); focus.Scope() == spec.Scope {
@@ -337,7 +338,8 @@ func (state *model) paintThemeMenu(canvas *gfx.Canvas, size gfx.Size, parentRigh
 	height := float32(totalRows*rowHeight + 12)
 	x := min(parentRight, size.Width-width-4)
 	y := max(menuHeight, min(anchorY, size.Height-statusHeight-height-4))
-	canvas.PushLayer(3)
+	_, _, childLayer := state.openMenuLayers()
+	canvas.PushLayer(childLayer)
 	canvas.PushOverlayClip(gfx.Rect{Width: size.Width, Height: size.Height})
 	state.paintElevatedSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: height}, 8)
 	for index, option := range themeOptions {

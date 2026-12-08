@@ -115,7 +115,8 @@ func (state *model) paintLanguageMenu(canvas *gfx.Canvas, size gfx.Size, origin 
 	}
 	height := float32(rowsShown+1)*rowHeight + controls + filterH + 8
 	y := menuHeight
-	canvas.PushLayer(2)
+	_, panelLayer, _ := state.openMenuLayers()
+	canvas.PushLayer(panelLayer)
 	canvas.PushOverlayClip(gfx.Rect{Width: size.Width, Height: size.Height})
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	state.paintElevatedSurface(canvas, panel, 8)
