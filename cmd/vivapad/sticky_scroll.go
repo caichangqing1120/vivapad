@@ -3,15 +3,12 @@ package main
 import (
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/vivaui/viva/gfx"
 	"vivapad/internal/document"
 )
 
 const stickyScrollCommand = "Sticky Scroll"
-
-const maxStickyScrollCacheEntries = 64
 
 var stickyScrollScope = tree.Sub(page, tree.Name("sticky-scroll-headers"))
 
@@ -33,104 +30,63 @@ type stickyScrollCacheEntry struct {
 	scopes        []stickyScopeItem
 }
 
-type stickyScrollCacheState struct {
-	mu          sync.Mutex
-	entries     map[*document.Document]stickyScrollCacheEntry
+type stickyScrollSessionCache struct {
+	entry       stickyScrollCacheEntry
+	hasEntry    bool
 	scopeHits   uint64
 	scopeMisses uint64
 	lineHits    uint64
 	lineMisses  uint64
 }
 
-var stickyScrollCache stickyScrollCacheState
-
-func (c *stickyScrollCacheState) reset() {
-	c.mu.Lock()
-	c.entries = nil
-	c.scopeHits = 0
-	c.scopeMisses = 0
-	c.lineHits = 0
-	c.lineMisses = 0
-	c.mu.Unlock()
+func (c *stickyScrollSessionCache) stats() (scopeHits, scopeMisses, lineHits, lineMisses uint64) {
+	return c.scopeHits, c.scopeMisses, c.lineHits, c.lineMisses
 }
 
-func (c *stickyScrollCacheState) stats() (scopeHits, scopeMisses, lineHits, lineMisses uint64) {
-	c.mu.Lock()
-	scopeHits, scopeMisses, lineHits, lineMisses = c.scopeHits, c.scopeMisses, c.lineHits, c.lineMisses
-	c.mu.Unlock()
-	return
-}
-
-func (c *stickyScrollCacheState) lookupScopes(doc *document.Document, editor any, revision uint64, textLen int, mode string, topLine int) ([]stickyScopeItem, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry, ok := c.entries[doc]
-	if ok && entry.editor == editor && entry.revision == revision && entry.textLen == textLen && entry.hasScopes && entry.mode == mode && entry.topLine == topLine {
+func (c *stickyScrollSessionCache) lookupScopes(editor any, revision uint64, textLen int, mode string, topLine int) ([]stickyScopeItem, bool) {
+	if c.hasEntry && c.entry.editor == editor && c.entry.revision == revision && c.entry.textLen == textLen && c.entry.hasScopes && c.entry.mode == mode && c.entry.topLine == topLine {
 		c.scopeHits++
-		return entry.scopes, true
+		return c.entry.scopes, true
 	}
 	c.scopeMisses++
 	return nil, false
 }
 
-func (c *stickyScrollCacheState) storeScopes(doc *document.Document, editor any, revision uint64, textLen int, mode string, topLine int, scopes []stickyScopeItem) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.entries == nil {
-		c.entries = make(map[*document.Document]stickyScrollCacheEntry, 8)
-	} else if len(c.entries) >= maxStickyScrollCacheEntries {
-		if _, exists := c.entries[doc]; !exists {
-			clear(c.entries)
-		}
-	}
-	entry := c.entries[doc]
-	if entry.editor != editor || entry.revision != revision || entry.textLen != textLen {
-		entry = stickyScrollCacheEntry{
+func (c *stickyScrollSessionCache) storeScopes(editor any, revision uint64, textLen int, mode string, topLine int, scopes []stickyScopeItem) {
+	if !c.hasEntry || c.entry.editor != editor || c.entry.revision != revision || c.entry.textLen != textLen {
+		c.entry = stickyScrollCacheEntry{
 			editor:   editor,
 			revision: revision,
 			textLen:  textLen,
 		}
 	}
-	entry.hasScopes = true
-	entry.mode = mode
-	entry.topLine = topLine
-	entry.scopes = scopes
-	c.entries[doc] = entry
+	c.entry.hasScopes = true
+	c.entry.mode = mode
+	c.entry.topLine = topLine
+	c.entry.scopes = scopes
+	c.hasEntry = true
 }
 
-func (c *stickyScrollCacheState) lookupTotalLines(doc *document.Document, editor any, revision uint64, textLen int) (int, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry, ok := c.entries[doc]
-	if ok && entry.editor == editor && entry.revision == revision && entry.textLen == textLen && entry.hasTotalLines {
+func (c *stickyScrollSessionCache) lookupTotalLines(editor any, revision uint64, textLen int) (int, bool) {
+	if c.hasEntry && c.entry.editor == editor && c.entry.revision == revision && c.entry.textLen == textLen && c.entry.hasTotalLines {
 		c.lineHits++
-		return entry.totalLines, true
+		return c.entry.totalLines, true
 	}
 	c.lineMisses++
 	return 0, false
 }
 
-func (c *stickyScrollCacheState) storeTotalLines(doc *document.Document, editor any, revision uint64, textLen int, totalLines int) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.entries == nil {
-		c.entries = make(map[*document.Document]stickyScrollCacheEntry, 8)
-	} else if len(c.entries) >= maxStickyScrollCacheEntries {
-		if _, exists := c.entries[doc]; !exists {
-			clear(c.entries)
-		}
-	}
-	entry := c.entries[doc]
-	if entry.editor != editor || entry.revision != revision || entry.textLen != textLen {
-		entry = stickyScrollCacheEntry{
+func (c *stickyScrollSessionCache) storeTotalLines(editor any, revision uint64, textLen int, totalLines int) {
+	if !c.hasEntry || c.entry.editor != editor || c.entry.revision != revision || c.entry.textLen != textLen {
+		c.entry = stickyScrollCacheEntry{
 			editor:   editor,
 			revision: revision,
 			textLen:  textLen,
 		}
 	}
-	entry.hasTotalLines = true
-	entry.totalLines = totalLines
-	c.entries[doc] = entry
+	c.entry.hasTotalLines = true
+	c.entry.totalLines = totalLines
+	c.hasEntry = true
 }
 
 func (state *model) cachedStickyScopes(doc *document.Document, mode, value string, topVisible1 int) []stickyScopeItem {
@@ -145,11 +101,12 @@ func (state *model) cachedStickyScopes(doc *document.Document, mode, value strin
 		return stickyScopesAtLine(mode, value, topVisible1)
 	}
 	revision := doc.Editor.TrackEdits()
-	if scopes, ok := stickyScrollCache.lookupScopes(doc, doc.Editor, revision, len(value), mode, topVisible1); ok {
+	cache := &state.ensureDocSession(doc).stickyScroll
+	if scopes, ok := cache.lookupScopes(doc.Editor, revision, len(value), mode, topVisible1); ok {
 		return scopes
 	}
 	scopes := stickyScopesAtLine(mode, value, topVisible1)
-	stickyScrollCache.storeScopes(doc, doc.Editor, revision, len(value), mode, topVisible1, scopes)
+	cache.storeScopes(doc.Editor, revision, len(value), mode, topVisible1, scopes)
 	return scopes
 }
 
@@ -162,11 +119,12 @@ func (state *model) cachedStickyTotalLines(doc *document.Document, value string)
 		return strings.Count(value, "\n") + 1
 	}
 	revision := doc.Editor.TrackEdits()
-	if totalLines, ok := stickyScrollCache.lookupTotalLines(doc, doc.Editor, revision, len(value)); ok {
+	cache := &state.ensureDocSession(doc).stickyScroll
+	if totalLines, ok := cache.lookupTotalLines(doc.Editor, revision, len(value)); ok {
 		return totalLines
 	}
 	totalLines := strings.Count(value, "\n") + 1
-	stickyScrollCache.storeTotalLines(doc, doc.Editor, revision, len(value), totalLines)
+	cache.storeTotalLines(doc.Editor, revision, len(value), totalLines)
 	return totalLines
 }
 

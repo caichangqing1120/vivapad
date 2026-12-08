@@ -6,8 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/text"
 	"vivapad/internal/document"
+	"vivapad/internal/shortcuts"
 	"vivapad/internal/workbench"
 )
 
@@ -309,4 +312,154 @@ func TestWorkbenchDeclarativeGatesInModelCommands(t *testing.T) {
 		t.Fatal("expected log.merge (SupportsLargeFile) to open on LargeFile document")
 	}
 	state.closeLogMergeDialog()
+}
+
+func TestWorkbenchFixedCommandFlagsAndNDJSONTableFocus(t *testing.T) {
+	state, driver := startDriver(t)
+	if err := driver.Resize(1280, 800); err != nil {
+		t.Fatal(err)
+	}
+	reg := state.ensureWorkbench()
+
+	// 1. edit.undo_large_burst must enforce MutatesText | RequiresWritable on read-only regular docs.
+	burstSpec, ok := reg.Spec("edit.undo_large_burst")
+	if !ok || !burstSpec.Flags.HasAll(workbench.MutatesText|workbench.RequiresWritable|workbench.CancelsIME|workbench.SupportsLargeFile) {
+		t.Fatalf("unexpected edit.undo_large_burst flags: %+v", burstSpec)
+	}
+	if !state.textMutation(undoLargeBurstCommand) {
+		t.Fatal("expected textMutation(undoLargeBurstCommand) == true")
+	}
+
+	doc := state.space.Current()
+	doc.Editor.ClearHistory()
+	doc.Editor.Insert("protected line")
+	if !doc.CanUndo() {
+		t.Fatal("expected undo history on regular document")
+	}
+	state.readOnly[doc] = true
+	state.notice = ""
+	state.command(undoLargeBurstCommand)
+	if doc.Editor.String() != "protected line" {
+		t.Fatalf("read-only document mutated by %q: %q", undoLargeBurstCommand, doc.Editor.String())
+	}
+	if state.notice != "Read-only document" || state.workbenchHost.lastGateStatus != workbench.GateReadOnly {
+		t.Fatalf("expected GateReadOnly for %q, got notice=%q status=%v", undoLargeBurstCommand, state.notice, state.workbenchHost.lastGateStatus)
+	}
+	state.readOnly[doc] = false
+	state.command(undoLargeBurstCommand)
+	if doc.Editor.String() != "" {
+		t.Fatalf("writable document should undo via %q, got %q", undoLargeBurstCommand, doc.Editor.String())
+	}
+
+	// 2. edit.complete.function must enforce MutatesText | RequiresWritable and reject LargeFile.
+	fnSpec, ok := reg.Spec("edit.complete.function")
+	if !ok || !fnSpec.Flags.HasAll(workbench.MutatesText|workbench.RequiresWritable) || fnSpec.Flags.Has(workbench.SupportsLargeFile) {
+		t.Fatalf("unexpected edit.complete.function flags: %+v", fnSpec)
+	}
+	if !state.textMutation(functionCompletionCommand) {
+		t.Fatal("expected textMutation(functionCompletionCommand) == true")
+	}
+	state.languages[doc] = ".go"
+	doc.Editor.Insert("app")
+	state.readOnly[doc] = true
+	state.notice = ""
+	state.command(functionCompletionCommand)
+	if state.wordCompletion != nil || state.notice != "Read-only document" || state.workbenchHost.lastGateStatus != workbench.GateReadOnly {
+		t.Fatalf("expected GateReadOnly for %q, got popup=%+v notice=%q status=%v",
+			functionCompletionCommand, state.wordCompletion, state.notice, state.workbenchHost.lastGateStatus)
+	}
+	state.readOnly[doc] = false
+
+	tmpLarge := filepath.Join(t.TempDir(), "large.go")
+	if err := os.WriteFile(tmpLarge, []byte("package main\nfunc main() { app }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	largeDoc, err := document.OpenLarge(tmpLarge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = largeDoc.LargeFile().Close() })
+	state.space.Documents = append(state.space.Documents, largeDoc)
+	state.space.Select(len(state.space.Documents) - 1)
+	state.notice = ""
+	state.command(functionCompletionCommand)
+	if state.notice != document.ErrLargeFileReadOnly.Error() || state.workbenchHost.lastGateStatus != workbench.GateLargeFileUnsupported {
+		t.Fatalf("expected GateLargeFileUnsupported for %q on LargeFile, got notice=%q status=%v",
+			functionCompletionCommand, state.notice, state.workbenchHost.lastGateStatus)
+	}
+
+	// 3. cmdIDNDJSONTable must use dialogFlags (no RestoresFocus) so frame 2 never steals focus from csvTableFilterID.
+	ndjsonSpec, ok := reg.Spec(cmdIDNDJSONTable)
+	if !ok || ndjsonSpec.Flags.Has(workbench.RestoresFocus) {
+		t.Fatalf("cmdIDNDJSONTable must omit RestoresFocus, got flags=%v", ndjsonSpec.Flags)
+	}
+	ndDoc := state.space.NewDocument()
+	ndDoc.Name = "events.ndjson"
+	ndDoc.Editor.Insert("{\"id\":1,\"service\":\"auth\"}\n{\"id\":2,\"service\":\"billing\"}\n")
+	state.showInActivePane(ndDoc)
+	state.focusViewRequested, state.focusViewArmed = false, false
+
+	state.command(cmdIDNDJSONTable)
+	if !state.isCSVTableActive(ndDoc) {
+		t.Fatal("expected cmdIDNDJSONTable to activate table view")
+	}
+	if state.focusViewRequested {
+		t.Fatal("opening cmdIDNDJSONTable must not schedule editor RestoresFocus")
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
+		t.Fatalf("NDJSON table layout problems: %+v", problems)
+	}
+	clickID(t, driver, csvTableFilterID)
+	for frame := 1; frame <= 3; frame++ {
+		state.invalidator.Invalidate()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		if got := driver.Snapshot().Focused; got != csvTableFilterID {
+			t.Fatalf("frame %d after focusing csvTableFilterID: focus stolen to %v", frame, got)
+		}
+	}
+}
+
+func TestShortcutReboundPrimaryYDispatchesOutsideEditorFocus(t *testing.T) {
+	state, _ := startDriver(t)
+	if err := state.shortcuts.Register(state.shortcutCatalog()); err != nil {
+		t.Fatalf("Register catalog: %v", err)
+	}
+
+	nonEditorEvent := gfx.KeyEvent{
+		Target:    resultsPaneID,
+		Modifiers: primary(),
+		Key:       gfx.KeyUnknown,
+		Text:      "y",
+	}
+
+	// Default Primary+Y is Redo (nativeEditShortcut): outside editor focus it must pass through unhandled.
+	if res := state.dispatchShortcut(nonEditorEvent); res.Handled {
+		t.Fatalf("default Primary+Y (Redo) should pass through on non-editor target, got %+v", res)
+	}
+
+	// Rebind Primary+Y to a non-native global command ("New") and verify non-editor focus does NOT kill it.
+	if err := state.shortcuts.ReplaceConflict("New", shortcuts.Chord{Modifiers: shortcuts.Primary, Key: "Y"}); err != nil {
+		t.Fatalf("ReplaceConflict(New, Primary+Y): %v", err)
+	}
+	beforeDocs := len(state.space.Documents)
+	res := state.dispatchShortcut(nonEditorEvent)
+	if !res.Handled || len(state.space.Documents) != beforeDocs+1 {
+		t.Fatalf("rebound Primary+Y -> New on non-editor target was suppressed: res=%+v docs=%d->%d",
+			res, beforeDocs, len(state.space.Documents))
+	}
+
+	// Explicit unbinding (command == "") while original == "Redo" still passes through unhandled outside editor.
+	if err := state.shortcuts.Set("New", shortcuts.Chord{}); err != nil {
+		t.Fatalf("clear New binding: %v", err)
+	}
+	// Restore Redo optional alias? Wait: clearing New frees Primary+Y so Redo optional alias reclaims it;
+	// either way non-editor target must pass through unhandled.
+	if res := state.dispatchShortcut(nonEditorEvent); res.Handled {
+		t.Fatalf("freed Primary+Y on non-editor target should pass through, got %+v", res)
+	}
 }

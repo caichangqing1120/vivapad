@@ -247,7 +247,7 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 		snapshot.Language = strings.ToLower(snapshot.Language) + suffix
 	}
 	language, _ := syntax.LanguageByMode(snapshot.Language)
-	if (doc.Lightweight() || len(value) >= asyncHighlightThresholdBytes) && snapshot.Language != "" && snapshot.Language != ".nfo" {
+	if (doc.Lightweight() || int64(len(value)) >= document.LightweightThreshold) && snapshot.Language != "" && snapshot.Language != ".nfo" {
 		delete(state.lineHighlighters, doc)
 		async := state.asyncHighlighters[doc]
 		if async == nil {

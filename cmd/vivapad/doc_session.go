@@ -18,6 +18,8 @@ type docSession struct {
 	editorConfig        editorconfig.Properties
 	hasEditorConfig     bool
 	dismissedSmartPill  string
+	smartPill           smartPillSessionCache
+	stickyScroll        stickyScrollSessionCache
 	scratchTitle        scratchTitleCacheEntry
 	hasScratchTitle     bool
 	docText             docTextCacheEntry

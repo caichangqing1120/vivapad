@@ -213,3 +213,101 @@ func TestReservedTabShortcutsAndReplaceConflict(t *testing.T) {
 		t.Fatalf("expected Save binding to be cleared after override, got %+v", registry.Binding("Save"))
 	}
 }
+
+func TestLegacyReadOnlyCommandIDMigration(t *testing.T) {
+	catalog := append(Defaults(), Command{ID: "Read-Only on Current Document", Name: "Read-Only on Current Document"})
+	customChord := Chord{Primary | Alt, "O"}
+
+	// 1. Legacy "Read-Only in Notepad++" in shortcuts.json migrates seamlessly on Load.
+	path := filepath.Join(t.TempDir(), "shortcuts.json")
+	raw := `{"version":1,"bindings":{"Read-Only in Notepad++":{"modifiers":3,"key":"O"}}}`
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := Load(path, catalog)
+	if err != nil {
+		t.Fatalf("Load legacy shortcuts.json: %v", err)
+	}
+	if got := reg.Binding("Read-Only on Current Document"); got != customChord {
+		t.Fatalf("migrated Binding(Read-Only on Current Document) = %+v, want %+v", got, customChord)
+	}
+	if owner := reg.Lookup(customChord); owner != "Read-Only on Current Document" {
+		t.Fatalf("migrated Lookup(%+v) = %q, want Read-Only on Current Document", customChord, owner)
+	}
+	overrides := reg.Overrides()
+	if _, legacyPresent := overrides["Read-Only in Notepad++"]; legacyPresent {
+		t.Fatalf("legacy ID still present in overrides: %+v", overrides)
+	}
+
+	// 1b. Two-phase Load(Defaults()) followed by Register(menuCatalog) also activates migrated binding.
+	twoPhaseReg, err := Load(path, Defaults())
+	if err != nil {
+		t.Fatalf("two-phase Load: %v", err)
+	}
+	if err := twoPhaseReg.Register([]Command{{ID: "Read-Only on Current Document"}}); err != nil {
+		t.Fatalf("two-phase Register: %v", err)
+	}
+	if got := twoPhaseReg.Binding("Read-Only on Current Document"); got != customChord {
+		t.Fatalf("two-phase migrated Binding = %+v, want %+v", got, customChord)
+	}
+
+	// 2. If both old and new IDs exist in storage, new ID wins without conflict.
+	bothPath := filepath.Join(t.TempDir(), "shortcuts-both.json")
+	bothRaw := `{"version":1,"bindings":{"Read-Only in Notepad++":{"modifiers":3,"key":"O"},"Read-Only on Current Document":{"modifiers":3,"key":"M"}}}`
+	if err := os.WriteFile(bothPath, []byte(bothRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bothReg, err := Load(bothPath, catalog)
+	if err != nil {
+		t.Fatalf("Load with both legacy and modern IDs: %v", err)
+	}
+	if got := bothReg.Binding("Read-Only on Current Document"); got != (Chord{Primary | Alt, "M"}) {
+		t.Fatalf("expected modern ID binding Primary+Alt+M to take precedence, got %+v", got)
+	}
+
+	// 3. ReplaceOverrides (share-pack / backup import) also migrates legacy ID without mutating caller map.
+	imported := map[string]Chord{"Read-Only in Notepad++": {Primary | Shift, "M"}}
+	if err := reg.ReplaceOverrides(imported); err != nil {
+		t.Fatalf("ReplaceOverrides with legacy ID: %v", err)
+	}
+	if _, stillHasOld := imported["Read-Only in Notepad++"]; !stillHasOld {
+		t.Fatal("ReplaceOverrides mutated caller map")
+	}
+	if got := reg.Binding("Read-Only on Current Document"); got != (Chord{Primary | Shift, "M"}) {
+		t.Fatalf("ReplaceOverrides migrated binding = %+v, want Primary+Shift+M", got)
+	}
+}
+
+func TestDeterministicOptionalDefaultsAndAliasesOrder(t *testing.T) {
+	sharedOptVsAlias := Chord{Primary, "Y"}
+	sharedTwoOptDefaults := Chord{Primary | Alt, "M"}
+	sharedTwoOptAliases := Chord{Primary | Alt, "K"}
+
+	// Intentionally place AAA_Alias lexicographically before ZZZ_OptDefault to prove
+	// Pass 2 (OptionalDefault) always runs before Pass 3 (OptionalAliases), and within
+	// each pass sorted command IDs deterministically break ties across map iterations.
+	catalog := []Command{
+		{ID: "AAA_Alias", OptionalAliases: []Chord{sharedOptVsAlias}},
+		{ID: "ZZZ_OptDefault", Default: sharedOptVsAlias, OptionalDefault: true},
+		{ID: "OptDef_B", Default: sharedTwoOptDefaults, OptionalDefault: true},
+		{ID: "OptDef_A", Default: sharedTwoOptDefaults, OptionalDefault: true},
+		{ID: "Alias_B", Default: Chord{Primary, "1"}, OptionalAliases: []Chord{sharedTwoOptAliases}},
+		{ID: "Alias_A", Default: Chord{Primary, "2"}, OptionalAliases: []Chord{sharedTwoOptAliases}},
+	}
+
+	for iter := 0; iter < 64; iter++ {
+		reg, err := Load("", catalog)
+		if err != nil {
+			t.Fatalf("iter %d Load failed: %v", iter, err)
+		}
+		if got := reg.Lookup(sharedOptVsAlias); got != "ZZZ_OptDefault" {
+			t.Fatalf("iter %d: OptionalDefault must win over OptionalAliases regardless of ID order, got %q", iter, got)
+		}
+		if got := reg.Lookup(sharedTwoOptDefaults); got != "OptDef_A" {
+			t.Fatalf("iter %d: lexicographically earlier OptionalDefault must win deterministically, got %q", iter, got)
+		}
+		if got := reg.Lookup(sharedTwoOptAliases); got != "Alias_A" {
+			t.Fatalf("iter %d: lexicographically earlier OptionalAliases must win deterministically, got %q", iter, got)
+		}
+	}
+}

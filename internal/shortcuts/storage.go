@@ -16,6 +16,34 @@ type storedBindings struct {
 	Bindings map[string]Chord `json:"bindings"`
 }
 
+var legacyCommandIDs = map[string]string{
+	"Read-Only in Notepad++": "Read-Only on Current Document",
+}
+
+func migrateLegacyBindings(bindings map[string]Chord) map[string]Chord {
+	if len(bindings) == 0 {
+		return bindings
+	}
+	var migrated map[string]Chord
+	for oldID, newID := range legacyCommandIDs {
+		binding, ok := bindings[oldID]
+		if !ok {
+			continue
+		}
+		if migrated == nil {
+			migrated = maps.Clone(bindings)
+		}
+		delete(migrated, oldID)
+		if _, exists := migrated[newID]; !exists {
+			migrated[newID] = binding
+		}
+	}
+	if migrated != nil {
+		return migrated
+	}
+	return bindings
+}
+
 func Load(path string, catalog []Command) (*Registry, error) {
 	registry := &Registry{path: path, commands: make(map[string]Command, len(catalog))}
 	for _, command := range catalog {
@@ -48,6 +76,7 @@ func Load(path string, catalog []Command) (*Registry, error) {
 			return registry, fmt.Errorf("invalid binding for %q", id)
 		}
 	}
+	stored.Bindings = migrateLegacyBindings(stored.Bindings)
 	keys, err := registry.index(stored.Bindings)
 	if err == nil {
 		registry.overrides, registry.keys = stored.Bindings, keys
@@ -172,6 +201,7 @@ func (registry *Registry) Overrides() map[string]Chord { return maps.Clone(regis
 // ReplaceOverrides validates and commits an entire import at once, so exchanged
 // bindings never pass through an invalid intermediate registry.
 func (registry *Registry) ReplaceOverrides(bindings map[string]Chord) error {
+	bindings = migrateLegacyBindings(bindings)
 	for id, binding := range bindings {
 		command, known := registry.commands[id]
 		prior, stored := registry.overrides[id]

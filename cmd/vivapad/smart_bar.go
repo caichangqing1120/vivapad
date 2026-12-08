@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -20,11 +19,12 @@ import (
 )
 
 const (
-	// smartPillScanLimit bounds expensive content probes (replacement-rune search,
-	// JSON/XML validation, JSONL sniffing) to a safe prefix window so large files
-	// never stall Paint frames.
-	smartPillScanLimit       = 64 << 10
-	maxSmartPillCacheEntries = 64
+	// smartPillScanLimit bounds prefix probes (replacement-rune search, JSONL
+	// sniffing, short paste heuristics) so non-compact multi-line files never stall Paint.
+	smartPillScanLimit = 64 << 10
+	// smartPillCompactProbeLimit caps O(1) leading/trailing whitespace trimming
+	// and compact newline pre-filtering before running full JSON/XML validation.
+	smartPillCompactProbeLimit = 4096
 )
 
 type smartPillCacheKey struct {
@@ -53,53 +53,118 @@ type smartPillCacheEntry struct {
 	ok   bool
 }
 
-type smartPillCacheState struct {
-	mu      sync.Mutex
-	entries map[*document.Document]smartPillCacheEntry
-	hits    uint64
-	misses  uint64
+type smartPillSessionCache struct {
+	entry     smartPillCacheEntry
+	hasEntry  bool
+	hits      uint64
+	misses    uint64
+	slowScans uint64
 }
 
-var smartPillCache smartPillCacheState
-
-func (c *smartPillCacheState) reset() {
-	c.mu.Lock()
-	c.entries = nil
-	c.hits = 0
-	c.misses = 0
-	c.mu.Unlock()
+func (c *smartPillSessionCache) stats() (hits, misses, slowScans uint64) {
+	return c.hits, c.misses, c.slowScans
 }
 
-func (c *smartPillCacheState) stats() (hits, misses uint64) {
-	c.mu.Lock()
-	hits, misses = c.hits, c.misses
-	c.mu.Unlock()
-	return
-}
-
-func (c *smartPillCacheState) lookup(doc *document.Document, key smartPillCacheKey) (smartPillSpec, bool, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry, ok := c.entries[doc]
-	if ok && entry.key == key {
+func (c *smartPillSessionCache) lookup(key smartPillCacheKey) (smartPillSpec, bool, bool) {
+	if c.hasEntry && c.entry.key == key {
 		c.hits++
-		return entry.spec, entry.ok, true
+		return c.entry.spec, c.entry.ok, true
 	}
 	c.misses++
 	return smartPillSpec{}, false, false
 }
 
-func (c *smartPillCacheState) store(doc *document.Document, key smartPillCacheKey, spec smartPillSpec, ok bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.entries == nil {
-		c.entries = make(map[*document.Document]smartPillCacheEntry, 8)
-	} else if len(c.entries) >= maxSmartPillCacheEntries {
-		if _, exists := c.entries[doc]; !exists {
-			clear(c.entries)
-		}
+func (c *smartPillSessionCache) store(key smartPillCacheKey, spec smartPillSpec, ok bool) {
+	c.entry = smartPillCacheEntry{key: key, spec: spec, ok: ok}
+	c.hasEntry = true
+}
+
+type smartPillCompactProbe struct {
+	trimmed        string
+	prefix         string
+	first          byte
+	last           byte
+	prefixNewlines int
+	ok             bool
+}
+
+func (p smartPillCompactProbe) isBracePair() bool {
+	return p.ok && len(p.trimmed) >= 2 && ((p.first == '{' && p.last == '}') || (p.first == '[' && p.last == ']'))
+}
+
+func (p smartPillCompactProbe) isQuotePair() bool {
+	return p.ok && len(p.trimmed) >= 2 && p.first == '"' && p.last == '"'
+}
+
+func (p smartPillCompactProbe) isAnglePair() bool {
+	return p.ok && len(p.trimmed) >= 4 && p.first == '<' && p.last == '>'
+}
+
+// probeCompactPayload performs an O(1) structural pre-filter by inspecting at most
+// smartPillCompactProbeLimit leading/trailing whitespace bytes and counting newlines
+// only in the leading 4 KiB window. Multi-line source/log files are rejected in O(1)
+// without allocating or scanning the full buffer.
+func probeCompactPayload(value string) smartPillCompactProbe {
+	n := len(value)
+	if n == 0 {
+		return smartPillCompactProbe{}
 	}
-	c.entries[doc] = smartPillCacheEntry{key: key, spec: spec, ok: ok}
+	start := 0
+	scanned := 0
+	for start < n && scanned < smartPillCompactProbeLimit {
+		b := value[start]
+		if b < utf8.RuneSelf {
+			if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f' {
+				start++
+				scanned++
+				continue
+			}
+			break
+		}
+		r, size := utf8.DecodeRuneInString(value[start:])
+		if r != utf8.RuneError && unicode.IsSpace(r) {
+			start += size
+			scanned += size
+			continue
+		}
+		break
+	}
+	if start >= n || scanned >= smartPillCompactProbeLimit {
+		return smartPillCompactProbe{}
+	}
+	end := n
+	scanned = 0
+	for end > start && scanned < smartPillCompactProbeLimit {
+		b := value[end-1]
+		if b < utf8.RuneSelf {
+			if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f' {
+				end--
+				scanned++
+				continue
+			}
+			break
+		}
+		r, size := utf8.DecodeLastRuneInString(value[start:end])
+		if r != utf8.RuneError && unicode.IsSpace(r) {
+			end -= size
+			scanned += size
+			continue
+		}
+		break
+	}
+	if end <= start || scanned >= smartPillCompactProbeLimit {
+		return smartPillCompactProbe{}
+	}
+	trimmed := value[start:end]
+	prefix := smartPillPrefix(trimmed, smartPillCompactProbeLimit)
+	return smartPillCompactProbe{
+		trimmed:        trimmed,
+		prefix:         prefix,
+		first:          trimmed[0],
+		last:           trimmed[len(trimmed)-1],
+		prefixNewlines: strings.Count(prefix, "\n"),
+		ok:             true,
+	}
 }
 
 func smartPillPrefix(value string, limit int) string {
@@ -205,7 +270,9 @@ func (state *model) detectSmartPill(doc *document.Document, value string) (smart
 		}
 	}
 	var key smartPillCacheKey
+	var cache *smartPillSessionCache
 	if canCache {
+		cache = &state.ensureDocSession(doc).smartPill
 		key = smartPillCacheKey{
 			editor:              doc.Editor,
 			revision:            revision,
@@ -225,16 +292,22 @@ func (state *model) detectSmartPill(doc *document.Document, value string) (smart
 			markdownPreviewOpen: state.markdownPreviewOpen,
 			chineseUI:           state.chineseUI,
 		}
-		if spec, ok, hit := smartPillCache.lookup(doc, key); hit {
+		if spec, ok, hit := cache.lookup(key); hit {
 			return spec, ok
 		}
 	}
 
 	spec, ok := state.computeSmartPill(doc, value, lang, dismissed, archiveEntries, isLog, logFilterOpen, pipelineOpen, csvActive)
-	if canCache {
-		smartPillCache.store(doc, key, spec, ok)
+	if canCache && cache != nil {
+		cache.store(key, spec, ok)
 	}
 	return spec, ok
+}
+
+func (state *model) noteSmartPillSlowScan(doc *document.Document) {
+	if doc != nil {
+		state.ensureDocSession(doc).smartPill.slowScans++
+	}
 }
 
 func (state *model) computeSmartPill(doc *document.Document, value, lang, dismissed string, archiveEntries int, isLog, logFilterOpen, pipelineOpen, csvActive bool) (smartPillSpec, bool) {
@@ -249,8 +322,9 @@ func (state *model) computeSmartPill(doc *document.Document, value, lang, dismis
 	}
 	prefix := smartPillPrefix(value, smartPillScanLimit)
 	withinScanLimit := len(value) <= smartPillScanLimit
+	inMemoryRegular := !doc.Lightweight() && doc.LargeFile() == nil && int64(len(value)) < document.LightweightThreshold
 	// 1. Possible GBK encoding on clean disk file containing UTF-8 replacement rune (prefix-bounded).
-	if !doc.Dirty() && doc.Path != "" && !doc.Lightweight() && doc.LargeFile() == nil &&
+	if !doc.Dirty() && doc.Path != "" && inMemoryRegular &&
 		doc.Encoding() == document.UTF8 && strings.ContainsRune(prefix, '\ufffd') {
 		if dismissed != "possible-gbk" && state.probeDocumentGBK(doc) {
 			return smartPillSpec{
@@ -261,54 +335,73 @@ func (state *model) computeSmartPill(doc *document.Document, value, lang, dismis
 			}, true
 		}
 	}
-	// 2. Minified single-line JSON (>= 80 bytes, bounded to safe scan window).
-	if withinScanLimit && (lang == ".json" || lang == ".json5") && !doc.Lightweight() && doc.LargeFile() == nil {
-		trimmed := strings.TrimSpace(value)
-		if len(trimmed) >= 80 && !strings.Contains(trimmed, "\n") && (trimmed[0] == '{' || trimmed[0] == '[') && json.Valid([]byte(trimmed)) {
-			if dismissed != "minified-json" {
-				return smartPillSpec{
-					kind:  "minified-json",
-					badge: state.tr("Minified JSON", "检测到压缩 JSON"),
-					act1:  state.tr("Format", "格式化"),
-					cmd1:  func(s *model, _ *document.Document) { s.command("Format JSON (2 Spaces)") },
-					act2:  state.tr("To YAML", "转 YAML"),
-					cmd2:  func(s *model, _ *document.Document) { s.command("JSON to YAML") },
-				}, true
-			}
+	probe := probeCompactPayload(value)
+	// 2. Minified single-line JSON (>= 80 bytes, O(1) structural pre-filter + per-revision cache).
+	if inMemoryRegular && probe.isBracePair() && len(probe.trimmed) >= 80 && probe.prefixNewlines == 0 &&
+		(lang == ".json" || lang == ".json5" || (lang == "" && !isLog)) && dismissed != "minified-json" {
+		state.noteSmartPillSlowScan(doc)
+		if !strings.Contains(probe.trimmed, "\n") && json.Valid([]byte(probe.trimmed)) {
+			return smartPillSpec{
+				kind:  "minified-json",
+				badge: state.tr("Minified JSON", "检测到压缩 JSON"),
+				act1:  state.tr("Format", "格式化"),
+				cmd1:  func(s *model, _ *document.Document) { s.command("Format JSON (2 Spaces)") },
+				act2:  state.tr("To YAML", "转 YAML"),
+				cmd2:  func(s *model, _ *document.Document) { s.command("JSON to YAML") },
+			}, true
 		}
 	}
 	isJSONL := looksLikeJSONLines(prefix)
 	// 2a-extra. Escaped or Dirty JSON auto-rescue pill (skip valid multi-line JSONL streams).
-	if !isJSONL && withinScanLimit && !doc.Lightweight() && doc.LargeFile() == nil && len(value) >= 12 {
-		trimmed := strings.TrimSpace(value)
-		if !json.Valid([]byte(trimmed)) {
-			if (strings.Contains(trimmed, `{\"`) || strings.Contains(trimmed, `\"`)) && dismissed != "escaped-json" {
-				if _, err := texttools.UnescapeAndFormatJSON(trimmed, "  "); err == nil {
-					return smartPillSpec{
-						kind:  "escaped-json",
-						badge: state.tr("Escaped JSON", "检测到转义 JSON"),
-						act1:  state.tr("Unescape & Format", "去转义并格式化"),
-						cmd1:  func(s *model, _ *document.Document) { s.command(unescapeJSONCommand) },
-					}, true
-				}
+	if !isJSONL && inMemoryRegular && probe.ok && len(probe.trimmed) >= 12 {
+		if probe.isQuotePair() && probe.prefixNewlines <= 2 &&
+			(strings.Contains(probe.prefix, `{\"`) || strings.Contains(probe.prefix, `[\"`) || strings.Contains(probe.prefix, `\"`)) &&
+			dismissed != "escaped-json" {
+			state.noteSmartPillSlowScan(doc)
+			if formatted, err := texttools.UnescapeAndFormatJSON(probe.trimmed, "  "); err == nil && len(formatted) > 0 && (formatted[0] == '{' || formatted[0] == '[') {
+				return smartPillSpec{
+					kind:  "escaped-json",
+					badge: state.tr("Escaped JSON", "检测到转义 JSON"),
+					act1:  state.tr("Unescape & Format", "去转义并格式化"),
+					cmd1:  func(s *model, _ *document.Document) { s.command(unescapeJSONCommand) },
+				}, true
 			}
-			if (lang == ".json" || lang == ".json5" || strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) && dismissed != "dirty-json" {
-				if _, err := texttools.RepairAndFormatJSON(trimmed, "  "); err == nil {
-					return smartPillSpec{
-						kind:  "dirty-json",
-						badge: state.tr("Non-standard JSON", "非标 JSON / 字典"),
-						act1:  state.tr("Repair & Format", "容错修复美化"),
-						cmd1:  func(s *model, _ *document.Document) { s.command(repairDirtyJSONCommand) },
-					}, true
+		}
+		escapedCandidate := (probe.isBracePair() || withinScanLimit) && probe.prefixNewlines <= 2 &&
+			(strings.Contains(probe.prefix, `{\"`) || strings.Contains(probe.prefix, `\"`))
+		dirtyCandidate := (probe.isBracePair() && (withinScanLimit || probe.prefixNewlines <= 2)) ||
+			(withinScanLimit && (probe.first == '{' || probe.first == '['))
+		if escapedCandidate || dirtyCandidate {
+			state.noteSmartPillSlowScan(doc)
+			if !json.Valid([]byte(probe.trimmed)) {
+				if escapedCandidate && dismissed != "escaped-json" {
+					if formatted, err := texttools.UnescapeAndFormatJSON(probe.trimmed, "  "); err == nil && len(formatted) > 0 && (formatted[0] == '{' || formatted[0] == '[') {
+						return smartPillSpec{
+							kind:  "escaped-json",
+							badge: state.tr("Escaped JSON", "检测到转义 JSON"),
+							act1:  state.tr("Unescape & Format", "去转义并格式化"),
+							cmd1:  func(s *model, _ *document.Document) { s.command(unescapeJSONCommand) },
+						}, true
+					}
+				}
+				if dirtyCandidate && (lang == ".json" || lang == ".json5" || probe.first == '{' || probe.first == '[') && dismissed != "dirty-json" {
+					if _, err := texttools.RepairAndFormatJSON(probe.trimmed, "  "); err == nil {
+						return smartPillSpec{
+							kind:  "dirty-json",
+							badge: state.tr("Non-standard JSON", "非标 JSON / 字典"),
+							act1:  state.tr("Repair & Format", "容错修复美化"),
+							cmd1:  func(s *model, _ *document.Document) { s.command(repairDirtyJSONCommand) },
+						}, true
+					}
 				}
 			}
 		}
 	}
-	// 2b. Minified single-line XML (>= 80 bytes, bounded to safe scan window).
-	if withinScanLimit && !doc.Lightweight() && doc.LargeFile() == nil && (lang == ".xml" || (strings.HasPrefix(strings.TrimSpace(value), "<") && strings.Contains(value, "</"))) {
-		trimmed := strings.TrimSpace(value)
-		if len(trimmed) >= 80 && !strings.Contains(trimmed, "\n") && strings.HasPrefix(trimmed, "<") && strings.HasSuffix(trimmed, ">") {
-			if formatted, err := texttools.FormatXML(trimmed, "  "); err == nil && formatted != trimmed && dismissed != "minified-xml" {
+	// 2b. Minified single-line XML (>= 80 bytes, O(1) structural pre-filter + per-revision cache).
+	if inMemoryRegular && probe.isAnglePair() && len(probe.trimmed) >= 80 && probe.prefixNewlines == 0 && dismissed != "minified-xml" {
+		state.noteSmartPillSlowScan(doc)
+		if !strings.Contains(probe.trimmed, "\n") && (lang == ".xml" || strings.Contains(probe.trimmed, "</")) {
+			if formatted, err := texttools.FormatXML(probe.trimmed, "  "); err == nil && formatted != probe.trimmed {
 				return smartPillSpec{
 					kind:  "minified-xml",
 					badge: state.tr("Minified XML", "检测到压缩 XML"),
@@ -325,10 +418,9 @@ func (state *model) computeSmartPill(doc *document.Document, value, lang, dismis
 		}
 	}
 	// 2c. Single-line JWT token pasted into editor.
-	if withinScanLimit && !doc.Lightweight() && doc.LargeFile() == nil {
-		trimmed := strings.TrimSpace(value)
-		if len(trimmed) >= 20 && !strings.Contains(trimmed, "\n") && strings.Count(trimmed, ".") == 2 {
-			if _, err := texttools.DecodeJWT(trimmed); err == nil && dismissed != "jwt" {
+	if withinScanLimit && inMemoryRegular && probe.ok && len(probe.trimmed) >= 20 && probe.prefixNewlines == 0 {
+		if !strings.Contains(probe.trimmed, "\n") && strings.Count(probe.trimmed, ".") == 2 {
+			if _, err := texttools.DecodeJWT(probe.trimmed); err == nil && dismissed != "jwt" {
 				return smartPillSpec{
 					kind:  "jwt",
 					badge: state.tr("JWT Token", "检测到 JWT 令牌"),
@@ -339,10 +431,10 @@ func (state *model) computeSmartPill(doc *document.Document, value, lang, dismis
 		}
 	}
 	// 2c-ii. Smart Paste detection for single-blob Base64, URL-encoded payload, or compact XML.
-	if withinScanLimit && !doc.Lightweight() && doc.LargeFile() == nil && doc.Path == "" {
-		trimmed := strings.TrimSpace(value)
-		if len(trimmed) >= 16 && !strings.Contains(trimmed, "\n") {
-			if strings.HasPrefix(trimmed, "<") && strings.HasSuffix(trimmed, ">") && strings.Contains(trimmed, "</") && dismissed != "xml-paste" {
+	if withinScanLimit && inMemoryRegular && doc.Path == "" && probe.ok && len(probe.trimmed) >= 16 && probe.prefixNewlines == 0 {
+		trimmed := probe.trimmed
+		if !strings.Contains(trimmed, "\n") {
+			if probe.isAnglePair() && strings.Contains(trimmed, "</") && dismissed != "xml-paste" {
 				return smartPillSpec{
 					kind:  "xml-paste",
 					badge: state.tr("Compact XML", "检测到压缩 XML"),

@@ -113,7 +113,7 @@ func (state *model) dispatchShortcut(event gfx.KeyEvent) gfx.EventResult {
 	command := findShortcut(state.shortcuts, binding)
 	original := findShortcut(defaultShortcuts, binding)
 	editorTarget := event.Target == editorID || event.Target == rightEditorID
-	if !editorTarget && (nativeEditShortcut(command) || nativeEditShortcut(original)) {
+	if !editorTarget && (nativeEditShortcut(command) || (command == "" && nativeEditShortcut(original))) {
 		return gfx.EventResult{}
 	}
 	if command == "" {

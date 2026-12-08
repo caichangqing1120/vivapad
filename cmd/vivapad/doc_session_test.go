@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -73,6 +74,9 @@ func TestAllDocumentKeyedMapsCleanedOnRelease(t *testing.T) {
 	s.editorConfig = editorconfig.Properties{TabWidth: 2, TabWidthSet: true}
 	s.hasEditorConfig = true
 	s.dismissedSmartPill = "minified-json"
+	s.smartPill.store(smartPillCacheKey{editor: doc.Editor, revision: 1, textLen: 31}, smartPillSpec{kind: "minified-json"}, true)
+	s.stickyScroll.storeScopes(doc.Editor, 1, 31, ".go", 5, []stickyScopeItem{{line: 1, label: "func demo()"}})
+	s.stickyScroll.storeTotalLines(doc.Editor, 1, 31, 10)
 	s.scratchTitle = scratchTitleCacheEntry{revision: 1, title: "draft"}
 	s.hasScratchTitle = true
 	s.docText = docTextCacheEntry{revision: 1, value: "architecture leak guard payload"}
@@ -118,5 +122,53 @@ func TestAllDocumentKeyedMapsCleanedOnRelease(t *testing.T) {
 	}
 	if state.docSession(doc) != nil {
 		t.Error("docSession still exists after releaseDocument")
+	}
+}
+
+func TestDocSessionReleasesStickyScrollAndSmartPillCachesOnClose(t *testing.T) {
+	state, _ := startDriver(t)
+
+	// Open, populate both sticky-scroll and smart-pill caches across >64 documents,
+	// and close each one to verify 100% immediate release with zero residual entries.
+	var closed []*document.Document
+	for i := 0; i < 72; i++ {
+		doc := state.space.NewDocument()
+		payload := fmt.Sprintf("package p\nfunc fn%d() {\n%s}\n", i, strings.Repeat("\tx := 1\n", 12))
+		doc.Editor.Insert(payload)
+		val := doc.Editor.String()
+		if scopes := state.cachedStickyScopes(doc, ".go", val, 10); len(scopes) != 1 {
+			t.Fatalf("doc %d sticky scopes = %+v", i, scopes)
+		}
+		if lines := state.cachedStickyTotalLines(doc, val); lines <= 10 {
+			t.Fatalf("doc %d total lines = %d", i, lines)
+		}
+		_, _ = state.detectSmartPill(doc, val)
+
+		sess := state.docSession(doc)
+		if sess == nil || !sess.stickyScroll.hasEntry || !sess.smartPill.hasEntry {
+			t.Fatalf("doc %d expected stickyScroll and smartPill entries in docSession, got %+v", i, sess)
+		}
+
+		// Discard changes and close tab via standard model close lifecycle.
+		idx := state.documentIndex(doc)
+		if idx < 0 {
+			t.Fatalf("doc %d missing from workspace", i)
+		}
+		state.pendingClose = idx
+		state.finishClose(true)
+
+		if state.docSession(doc) != nil {
+			t.Fatalf("doc %d docSession leaked after closing tab", i)
+		}
+		closed = append(closed, doc)
+	}
+
+	for i, doc := range closed {
+		if state.docSession(doc) != nil {
+			t.Fatalf("closed doc %d resurrected in state.sessions", i)
+		}
+	}
+	if len(state.sessions) > len(state.space.Documents) {
+		t.Fatalf("state.sessions len=%d exceeds open documents len=%d", len(state.sessions), len(state.space.Documents))
 	}
 }

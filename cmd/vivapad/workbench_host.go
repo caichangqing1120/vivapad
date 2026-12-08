@@ -221,7 +221,7 @@ func coreCommandSpecs() []workbench.CommandSpec {
 		{ID: "edit.autocomplete.menu", Label: "Auto-Completion", Category: "Edit", Source: "core", Flags: workbench.SupportsLargeFile},
 		{ID: "edit.complete.word", Label: "Word Completion", Category: "Edit", Source: "core", Flags: workbench.MutatesText | workbench.RequiresWritable},
 		{ID: "edit.complete.path", Label: "Path Completion", Category: "Edit", Source: "core", Flags: workbench.MutatesText | workbench.RequiresWritable},
-		{ID: "edit.complete.function", Label: functionCompletionCommand, Category: "Edit", Source: "core", Flags: workbench.SupportsLargeFile},
+		{ID: "edit.complete.function", Label: functionCompletionCommand, Category: "Edit", Source: "core", Flags: workbench.MutatesText | workbench.RequiresWritable},
 		{ID: "edit.calltip.show", Label: parameterHintCommand, Category: "Edit", Source: "core", Flags: workbench.SupportsLargeFile | workbench.MacroSafe | workbench.RestoresFocus},
 		{ID: "edit.calltip.prev", Label: previousHintCommand, Category: "Edit", Source: "core", Flags: workbench.SupportsLargeFile | workbench.MacroSafe | workbench.RestoresFocus},
 		{ID: "edit.calltip.next", Label: nextHintCommand, Category: "Edit", Source: "core", Flags: workbench.SupportsLargeFile | workbench.MacroSafe | workbench.RestoresFocus},
@@ -234,7 +234,7 @@ func coreCommandSpecs() []workbench.CommandSpec {
 		// Core clipboard & large-file-capable input commands.
 		{ID: "edit.undo", Label: "Undo", Category: "Edit", Source: "core", Flags: workbench.MutatesText | workbench.RequiresWritable | workbench.CancelsIME | workbench.RestoresFocus | workbench.SupportsLargeFile},
 		{ID: "edit.redo", Label: "Redo", Category: "Edit", Source: "core", Flags: workbench.MutatesText | workbench.RequiresWritable | workbench.CancelsIME | workbench.RestoresFocus | workbench.SupportsLargeFile},
-		{ID: "edit.undo_large_burst", Label: undoLargeBurstCommand, Category: "Edit", Source: "core", Flags: workbench.CancelsIME | workbench.SupportsLargeFile},
+		{ID: "edit.undo_large_burst", Label: undoLargeBurstCommand, Category: "Edit", Source: "core", Flags: workbench.MutatesText | workbench.RequiresWritable | workbench.CancelsIME | workbench.SupportsLargeFile},
 		{ID: "edit.cut", Label: "Cut", Category: "Edit", Source: "core", Flags: workbench.MutatesText | workbench.RequiresWritable | workbench.CancelsIME | workbench.RestoresFocus | workbench.SupportsLargeFile | workbench.MacroSafe},
 		{ID: "edit.copy", Label: "Copy", Category: "Edit", Source: "core", Flags: workbench.CancelsIME | workbench.RestoresFocus | workbench.SupportsLargeFile | workbench.MacroSafe},
 		{ID: "edit.paste", Label: "Paste", Category: "Edit", Source: "core", Flags: workbench.MutatesText | workbench.RequiresWritable | workbench.CancelsIME | workbench.RestoresFocus | workbench.SupportsLargeFile | workbench.MacroSafe},
@@ -395,7 +395,7 @@ func (state *model) ensureWorkbench() *workbench.Registry {
 	registerFeature(workbench.CommandSpec{
 		ID: cmdIDNDJSONTable, Label: ndjsonTableCommand,
 		TitleEN: "NDJSON / JSON Lines Table View", TitleZH: "NDJSON / JSON Lines 表格视图",
-		Category: "Structured Data", Source: "feature:csvtable", Flags: instantFlags,
+		Category: "Structured Data", Source: "feature:csvtable", Flags: dialogFlags,
 	}, hasActiveDoc, func(ctx workbench.CommandContext) {
 		if !ctx.ActiveDocument().HasDocument {
 			ctx.ShowNotice(state.tr("No active document for table view", "当前无活动文档，无法打开表格视图"))

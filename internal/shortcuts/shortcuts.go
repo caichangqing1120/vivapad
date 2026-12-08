@@ -3,6 +3,7 @@ package shortcuts
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -183,8 +184,15 @@ func physicalVariants(binding Chord) []Chord {
 }
 
 func (registry *Registry) index(overrides map[string]Chord) (map[Chord]string, error) {
+	ids := make([]string, 0, len(registry.commands))
+	for id := range registry.commands {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+
 	keys := make(map[Chord]string)
-	for id, command := range registry.commands {
+	for _, id := range ids {
+		command := registry.commands[id]
 		bindings := append([]Chord{command.Default}, command.Aliases...)
 		if binding, ok := overrides[id]; ok {
 			if command.Fixed {
@@ -206,9 +214,9 @@ func (registry *Registry) index(overrides map[string]Chord) (map[Chord]string, e
 			keys[binding] = id
 		}
 	}
-	for id, command := range registry.commands {
-		_, overridden := overrides[id]
-		if !overridden && command.OptionalDefault && !command.Default.Empty() {
+	for _, id := range ids {
+		command := registry.commands[id]
+		if _, overridden := overrides[id]; !overridden && command.OptionalDefault && !command.Default.Empty() {
 			available := true
 			for _, key := range physicalVariants(command.Default) {
 				available = available && keys[key] == ""
@@ -217,7 +225,10 @@ func (registry *Registry) index(overrides map[string]Chord) (map[Chord]string, e
 				keys[command.Default] = id
 			}
 		}
-		if !overridden {
+	}
+	for _, id := range ids {
+		command := registry.commands[id]
+		if _, overridden := overrides[id]; !overridden {
 			for _, alias := range command.OptionalAliases {
 				if alias.Empty() {
 					continue
