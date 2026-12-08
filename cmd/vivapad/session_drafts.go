@@ -36,8 +36,12 @@ func (state *model) overflowSessionDraftIndex() (int, bool) {
 	return -1, false
 }
 
+func (state *model) canPreserveUpdateDrafts() bool {
+	return !state.independentWindow && state.sessionPath != "" && state.restorePreviousSession && !state.updates.downgrade
+}
+
 func (state *model) willStoreInSession(doc *document.Document) bool {
-	if doc == nil || state.independentWindow || state.sessionPath == "" || state.updates.restarting {
+	if doc == nil || state.independentWindow || state.sessionPath == "" {
 		return false
 	}
 	if !state.restorePreviousSession {
@@ -45,6 +49,15 @@ func (state *model) willStoreInSession(doc *document.Document) bool {
 	}
 	if doc.Lightweight() || doc.LargeFile() != nil {
 		return false
+	}
+	if state.updates.restarting {
+		if state.updates.downgrade || state.updates.approved[doc] {
+			return false
+		}
+		if doc.Path != "" {
+			return true
+		}
+		return doc.Dirty()
 	}
 	if doc.Path != "" {
 		if !doc.Dirty() {

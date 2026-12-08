@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/update"
 	"vivapad/internal/preferences"
 	"vivapad/internal/updater"
@@ -521,6 +523,317 @@ func TestUpdateDownloadProgressDoesNotOverlapStatusText(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUpdateInstallPreservesTemporaryAndUnsavedDraftsWithoutPrompt(t *testing.T) {
+	for _, trigger := range []string{"preferences", "auto-prompt"} {
+		t.Run(trigger, func(t *testing.T) {
+			root := t.TempDir()
+			sessionPath := filepath.Join(root, "settings", "session.json")
+			savedPath := filepath.Join(root, "notes.txt")
+			if err := os.WriteFile(savedPath, []byte("disk baseline"), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			state := newStartupModel(nil, sessionPath)
+			// Verify default preferences: RestorePreviousSession=true, sub-options=false.
+			if !state.restorePreviousSession || state.restoreUnsavedChanges || state.restoreTemporaryFiles {
+				t.Fatalf("unexpected defaults: session=%v unsaved=%v temp=%v", state.restorePreviousSession, state.restoreUnsavedChanges, state.restoreTemporaryFiles)
+			}
+
+			tempDoc := state.space.Current()
+			tempDoc.Editor.Insert("12412312312")
+			tempDoc.Editor.SetSelection(text.Range{Start: 2, End: 6})
+			state.command("Pin Tab")
+
+			if err := state.space.Open(savedPath); err != nil {
+				t.Fatal(err)
+			}
+			backedDoc := state.space.Current()
+			backedDoc.Editor.Insert("unsaved edit ")
+
+			calls, quits := 0, 0
+			state.updates.engine = testM6Updater{install: func(quit func()) error {
+				calls++
+				quit()
+				return nil
+			}}
+			state.updates.prepared = &updater.Prepared{}
+
+			config := newConfig(state)
+			state.closeWindow = func() { config.OnCloseRequest(func() { quits++ }) }
+
+			session, err := headless.Open(config, nil, headless.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			driver := session.Driver()
+
+			if trigger == "preferences" {
+				state.openUpdatePreferences()
+			} else {
+				state.chineseUI = true
+				state.updates.autoPrompt = true
+			}
+			if err := driver.Resize(940, 620); err != nil {
+				t.Fatal(err)
+			}
+			if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
+				t.Fatalf("update UI layout problems: %+v", problems)
+			}
+			if trigger == "auto-prompt" {
+				if shotDir := os.Getenv("VIVAPAD_UPDATE_SHOT_DIR"); shotDir != "" {
+					if err := session.Screenshot(filepath.Join(shotDir, "auto-update-zh-940x620.png")); err != nil && !strings.Contains(err.Error(), "no offscreen renderer") {
+						t.Fatal(err)
+					}
+				}
+				if err := driver.Resize(640, 400); err != nil {
+					t.Fatal(err)
+				}
+				if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
+					t.Fatalf("compact auto-update prompt layout problems: %+v", problems)
+				}
+				if shotDir := os.Getenv("VIVAPAD_UPDATE_SHOT_DIR"); shotDir != "" {
+					if err := session.Screenshot(filepath.Join(shotDir, "auto-update-zh-640x400.png")); err != nil && !strings.Contains(err.Error(), "no offscreen renderer") {
+						t.Fatal(err)
+					}
+					state.chineseUI = false
+					state.invalidator.Invalidate()
+					if err := driver.Resize(940, 620); err != nil {
+						t.Fatal(err)
+					}
+					if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
+						t.Fatalf("en auto-update prompt layout problems: %+v", problems)
+					}
+					if err := session.Screenshot(filepath.Join(shotDir, "auto-update-en-940x620.png")); err != nil && !strings.Contains(err.Error(), "no offscreen renderer") {
+						t.Fatal(err)
+					}
+				}
+				clickID(t, driver, autoInstallID)
+			} else {
+				clickID(t, driver, installUpdateID)
+			}
+
+			if calls != 1 || quits != 1 || state.pendingClose >= 0 {
+				t.Fatalf("update restart unexpectedly prompted or failed: calls=%d quits=%d pending=%d notice=%q", calls, quits, state.pendingClose, state.notice)
+			}
+			if disk, err := os.ReadFile(savedPath); err != nil || string(disk) != "disk baseline" {
+				t.Fatalf("update restart unexpectedly wrote to disk file: %q, %v", disk, err)
+			}
+			if _, err := os.Stat(state.recoveryPath); !os.IsNotExist(err) {
+				t.Fatalf("update restart left recovery file behind: %v", err)
+			}
+
+			reopened := newStartupModel(nil, sessionPath)
+			if len(reopened.space.Documents) != 2 {
+				t.Fatalf("restored tab count = %d, want 2", len(reopened.space.Documents))
+			}
+			r0, r1 := reopened.space.Documents[0], reopened.space.Documents[1]
+			if r0.Path != "" || r0.Name != "new 1" || r0.Editor.String() != "12412312312" || !r0.Dirty() || r0.Editor.Selection() != (text.Range{Start: 2, End: 6}) || !reopened.isPinned(r0) {
+				t.Fatalf("restored temp tab mismatch: path=%q name=%q text=%q dirty=%v sel=%+v pinned=%v", r0.Path, r0.Name, r0.Editor.String(), r0.Dirty(), r0.Editor.Selection(), reopened.isPinned(r0))
+			}
+			if r1.Path != backedDoc.Path || r1.Editor.String() != "unsaved edit disk baseline" || !r1.Dirty() {
+				t.Fatalf("restored backed tab mismatch: path=%q want=%q text=%q dirty=%v", r1.Path, backedDoc.Path, r1.Editor.String(), r1.Dirty())
+			}
+			if reopened.space.Current() != r1 {
+				t.Fatalf("active tab after restart = %q, want %q", reopened.space.Current().Name, r1.Name)
+			}
+		})
+	}
+}
+
+func TestUpdateInstallDraftEdgeCases(t *testing.T) {
+	t.Run("failed install keeps drafts open without writing session drafts", func(t *testing.T) {
+		root := t.TempDir()
+		sessionPath := filepath.Join(root, "settings", "session.json")
+		state := newStartupModel(nil, sessionPath)
+		doc := state.space.Current()
+		doc.Editor.Insert("draft survives failed install")
+
+		calls, quits := 0, 0
+		state.updates.engine = testM6Updater{install: func(quit func()) error {
+			calls++
+			return update.ErrManagedExternally
+		}}
+		state.updates.prepared = &updater.Prepared{}
+		config := newConfig(state)
+		state.closeWindow = func() { config.OnCloseRequest(func() { quits++ }) }
+
+		driver, err := app.NewDriver(config, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer driver.Close()
+
+		state.openUpdatePreferences()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		clickID(t, driver, installUpdateID)
+
+		if calls != 1 || quits != 0 || state.pendingClose >= 0 || !doc.Dirty() || doc.Editor.String() != "draft survives failed install" || !state.preferencesOpen || !errors.Is(state.updates.err, update.ErrManagedExternally) {
+			t.Fatalf("failed install mutated state: calls=%d quits=%d pending=%d dirty=%v prefs=%v err=%v", calls, quits, state.pendingClose, doc.Dirty(), state.preferencesOpen, state.updates.err)
+		}
+		if _, err := os.Stat(state.sessionDraftsPath); !os.IsNotExist(err) {
+			t.Fatalf("failed install created session-drafts.json: %v", err)
+		}
+	})
+
+	t.Run("downgrade still prompts dirty gate even with session restore enabled", func(t *testing.T) {
+		root := t.TempDir()
+		sessionPath := filepath.Join(root, "settings", "session.json")
+		state := newStartupModel(nil, sessionPath)
+		state.restorePreviousSession = true
+		state.restoreTemporaryFiles = true
+		doc := state.space.Current()
+		doc.Editor.Insert("unsaved before downgrade")
+
+		calls, quits := 0, 0
+		state.updates.engine = testM6Updater{install: func(quit func()) error {
+			calls++
+			quit()
+			return nil
+		}}
+		state.updates.prepared = &updater.Prepared{}
+		state.updates.downgrade = true
+		config := newConfig(state)
+		state.closeWindow = func() { config.OnCloseRequest(func() { quits++ }) }
+
+		driver, err := app.NewDriver(config, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer driver.Close()
+
+		state.openUpdatePreferences()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		clickID(t, driver, installUpdateID)
+		clickID(t, driver, downgradeContinueID)
+		if calls != 0 || quits != 0 || state.pendingClose < 0 || !doc.Dirty() {
+			t.Fatalf("downgrade bypassed dirty gate: calls=%d quits=%d pending=%d", calls, quits, state.pendingClose)
+		}
+		clickID(t, driver, cancelCloseID)
+		if calls != 0 || quits != 0 || !doc.Dirty() {
+			t.Fatal("canceling downgrade close altered draft")
+		}
+	})
+
+	t.Run("restore previous session disabled still prompts dirty gate", func(t *testing.T) {
+		root := t.TempDir()
+		sessionPath := filepath.Join(root, "settings", "session.json")
+		state := newStartupModel(nil, sessionPath)
+		state.restorePreviousSession = false
+		doc := state.space.Current()
+		doc.Editor.Insert("unsaved with session disabled")
+
+		calls, quits := 0, 0
+		state.updates.engine = testM6Updater{install: func(quit func()) error {
+			calls++
+			quit()
+			return nil
+		}}
+		state.updates.prepared = &updater.Prepared{}
+		config := newConfig(state)
+		state.closeWindow = func() { config.OnCloseRequest(func() { quits++ }) }
+
+		driver, err := app.NewDriver(config, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer driver.Close()
+
+		state.openUpdatePreferences()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		clickID(t, driver, installUpdateID)
+		if calls != 0 || quits != 0 || state.pendingClose < 0 || !doc.Dirty() {
+			t.Fatalf("update bypassed dirty gate with session restore disabled: calls=%d quits=%d pending=%d", calls, quits, state.pendingClose)
+		}
+	})
+
+	t.Run("32 MiB draft overflow prompts before install and discard allows small drafts to persist", func(t *testing.T) {
+		root := t.TempDir()
+		sessionPath := filepath.Join(root, "settings", "session.json")
+		state := newStartupModel(nil, sessionPath)
+		small := state.space.Current()
+		small.Editor.Insert("keep small draft across update")
+		huge := state.space.NewDocument()
+		huge.Editor.Insert(strings.Repeat("<", 6<<20))
+
+		calls, quits := 0, 0
+		state.updates.engine = testM6Updater{install: func(quit func()) error {
+			calls++
+			quit()
+			return nil
+		}}
+		state.updates.prepared = &updater.Prepared{}
+		config := newConfig(state)
+		state.closeWindow = func() { config.OnCloseRequest(func() { quits++ }) }
+
+		driver, err := app.NewDriver(config, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer driver.Close()
+
+		state.openUpdatePreferences()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		clickID(t, driver, installUpdateID)
+		if calls != 0 || quits != 0 || state.pendingClose != state.documentIndex(huge) {
+			t.Fatalf("overflow during update did not prompt largest tab first: calls=%d quits=%d pending=%d huge=%d", calls, quits, state.pendingClose, state.documentIndex(huge))
+		}
+		clickID(t, driver, discardID)
+		if calls != 1 || quits != 1 || state.pendingClose >= 0 {
+			t.Fatalf("discarding overflowing tab did not finish update install: calls=%d quits=%d pending=%d notice=%q", calls, quits, state.pendingClose, state.notice)
+		}
+		reopened := newStartupModel(nil, sessionPath)
+		if len(reopened.space.Documents) != 1 || reopened.space.Current().Editor.String() != "keep small draft across update" {
+			t.Fatalf("small draft was not preserved after discarding overflow tab: count=%d text=%q", len(reopened.space.Documents), reopened.space.Current().Editor.String())
+		}
+	})
+
+	t.Run("draft persistence failure aborts quit and keeps document open", func(t *testing.T) {
+		root := t.TempDir()
+		sessionPath := filepath.Join(root, "settings", "session.json")
+		state := newStartupModel(nil, sessionPath)
+		doc := state.space.Current()
+		doc.Editor.Insert("must not vanish on save error")
+		// Block session-drafts.json write by placing a directory at its path.
+		if err := os.MkdirAll(state.sessionDraftsPath, 0700); err != nil {
+			t.Fatal(err)
+		}
+
+		calls, quits := 0, 0
+		state.updates.engine = testM6Updater{install: func(quit func()) error {
+			calls++
+			quit()
+			return nil
+		}}
+		state.updates.prepared = &updater.Prepared{}
+		config := newConfig(state)
+		state.closeWindow = func() { config.OnCloseRequest(func() { quits++ }) }
+
+		driver, err := app.NewDriver(config, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer driver.Close()
+
+		state.openUpdatePreferences()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		clickID(t, driver, installUpdateID)
+		if calls != 1 || quits != 0 || !doc.Dirty() || !strings.Contains(state.notice, "Session drafts not saved:") {
+			t.Fatalf("draft write failure did not block quit safely: calls=%d quits=%d dirty=%v notice=%q", calls, quits, doc.Dirty(), state.notice)
+		}
+	})
 }
 
 func waitUpdateResult(t *testing.T, state *model) {

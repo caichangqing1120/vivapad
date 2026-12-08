@@ -390,6 +390,9 @@ func (state *model) paintAutomaticUpdatePrompt(canvas *gfx.Canvas, size gfx.Size
 		title = fmt.Sprintf(state.tr("VivaPad %s is ready", "VivaPad %s 已准备就绪"), ver)
 	}
 	message := state.tr("Save your open documents before installing and restarting.", "安装并重启前请保存打开的文档。")
+	if state.canPreserveUpdateDrafts() {
+		message = state.tr("Open tabs and unsaved drafts will be restored after restarting.", "重启后将自动恢复打开的标签页与未保存草稿。")
+	}
 	continueLabel := state.tr("Install & Restart", "安装并重启")
 	var bullets []string
 	notesURL, deltaBadge := "", ""

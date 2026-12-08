@@ -255,7 +255,11 @@ func (state *model) consumeUpdate() {
 		panel.prepared = result.prepared
 		if job.automatic && state.autoUpdate && result.err == nil && result.prepared != nil {
 			panel.autoPrompt = true
-			state.notice = state.tr("Update ready; save your documents before restarting", "更新已准备就绪；重启前请保存文档")
+			if state.canPreserveUpdateDrafts() {
+				state.notice = state.tr("Update ready; open tabs and drafts will be restored after restarting", "更新已准备就绪；重启后将恢复打开的标签与草稿")
+			} else {
+				state.notice = state.tr("Update ready; save your documents before restarting", "更新已准备就绪；重启前请保存文档")
+			}
 		}
 		return
 	}
@@ -310,8 +314,12 @@ func (state *model) requestUpdateInstall() {
 
 func (state *model) finishUpdateInstall(allow func()) {
 	panel := &state.updates
+	persisted := true
 	err := panel.engine.Install(panel.prepared, func() {
-		state.persistSession()
+		if !state.persistSession() {
+			persisted = false
+			return
+		}
 		allow()
 	})
 	panel.restarting, panel.approved = false, nil
@@ -319,6 +327,11 @@ func (state *model) finishUpdateInstall(allow func()) {
 		state.clearCloseSnapshot()
 		panel.err = err
 		state.openUpdatePreferences()
+		return
+	}
+	if !persisted {
+		state.clearCloseSnapshot()
+		state.invalidator.Invalidate()
 	}
 }
 

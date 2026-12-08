@@ -231,10 +231,6 @@ func (state *model) continueWindowClose(allow func()) {
 			return
 		}
 	}
-	if state.updates.restarting {
-		state.finishUpdateInstall(allow)
-		return
-	}
 	if index, ok := state.overflowSessionDraftIndex(); ok {
 		state.notice = state.tr(
 			"Session drafts exceed 32 MiB; save or discard tabs to close",
@@ -242,6 +238,10 @@ func (state *model) continueWindowClose(allow func()) {
 		)
 		state.pendingClose, state.allowClose = index, allow
 		state.invalidator.Invalidate()
+		return
+	}
+	if state.updates.restarting {
+		state.finishUpdateInstall(allow)
 		return
 	}
 	if !state.persistSession() {
