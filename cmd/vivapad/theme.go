@@ -322,7 +322,10 @@ func (state *model) paintSubmenu(canvas *gfx.Canvas, size gfx.Size, parentRight 
 
 func (state *model) paintCommandSubmenu(canvas *gfx.Canvas, size gfx.Size, parentRight float32, spec submenuSpec) {
 	if selected := state.paintSubmenu(canvas, size, parentRight, spec); selected >= 0 {
-		state.command(spec.Commands[selected])
+		command := spec.Commands[selected]
+		canvas.AfterPaint(func() {
+			state.command(command)
+		})
 	}
 }
 
@@ -385,7 +388,7 @@ func (state *model) paintThemeMenu(canvas *gfx.Canvas, size gfx.Size, parentRigh
 	canvas.HitWithOptions(impID, impBounds, importVSCodeThemeCommand, gfx.HitOptions{Role: gfx.RoleMenuItem})
 	if canvas.Clicked(impID) {
 		state.menuOpen, state.themeMenuOpen = -1, false
-		state.requestImportVSCodeTheme()
+		canvas.AfterPaint(state.requestImportVSCodeTheme)
 	}
 	canvas.PopOverlayClip()
 	canvas.PopLayer()

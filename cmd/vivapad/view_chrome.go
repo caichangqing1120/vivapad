@@ -70,12 +70,16 @@ func (state *model) paintToolbar(canvas *gfx.Canvas, width float32) {
 		state.showInActivePane(state.space.NewDocument())
 	}
 	if button(openID, openIcon, "Open", true) {
-		state.cancelMacroForCommand()
-		state.openFiles()
+		canvas.AfterPaint(func() {
+			state.cancelMacroForCommand()
+			state.openFiles()
+		})
 	}
 	if button(saveID, saveIcon, "Save", true) {
-		state.cancelMacroForCommand()
-		state.save(state.space.Active, false)
+		canvas.AfterPaint(func() {
+			state.cancelMacroForCommand()
+			state.save(state.space.Active, false)
+		})
 	}
 	separator := func() {
 		if x+10+buttonWidth <= limit {

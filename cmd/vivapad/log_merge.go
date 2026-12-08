@@ -208,13 +208,15 @@ func (state *model) paintLogMergeDialog(canvas *gfx.Canvas, size gfx.Size) {
 	tbY := box.Y + 68
 	if state.paintDialogButton(canvas, mergeAddID, gfx.Rect{X: box.X + 20, Y: tbY, Width: 108, Height: 26},
 		state.tr("+ Add Files…", "+ 添加文件…"), false, ui.busy) {
-		paths, err := app.OpenFiles(app.OpenFileOptions{
-			Title:         state.tr("Choose log files to merge", "选择要合并的日志文件"),
-			AllowMultiple: true,
+		canvas.AfterPaint(func() {
+			paths, err := state.openFilesNative(app.OpenFileOptions{
+				Title:         state.tr("Choose log files to merge", "选择要合并的日志文件"),
+				AllowMultiple: true,
+			})
+			if err == nil && len(paths) > 0 {
+				state.addLogMergePaths(paths)
+			}
 		})
-		if err == nil && len(paths) > 0 {
-			state.addLogMergePaths(paths)
-		}
 	}
 	if state.paintDialogButton(canvas, mergeAddOpenID, gfx.Rect{X: box.X + 136, Y: tbY, Width: 118, Height: 26},
 		state.tr("Add Open Tabs", "导入已开标签"), false, ui.busy) {

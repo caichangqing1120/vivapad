@@ -79,9 +79,15 @@ func (state *model) paintCharsetMenu(canvas *gfx.Canvas, size gfx.Size, parentRi
 	openFile := state.menuOpen == 0
 	state.menuOpen, state.charsetMenuOpen = -1, false
 	if openFile {
-		state.cancelMacroForCommand()
-		state.openFilesWithEncoding(charsetCommands[selected].Encoding)
+		encoding := charsetCommands[selected].Encoding
+		canvas.AfterPaint(func() {
+			state.cancelMacroForCommand()
+			state.openFilesWithEncoding(encoding)
+		})
 	} else {
-		state.command(charsetCommands[selected].Label)
+		label := charsetCommands[selected].Label
+		canvas.AfterPaint(func() {
+			state.command(label)
+		})
 	}
 }

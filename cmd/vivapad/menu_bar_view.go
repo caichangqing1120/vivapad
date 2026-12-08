@@ -413,7 +413,10 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 		canvas.Unclip()
 	}
 	if selected != "" {
-		state.command(selected)
+		command := selected
+		canvas.AfterPaint(func() {
+			state.command(command)
+		})
 	}
 	searchParentY := func(command string) float32 {
 		index := slices.Index(commands, command) - state.searchMenuOffset

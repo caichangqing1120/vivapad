@@ -370,7 +370,7 @@ func (state *model) paintWindowsDialog(canvas *gfx.Canvas, size gfx.Size) {
 					canvas.RequestFocus(state.commandEditorFocusID())
 				}
 			case windowsSaveID:
-				state.saveWindowsDialogSelection()
+				canvas.AfterPaint(state.saveWindowsDialogSelection)
 			case windowsCloseID:
 				state.closeWindowsDialogSelection()
 			case windowsSortTabsID:

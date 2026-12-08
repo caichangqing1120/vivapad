@@ -102,7 +102,7 @@ func (state *model) dismissFileResults(focused gfx.ID) gfx.ID {
 }
 
 func (state *model) browseFilesDirectory() {
-	path, err := app.OpenDirectory(app.OpenDirectoryOptions{Title: state.tr("Find in Files", "在文件中查找")})
+	path, err := state.openDirectoryNative(app.OpenDirectoryOptions{Title: state.tr("Find in Files", "在文件中查找")})
 	if err != nil {
 		if !errors.Is(err, app.ErrCanceled) {
 			state.notice = err.Error()

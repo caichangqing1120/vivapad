@@ -476,7 +476,7 @@ func (state *model) paintCloseDialog(canvas *gfx.Canvas, size gfx.Size) {
 		if hitButton(canvas, button.id, bounds, button.label) {
 			switch button.id {
 			case saveCloseID:
-				state.finishClose(false)
+				canvas.AfterPaint(func() { state.finishClose(false) })
 			case discardID:
 				state.finishClose(true)
 			case cancelCloseID:

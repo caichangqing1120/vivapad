@@ -130,7 +130,7 @@ func (state *model) browseNPPImport() {
 	if dialog == nil || dialog.job != nil {
 		return
 	}
-	path, err := app.OpenDirectory(app.OpenDirectoryOptions{Title: state.preferenceText(nppImportCommand), InitialDirectory: dialog.root.String()})
+	path, err := state.openDirectoryNative(app.OpenDirectoryOptions{Title: state.preferenceText(nppImportCommand), InitialDirectory: dialog.root.String()})
 	if err == nil {
 		dialog.root = text.NewEditor(path)
 		dialog.readFields()

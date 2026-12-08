@@ -242,7 +242,7 @@ func (state *model) paintUDLActions(canvas *gfx.Canvas, bounds gfx.Rect, dialog 
 		choose := row(112, 29)
 		choose.Width = min(choose.Width, 150)
 		if palette.m5Button(canvas, udlChooseImportID, choose, state.tr("Choose JSON File…", "选择 JSON 文件…"), false) {
-			state.importUDLJSON(dialog)
+			canvas.AfterPaint(func() { state.importUDLJSON(dialog) })
 			return
 		}
 	case udlExport:
@@ -256,7 +256,8 @@ func (state *model) paintUDLActions(canvas *gfx.Canvas, bounds gfx.Rect, dialog 
 			{udlExportAllID, state.tr("All Saved Languages…", "全部已保存语言…"), false},
 		} {
 			if palette.m5Button(canvas, option.id, row(44+float32(index)*38, 30), option.label, option.disabled) {
-				state.exportUDLJSON(dialog, index == 1)
+				exportAll := index == 1
+				canvas.AfterPaint(func() { state.exportUDLJSON(dialog, exportAll) })
 				return
 			}
 		}
@@ -322,7 +323,7 @@ func readUDLJSON(path string) ([]syntax.UDL, error) {
 }
 
 func (state *model) importUDLJSON(dialog *m5Dialog) {
-	paths, err := app.OpenFiles(app.OpenFileOptions{Title: state.tr("Import JSON", "导入 JSON"), Filters: state.udlJSONFilters()})
+	paths, err := state.openFilesNative(app.OpenFileOptions{Title: state.tr("Import JSON", "导入 JSON"), Filters: state.udlJSONFilters()})
 	if errors.Is(err, app.ErrCanceled) || err == nil && len(paths) == 0 {
 		return
 	}
@@ -369,7 +370,7 @@ func (state *model) exportUDLJSON(dialog *m5Dialog, all bool) {
 	data, err := syntax.ExportUDLBundle(definitions)
 	if err == nil {
 		var path string
-		path, err = app.SaveFile(app.SaveFileOptions{Title: state.tr("Export JSON", "导出 JSON"), SuggestedName: name, DefaultExtension: "json", Filters: state.udlJSONFilters()})
+		path, err = state.saveFileNative(app.SaveFileOptions{Title: state.tr("Export JSON", "导出 JSON"), SuggestedName: name, DefaultExtension: "json", Filters: state.udlJSONFilters()})
 		if errors.Is(err, app.ErrCanceled) || err == nil && path == "" {
 			return
 		}

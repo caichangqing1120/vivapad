@@ -91,7 +91,7 @@ func (state *model) importVSCodeThemeFromFile(path string) error {
 }
 
 func (state *model) requestImportVSCodeTheme() {
-	paths, err := app.OpenFiles(app.OpenFileOptions{
+	paths, err := state.openFilesNative(app.OpenFileOptions{
 		Title:         state.tr("Import VS Code Theme (.json / .jsonc)", "导入 VS Code 主题（.json / .jsonc）"),
 		AllowMultiple: false,
 	})

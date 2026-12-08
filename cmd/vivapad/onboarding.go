@@ -167,8 +167,10 @@ func (state *model) paintOnboardingDialog(canvas *gfx.Canvas, size gfx.Size) {
 	if w >= 480 {
 		if state.paintDialogButton(canvas, onboardingImportThemeID, gfx.Rect{X: box.X + w - 168, Y: y - 4, Width: 144, Height: 24},
 			state.tr("Import VS Code…", "导入 VS Code 主题…"), false, false) {
-			state.requestImportVSCodeTheme()
-			state.onboarding.activeTheme = state.currentThemeDisplayName()
+			canvas.AfterPaint(func() {
+				state.requestImportVSCodeTheme()
+				state.onboarding.activeTheme = state.currentThemeDisplayName()
+			})
 		}
 	}
 	y += 26

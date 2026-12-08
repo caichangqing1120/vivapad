@@ -297,7 +297,7 @@ func (state *model) paintFilesDialog(canvas *gfx.Canvas, size gfx.Size) {
 		return state.settingsButton(canvas, id, bounds, label, primary)
 	}
 	if button(filesBrowseID, "Browse...", gfx.Rect{X: x + width - 96, Y: y + 81 + shift, Width: 78, Height: 26}, false) {
-		state.browseFilesDirectory()
+		canvas.AfterPaint(state.browseFilesDirectory)
 	}
 	checkbox := func(id gfx.ID, label string, checked *bool, left, top, span float32) {
 		label = state.preferenceText(label)

@@ -234,7 +234,8 @@ func (state *model) paintEmptyEditorWatermark(canvas *gfx.Canvas, bounds gfx.Rec
 		canvas.Label(canvas.FitLine(label, fontSize, gfx.WeightMedium, labelW), gfx.Rect{X: labelX, Y: tile.Y, Width: labelW, Height: tileH}, gfx.TextStyle{Size: fontSize, Weight: gfx.WeightMedium, Color: palette.text})
 		canvas.HitWithOptions(item.id, tile, label, gfx.HitOptions{Role: gfx.RoleButton, Cursor: gfx.PointerCursorHand, SkipFocus: true, Hint: badge})
 		if canvas.Clicked(item.id) && item.run != nil {
-			item.run()
+			run := item.run
+			canvas.AfterPaint(run)
 		}
 	}
 

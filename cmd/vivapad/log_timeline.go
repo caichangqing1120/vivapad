@@ -614,7 +614,7 @@ func (state *model) importLogRuleSetsFromFile(path string) (int, error) {
 }
 
 func (state *model) requestImportLogRuleSet() {
-	paths, err := app.OpenFiles(app.OpenFileOptions{
+	paths, err := state.openFilesNative(app.OpenFileOptions{
 		Title:         state.tr("Import Log Filter Rule Set (.json)", "导入日志过滤规则集（.json）"),
 		AllowMultiple: false,
 	})
@@ -630,7 +630,7 @@ func (state *model) requestImportLogRuleSet() {
 }
 
 func (state *model) requestExportLogRuleSet() {
-	path, err := app.SaveFile(app.SaveFileOptions{
+	path, err := state.saveFileNative(app.SaveFileOptions{
 		Title:         state.tr("Export Log Filter Rule Set (.json)", "导出日志过滤规则集（.json）"),
 		SuggestedName: "vivapad-log-ruleset.json",
 	})

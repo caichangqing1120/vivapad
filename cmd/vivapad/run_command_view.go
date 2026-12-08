@@ -134,7 +134,7 @@ func (state *model) paintRunDialog(canvas *gfx.Canvas, size gfx.Size) {
 			canvas.DrawIcon(button.icon, bounds.Inset(gfx.All(5)), palette.text)
 			if hitButton(canvas, button.id, bounds, button.label) {
 				if button.id == runDialogBrowseID {
-					state.browseRunExecutable()
+					canvas.AfterPaint(state.browseRunExecutable)
 				} else {
 					state.runVariablesOpen = !state.runVariablesOpen
 				}

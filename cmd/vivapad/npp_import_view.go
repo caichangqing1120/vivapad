@@ -58,7 +58,7 @@ func (state *model) paintNPPImport(canvas *gfx.Canvas, size gfx.Size) {
 	line := top + 31
 	state.paintBatchField(canvas, gfx.Rect{X: left, Y: line, Width: inner.Width - 100, Height: 25}, nppRootID, state.tr("Notepad++ configuration directory", "Notepad++ 配置目录"), state.tr("Paste or type a directory path", "粘贴或输入目录路径"), nppImportText(dialog.root.String()), busy)
 	if palette.m5Button(canvas, nppBrowseID, gfx.Rect{X: right - 92, Y: line, Width: 92, Height: 25}, state.tr("Browse…", "选择目录…"), busy) {
-		state.browseNPPImport()
+		canvas.AfterPaint(state.browseNPPImport)
 	}
 	if dialog.focus {
 		canvas.RequestFocusOnce(nppRootID)

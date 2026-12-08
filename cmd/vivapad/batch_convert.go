@@ -129,7 +129,10 @@ func (dialog *batchConvertDialog) textInput(id gfx.ID) *app.TextInput {
 
 func (state *model) browseBatchDirectory() {
 	dialog := state.batchConvert
-	path, err := app.OpenDirectory(app.OpenDirectoryOptions{
+	if dialog == nil {
+		return
+	}
+	path, err := state.openDirectoryNative(app.OpenDirectoryOptions{
 		Title: state.tr("Batch Convert: Select Directory", "批量转换：选择目录"), InitialDirectory: dialog.inputs.root,
 	})
 	if err == nil {

@@ -60,8 +60,11 @@ func (state *model) addFolderRoot(path string) error {
 }
 
 func (state *model) chooseFolderRoot() {
+	if state.nativePickerActive {
+		return
+	}
 	defer state.requestNativeChooserFocus()
-	path, err := app.OpenDirectory(app.OpenDirectoryOptions{Title: state.tr("Open Folder as Workspace", "打开文件夹作为工作区")})
+	path, err := state.openDirectoryNative(app.OpenDirectoryOptions{Title: state.tr("Open Folder as Workspace", "打开文件夹作为工作区")})
 	if errors.Is(err, app.ErrCanceled) {
 		return
 	}

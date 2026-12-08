@@ -75,7 +75,7 @@ func (state *model) paintBatchConvert(canvas *gfx.Canvas, size gfx.Size) {
 		state.paintBatchField(canvas, gfx.Rect{X: left, Y: line, Width: inner.Width - 96, Height: 24}, batchRootID,
 			state.tr("Directory path", "目录路径"), state.tr("Directory path", "目录路径"), dialog.inputs.root, busy)
 		if palette.m5Button(canvas, batchBrowseID, gfx.Rect{X: right - 88, Y: line, Width: 88, Height: 24}, state.tr("Browse…", "选择目录…"), busy) {
-			state.browseBatchDirectory()
+			canvas.AfterPaint(state.browseBatchDirectory)
 		}
 		line += 29
 		state.paintBatchField(canvas, gfx.Rect{X: left, Y: line, Width: inner.Width - 152, Height: 24}, batchGlobID,

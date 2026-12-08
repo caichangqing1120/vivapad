@@ -467,6 +467,8 @@ type modelSessionSyncState struct {
 	externalWatcher             *externalWatcher
 	externalWatchFailed         bool
 	legacyRecovery              map[*document.Document]*recovery.Tab // nil tab means clean before preedit
+	openFilesPicker             func(app.OpenFileOptions) ([]string, error)
+	nativePickerActive          bool
 	saveHTMLPicker              func(app.SaveFileOptions) (string, error)
 	monitors                    map[*document.Document]*fileMonitor
 	windowRecentOffset          int

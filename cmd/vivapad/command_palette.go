@@ -746,10 +746,13 @@ func (state *model) paintCommandPalette(canvas *gfx.Canvas, size gfx.Size) {
 	canvas.PopLayer()
 	canvas.PopFocusScope()
 	if chosen >= 0 {
-		if focus := state.executePaletteEntry(palette.matches[chosen]); !focus.IsZero() {
-			canvas.RequestFocusOnce(focus)
-		}
-		state.invalidator.Invalidate()
+		entry := palette.matches[chosen]
+		canvas.AfterPaint(func() {
+			if focus := state.executePaletteEntry(entry); !focus.IsZero() {
+				canvas.RequestFocusOnce(focus)
+			}
+			state.invalidator.Invalidate()
+		})
 	} else if canvas.Clicked(paletteDismissID) {
 		state.closeCommandPalette()
 		canvas.RequestFocusOnce(palette.returnFocus)

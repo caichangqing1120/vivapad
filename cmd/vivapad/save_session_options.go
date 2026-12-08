@@ -13,8 +13,11 @@ func (state *model) openSaveSessionOptions() {
 		return
 	}
 	if state.saveSessionPicker != nil {
+		if state.nativePickerActive {
+			return
+		}
 		defer state.requestNativeChooserFocus()
-		selection, err := state.saveSessionPicker(
+		selection, err := state.saveFileWithCheckboxNative(
 			app.SaveFileOptions{Title: state.tr("Save Session", "保存会话"), SuggestedName: "session.xml", DefaultExtension: "xml"},
 			app.SaveFileCheckbox{Label: state.tr("Save Folder as Workspace", "同时保存文件夹工作区"), Checked: state.folderVisible},
 		)
@@ -77,7 +80,8 @@ func (state *model) paintSaveSessionOptions(canvas *gfx.Canvas, size gfx.Size) {
 			if button.id == saveSessionCancelID {
 				state.saveSessionOptionsOpen = false
 			} else {
-				state.saveNPPSession(state.saveSessionIncludeWorkspace)
+				includeWorkspace := state.saveSessionIncludeWorkspace
+				canvas.AfterPaint(func() { state.saveNPPSession(includeWorkspace) })
 			}
 		}
 	}

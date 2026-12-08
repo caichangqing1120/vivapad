@@ -94,7 +94,7 @@ func (state *model) paintFolderPanel(canvas *gfx.Canvas, bounds gfx.Rect) {
 		if hitButton(canvas, button.id, buttonBounds, button.label) {
 			switch button.id {
 			case folderAddID:
-				state.chooseFolderRoot()
+				canvas.AfterPaint(state.chooseFolderRoot)
 			case folderRefreshID:
 				state.refreshFolderTree()
 			case folderCloseID:

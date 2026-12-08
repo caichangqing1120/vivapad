@@ -160,7 +160,7 @@ func (state *model) applyRunDialog() {
 
 func (state *model) browseRunExecutable() {
 	input := state.runInput
-	paths, err := app.OpenFiles(app.OpenFileOptions{Title: state.tr("Program to Run", "选择要运行的程序")})
+	paths, err := state.openFilesNative(app.OpenFileOptions{Title: state.tr("Program to Run", "选择要运行的程序")})
 	if input == nil || !state.runDialogOpen || state.runSaveMode || state.runInput != input {
 		return
 	}

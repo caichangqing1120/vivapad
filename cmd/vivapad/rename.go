@@ -26,9 +26,12 @@ func (state *model) requestRename() {
 		state.notice = "Cannot rename an internal VivaPad data file"
 		return
 	}
+	if state.nativePickerActive {
+		return
+	}
 	extension := strings.TrimPrefix(filepath.Ext(doc.Name), ".")
 	defer state.requestNativeChooserFocus()
-	path, err := app.SaveFile(app.SaveFileOptions{Title: state.tr("Rename", "重命名"), SuggestedName: doc.Name, DefaultExtension: extension})
+	path, err := state.saveFileNative(app.SaveFileOptions{Title: state.tr("Rename", "重命名"), SuggestedName: doc.Name, DefaultExtension: extension})
 	if err != nil {
 		if !errors.Is(err, app.ErrCanceled) {
 			state.notice = err.Error()
