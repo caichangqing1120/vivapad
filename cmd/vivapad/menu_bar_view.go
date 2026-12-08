@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"weak"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -12,7 +14,133 @@ import (
 	"vivapad/internal/syntax"
 )
 
-var menuBackID = tree.ID(page, "menu-submenu-back")
+var (
+	menuBackID       = tree.ID(page, "menu-submenu-back")
+	menuBarDismissID = tree.ID(page, "menu-bar-dismiss")
+)
+
+type menuHoverGeometry struct {
+	inPaintOpenMenu      bool
+	surfaceDepth         int
+	hoverOpenedTopMenu   int
+	parentPanelRect      gfx.Rect
+	subPanelRect         gfx.Rect
+	subChildPanelRect    gfx.Rect
+	openFlyoutCmd        string
+	openTriggerID        gfx.ID
+	openTriggerRect      gfx.Rect
+	openChildTriggerID   gfx.ID
+	openChildTriggerRect gfx.Rect
+	lastPointer          gfx.Point
+	hasPointer           bool
+}
+
+var (
+	menuHoverMu       sync.Mutex
+	menuHoverTrackers = make(map[weak.Pointer[model]]*menuHoverGeometry)
+)
+
+func (state *model) menuHoverGeo() *menuHoverGeometry {
+	if state == nil {
+		return &menuHoverGeometry{}
+	}
+	key := weak.Make(state)
+	menuHoverMu.Lock()
+	defer menuHoverMu.Unlock()
+	if geo, ok := menuHoverTrackers[key]; ok {
+		return geo
+	}
+	if len(menuHoverTrackers) > 8 {
+		for k := range menuHoverTrackers {
+			if k.Value() == nil {
+				delete(menuHoverTrackers, k)
+			}
+		}
+	}
+	geo := &menuHoverGeometry{hoverOpenedTopMenu: -1}
+	menuHoverTrackers[key] = geo
+	return geo
+}
+
+func (state *model) recordMenuSurfaceBounds(bounds gfx.Rect) {
+	if state == nil {
+		return
+	}
+	geo := state.menuHoverGeo()
+	if !geo.inPaintOpenMenu {
+		return
+	}
+	switch geo.surfaceDepth {
+	case 0:
+		geo.parentPanelRect = bounds
+	case 1:
+		geo.subPanelRect = bounds
+	case 2:
+		geo.subChildPanelRect = bounds
+	}
+	geo.surfaceDepth++
+}
+
+func (state *model) currentOpenFlyoutTriggerY(canvas *gfx.Canvas) (float32, bool) {
+	if state == nil || state.menuOpen < 0 {
+		return 0, false
+	}
+	cmd := state.activeFlyoutParentCommand()
+	if cmd == "" {
+		return 0, false
+	}
+	id := state.menuParentItemID(state.menuOpen, cmd)
+	if id.IsZero() {
+		return 0, false
+	}
+	bounds, ok := canvas.HitBounds(id)
+	if !ok || bounds.Width <= 0 {
+		return 0, false
+	}
+	return bounds.Y, true
+}
+
+func pointInMenuRect(pt gfx.Point, r gfx.Rect) bool {
+	return r.Width > 0 && r.Height > 0 &&
+		pt.X >= r.X && pt.X < r.X+r.Width &&
+		pt.Y >= r.Y && pt.Y < r.Y+r.Height
+}
+
+func inSubmenuAimCorridor(prevPt, pt gfx.Point, hasPrev bool, triggerRect, panelRect gfx.Rect) bool {
+	if triggerRect.Width <= 0 || panelRect.Width <= 0 {
+		return false
+	}
+	if !components.SubmenuSafe(triggerRect, panelRect, pt) {
+		return false
+	}
+	if !hasPrev {
+		return false
+	}
+	// Submenu placed to the right of parent trigger row.
+	if panelRect.X >= triggerRect.X+triggerRect.Width-10 {
+		dx := pt.X - prevPt.X
+		if dx <= 0.5 || prevPt.X >= panelRect.X {
+			return false
+		}
+		t := min(1, max(0, dx/(panelRect.X-prevPt.X)))
+		minY := prevPt.Y + t*((panelRect.Y-6)-prevPt.Y) - 2
+		maxY := prevPt.Y + t*((panelRect.Y+panelRect.Height+6)-prevPt.Y) + 2
+		return pt.Y >= minY && pt.Y <= maxY
+	}
+	// Submenu flipped to the left of parent trigger row.
+	panelRight := panelRect.X + panelRect.Width
+	if panelRight <= triggerRect.X+10 {
+		dx := prevPt.X - pt.X
+		if dx <= 0.5 || prevPt.X <= panelRight {
+			return false
+		}
+		t := min(1, max(0, dx/(prevPt.X-panelRight)))
+		minY := prevPt.Y + t*((panelRect.Y-6)-prevPt.Y) - 2
+		maxY := prevPt.Y + t*((panelRect.Y+panelRect.Height+6)-prevPt.Y) + 2
+		return pt.Y >= minY && pt.Y <= maxY
+	}
+	return false
+}
 
 const submenuBackRowHeight float32 = 26
 
@@ -44,7 +172,7 @@ func (state *model) paintSubmenuBackRow(canvas *gfx.Canvas, rect gfx.Rect, paren
 }
 
 func (state *model) submenuBackKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if event.Release || event.Modifiers != 0 {
+	if event.Modifiers != 0 {
 		return gfx.EventResult{}, false
 	}
 	if event.Key != gfx.KeyLeft && event.Key != gfx.KeyBackspace {
@@ -56,6 +184,9 @@ func (state *model) submenuBackKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	}
 	if state.menuOpen == menuIndexLanguage && event.Target == languageFilterID {
 		return gfx.EventResult{}, false
+	}
+	if event.Release {
+		return gfx.EventResult{Handled: true}, true
 	}
 	if state.hashMenuOpen {
 		state.hashMenuOpen = false
@@ -88,8 +219,7 @@ func (state *model) openMenuLayers() (dismissLayer, panelLayer, childLayer uint1
 	return 7, 8, 9
 }
 
-func (state *model) closeAllMenuSubmenus() {
-	state.resetLanguageMenuFilter()
+func (state *model) closeFlyoutSubmenusOnly() {
 	state.pasteSpecialOpen = false
 	state.recentOpen, state.lineMenuOpen, state.caseMenuOpen, state.sessionMenuOpen, state.bookmarkMenuOpen, state.changeHistoryMenuOpen, state.closeMultipleMenuOpen, state.containingMenuOpen, state.autoMenuOpen, state.selectedSearchMenuOpen, state.blankMenuOpen, state.copyPathsMenuOpen, state.readOnlyMenuOpen, state.onSelectionMenuOpen, state.multiAllMenuOpen, state.multiNextMenuOpen = false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false
 	state.markJumpMenuOpen = false
@@ -107,6 +237,346 @@ func (state *model) closeAllMenuSubmenus() {
 	state.eolMenuOpen = false
 	state.charsetMenuOpen = false
 	state.savedMacroMenuOpen = false
+}
+
+func (state *model) closeAllMenuSubmenus() {
+	state.resetLanguageMenuFilter()
+	state.closeFlyoutSubmenusOnly()
+}
+
+func (state *model) activeFlyoutParentCommand() string {
+	switch state.menuOpen {
+	case menuIndexFile:
+		switch {
+		case state.recentOpen:
+			return recentFilesCommand
+		case state.sessionMenuOpen:
+			return "Sessions"
+		case state.closeMultipleMenuOpen:
+			return "Close Multiple Documents"
+		case state.containingMenuOpen:
+			return "Open Containing Folder"
+		case state.charsetMenuOpen:
+			return "Open as Encoding..."
+		}
+	case menuIndexEdit:
+		switch {
+		case state.pasteSpecialOpen:
+			return pasteSpecialCommand
+		case state.lineMenuOpen:
+			return "Line Operations"
+		case state.caseMenuOpen:
+			return "Convert Case"
+		case state.blankMenuOpen:
+			return "Blank Operations"
+		case state.copyPathsMenuOpen:
+			return "Copy to Clipboard"
+		case state.autoMenuOpen:
+			return "Auto-Completion"
+		case state.commentMenuOpen:
+			return "Comment/Uncomment"
+		case state.insertDateOpen:
+			return "Insert"
+		case state.eolMenuOpen:
+			return "EOL Conversion"
+		case state.onSelectionMenuOpen:
+			return "On Selection"
+		case state.multiAllMenuOpen:
+			return "Multi-select All"
+		case state.multiNextMenuOpen:
+			return "Multi-select Next"
+		case state.readOnlyMenuOpen:
+			return "Read-Only in Notepad++"
+		}
+	case menuIndexSearch:
+		return state.searchSubmenuParent()
+	case menuIndexView:
+		switch {
+		case state.productivityMenu == compareMenu:
+			return compareMenu
+		case state.themeMenuOpen:
+			return themeMenuCommand
+		case state.symbolMenuOpen:
+			return "Show Symbol"
+		case state.viewTabMenuOpen:
+			return "Tab"
+		case state.foldMenuOpen && state.foldMenuUnfold:
+			return "Unfold Level"
+		case state.foldMenuOpen:
+			return "Fold Level"
+		case state.namedBrowserMenuOpen:
+			return namedBrowserMenuCommand
+		}
+	case menuIndexEncoding:
+		if state.charsetMenuOpen {
+			return "Character sets"
+		}
+	case menuIndexTools:
+		if state.productivityMenu != "" {
+			return state.productivityMenu
+		}
+	case menuIndexMacro:
+		if state.savedMacroMenuOpen {
+			return "Saved Macros"
+		}
+	case menuIndexWindow:
+		if state.windowSortMenuOpen {
+			return "Sort By"
+		}
+	case menuIndexSelection:
+		switch {
+		case state.multiAllMenuOpen:
+			return "Multi-select All"
+		case state.multiNextMenuOpen:
+			return "Multi-select Next"
+		}
+	case menuIndexHash:
+		if state.hashMenuOpen && state.hashMenuIndex >= 0 && state.hashMenuIndex < len(hashAlgorithmCommands) {
+			return hashAlgorithmCommands[state.hashMenuIndex]
+		}
+	}
+	return ""
+}
+
+func (state *model) menuParentItemID(menu int, command string) gfx.ID {
+	if command == "" || menu < 0 || menu >= len(menuCommands) {
+		return gfx.ID{}
+	}
+	if menu == menuIndexWindow {
+		switch command {
+		case "Sort By":
+			return menuItemScope.At(0)
+		case "Windows...":
+			return menuItemScope.At(1)
+		}
+		return gfx.ID{}
+	}
+	idx := slices.Index(menuCommands[menu], command)
+	if idx < 0 {
+		return gfx.ID{}
+	}
+	return menuItemScope.At(idx)
+}
+
+func (state *model) menuCommandForItemID(id gfx.ID) (string, bool) {
+	if id.Scope() != menuItemScope || state.menuOpen < 0 || state.menuOpen >= len(menuCommands) {
+		return "", false
+	}
+	if state.menuOpen == menuIndexLanguage {
+		return "", false
+	}
+	if state.menuOpen == menuIndexWindow {
+		for idx, cmd := range []string{"Sort By", "Windows..."} {
+			if id == menuItemScope.At(idx) {
+				return cmd, true
+			}
+		}
+		return "", false
+	}
+	cmds := menuCommands[state.menuOpen]
+	for idx, cmd := range cmds {
+		if id == menuItemScope.At(idx) {
+			return cmd, cmd != ""
+		}
+	}
+	return "", false
+}
+
+func (state *model) isMenuCommandDisabled(menu int, command string) bool {
+	return menu == menuIndexWindow && command == "Recent Window" ||
+		command == enableLargeEditCommand && !state.canEnableOverlay(state.space.Current()) ||
+		command == postItCommand && (state.requestDecoration == nil || state.requestAlwaysOnTop == nil || state.postIt.pending)
+}
+
+func (state *model) isFlyoutSubmenuCommand(menu int, command string) bool {
+	if _, isBridge := submenuBridgeTargets[command]; isBridge {
+		return false
+	}
+	switch menu {
+	case menuIndexTools:
+		return isToolsProductivityParent(command)
+	case menuIndexHash:
+		return hashAlgorithmForName(command) != 0
+	case menuIndexView:
+		switch command {
+		case "Show Symbol", "Tab", "Fold Level", "Unfold Level", namedBrowserMenuCommand, themeMenuCommand, compareMenu:
+			return true
+		}
+		return false
+	}
+	switch command {
+	case recentFilesCommand, "Line Operations", "Insert", "Convert Case", "Comment/Uncomment",
+		"EOL Conversion", "Sort By", "Blank Operations", "Copy to Clipboard", "On Selection",
+		"Multi-select All", "Multi-select Next", "Auto-Completion", "Sessions", "Bookmark",
+		"Change History", "Jump Up", "Jump Down", "Style All Occurrences of Token",
+		"Style One Token", "Clear Style", "Copy Styled Text", "Close Multiple Documents",
+		"Open Containing Folder", "Selected Text Search", "Character sets", "Open as Encoding...",
+		"Saved Macros", pasteSpecialCommand, "Read-Only in Notepad++":
+		return true
+	}
+	return false
+}
+
+func (state *model) openFlyoutSubmenu(menu int, command string) bool {
+	if !state.isFlyoutSubmenuCommand(menu, command) {
+		return false
+	}
+	if state.activeFlyoutParentCommand() == command {
+		return false
+	}
+	state.closeFlyoutSubmenusOnly()
+	switch command {
+	case recentFilesCommand:
+		state.recentOpen = true
+	case "Sessions":
+		state.sessionMenuOpen = true
+	case "Close Multiple Documents":
+		state.closeMultipleMenuOpen = true
+	case "Open Containing Folder":
+		state.containingMenuOpen = true
+	case "Open as Encoding...", "Character sets":
+		state.charsetMenuOpen, state.charsetOffset = true, 0
+	case pasteSpecialCommand:
+		state.pasteSpecialOpen = true
+	case "Line Operations":
+		state.lineMenuOpen, state.lineMenuOffset = true, 0
+	case "Convert Case":
+		state.caseMenuOpen = true
+	case "Blank Operations":
+		state.blankMenuOpen = true
+	case "Copy to Clipboard":
+		state.copyPathsMenuOpen = true
+	case "Auto-Completion":
+		state.autoMenuOpen = true
+	case "Comment/Uncomment":
+		state.commentMenuOpen = true
+	case "Insert":
+		state.insertDateOpen = true
+	case "EOL Conversion":
+		state.eolMenuOpen = true
+	case "On Selection":
+		state.onSelectionMenuOpen = true
+	case "Multi-select All":
+		state.multiAllMenuOpen = true
+	case "Multi-select Next":
+		state.multiNextMenuOpen = true
+	case "Read-Only in Notepad++":
+		state.readOnlyMenuOpen = true
+	case "Selected Text Search":
+		state.selectedSearchMenuOpen = true
+	case "Change History":
+		state.changeHistoryMenuOpen = true
+		if doc := state.space.Current(); doc != nil {
+			if reason, bad := changeHistoryUnavailable(doc); bad {
+				state.notice = reason
+			}
+		}
+	case "Style All Occurrences of Token", "Style One Token", "Clear Style", "Copy Styled Text":
+		state.styleMenuMode = styleMenuCommands[command]
+	case "Jump Up", "Jump Down":
+		state.markJumpMenuOpen, state.markJumpPrevious = true, command == "Jump Up"
+	case "Bookmark":
+		state.bookmarkMenuOpen = true
+	case "Show Symbol":
+		state.symbolMenuOpen = true
+	case "Tab":
+		state.viewTabMenuOpen, state.viewTabOffset = true, 0
+	case "Fold Level", "Unfold Level":
+		state.foldMenuOpen, state.foldMenuUnfold = true, command == "Unfold Level"
+	case namedBrowserMenuCommand:
+		state.namedBrowserMenuOpen = true
+	case themeMenuCommand:
+		state.themeMenuOpen = true
+	case structuredToolsMenu, encodingToolsMenu, compareMenu, hashToolsMenu, ecosystemSubmenuCommand:
+		state.productivityMenu = command
+	case "Saved Macros":
+		state.savedMacroMenuOpen, state.savedMacroOffset = true, 0
+	case "Sort By":
+		state.windowSortMenuOpen = true
+	case "MD5", "SHA-1", "SHA-256", "SHA-512":
+		state.hashAlgorithm = hashAlgorithmForName(command)
+		state.hashMenuIndex = int(state.hashAlgorithm) - 1
+		state.hashMenuOpen = true
+	default:
+		return false
+	}
+	return true
+}
+
+func (state *model) handleMenuPointerMove(event gfx.PointerEvent) (gfx.EventResult, bool) {
+	if state.usesNativeMenuBar() || state.menuOpen < 0 || event.Kind != gfx.PointerMove {
+		return gfx.EventResult{}, false
+	}
+	geo := state.menuHoverGeo()
+	pt := gfx.Point{X: event.X, Y: event.Y}
+	prevPt, hasPrev := geo.lastPointer, geo.hasPointer
+	geo.lastPointer, geo.hasPointer = pt, true
+
+	if pt.Y >= menuHeight {
+		geo.hoverOpenedTopMenu = -1
+	}
+	if state.menuOpen == menuIndexTools && state.productivityMenu == hashToolsMenu {
+		if geo.subChildPanelRect.Width > 0 && pointInMenuRect(pt, geo.subChildPanelRect) {
+			return gfx.EventResult{}, false
+		}
+		if event.Target.Scope() == productivityScope {
+			hoveredIdx := -1
+			for i := range hashAlgorithmCommands {
+				if event.Target == productivityScope.At(i) {
+					hoveredIdx = i
+					break
+				}
+			}
+			if hoveredIdx >= 0 {
+				if state.hashMenuOpen && hoveredIdx == state.hashMenuIndex {
+					return gfx.EventResult{}, false
+				}
+				if state.hashMenuOpen && geo.subChildPanelRect.Width > 0 &&
+					inSubmenuAimCorridor(prevPt, pt, hasPrev, geo.openChildTriggerRect, geo.subChildPanelRect) {
+					return gfx.EventResult{Repaint: true}, true
+				}
+				state.hashAlgorithm = hashAlgorithmForName(hashAlgorithmCommands[hoveredIdx])
+				state.hashMenuIndex = hoveredIdx
+				state.hashMenuOpen = true
+				return gfx.EventResult{Repaint: true}, true
+			}
+		}
+	}
+
+	openCmd := state.activeFlyoutParentCommand()
+	if openCmd != "" && geo.subPanelRect.Width > 0 {
+		if pointInMenuRect(pt, geo.subPanelRect) || (geo.subChildPanelRect.Width > 0 && pointInMenuRect(pt, geo.subChildPanelRect)) {
+			return gfx.EventResult{}, false
+		}
+		if event.Target == geo.openTriggerID || pointInMenuRect(pt, geo.openTriggerRect) {
+			return gfx.EventResult{}, false
+		}
+		if hoveredCmd, ok := state.menuCommandForItemID(event.Target); ok {
+			if inSubmenuAimCorridor(prevPt, pt, hasPrev, geo.openTriggerRect, geo.subPanelRect) {
+				return gfx.EventResult{Repaint: true}, true
+			}
+			if !state.isMenuCommandDisabled(state.menuOpen, hoveredCmd) && state.isFlyoutSubmenuCommand(state.menuOpen, hoveredCmd) {
+				if state.openFlyoutSubmenu(state.menuOpen, hoveredCmd) {
+					return gfx.EventResult{Repaint: true}, true
+				}
+				return gfx.EventResult{}, false
+			}
+			state.closeFlyoutSubmenusOnly()
+			return gfx.EventResult{Repaint: true}, true
+		}
+		if !components.SubmenuSafe(geo.openTriggerRect, geo.subPanelRect, pt) && pointInMenuRect(pt, geo.parentPanelRect) {
+			state.closeFlyoutSubmenusOnly()
+			return gfx.EventResult{Repaint: true}, true
+		}
+		return gfx.EventResult{}, false
+	}
+
+	if hoveredCmd, ok := state.menuCommandForItemID(event.Target); ok {
+		if !state.isMenuCommandDisabled(state.menuOpen, hoveredCmd) && state.openFlyoutSubmenu(state.menuOpen, hoveredCmd) {
+			return gfx.EventResult{Repaint: true}, true
+		}
+	}
+	return gfx.EventResult{}, false
 }
 
 func (state *model) selectTopMenu(index int) {
@@ -208,7 +678,8 @@ func (state *model) paintMenuBar(canvas *gfx.Canvas, width float32) {
 		id := menuScope.At(index)
 		enabled := index < len(menuCommands) && len(menuCommands[index]) > 0 && menuCommands[index][0] != ""
 		activeAnchor := state.menuOpen >= 0 && menuBarAnchorIndex(state.menuOpen) == index
-		if activeAnchor {
+		elevateBarButton := state.menuOpen >= 0 || state.menuOverflowOpen
+		if elevateBarButton {
 			_, panelLayer, _ := state.openMenuLayers()
 			canvas.PushLayer(panelLayer)
 		}
@@ -222,24 +693,37 @@ func (state *model) paintMenuBar(canvas *gfx.Canvas, width float32) {
 		smallLabel(canvas, label, gfx.Rect{X: x + 9, Y: 1, Width: itemWidth - 11, Height: 24}, color, fontSize)
 		if enabled {
 			canvas.HitWithOptions(id, item, label, gfx.HitOptions{Role: gfx.RoleButton})
+			geo := state.menuHoverGeo()
 			if canvas.Clicked(id) {
-				if state.menuOpen == index {
-					state.closeAllMenuSubmenus()
-					state.menuOpen = -1
+				if activeAnchor {
+					if geo.hoverOpenedTopMenu == index {
+						geo.hoverOpenedTopMenu = -1
+					} else {
+						state.closeAllMenuSubmenus()
+						state.menuOpen = -1
+						geo.hoverOpenedTopMenu = -1
+					}
 				} else {
 					state.selectTopMenu(index)
+					geo.hoverOpenedTopMenu = -1
 				}
-			} else if state.menuOpen >= 0 && !state.menuOverflowOpen && hovered == id && hovered != state.lastMenuHover && index != state.menuOpen {
+			} else if state.menuOpen >= 0 && !state.menuOverflowOpen && hovered == id && hovered != state.lastMenuHover && !activeAnchor {
 				state.selectTopMenu(index)
+				geo.hoverOpenedTopMenu = index
 			}
 		}
-		if activeAnchor {
+		if elevateBarButton {
 			canvas.PopLayer()
 		}
 		x += itemWidth
 	}
 	state.lastMenuHover = hovered
 	if reserve != 0 {
+		elevateOverflow := state.menuOpen >= 0 || state.menuOverflowOpen
+		if elevateOverflow {
+			_, panelLayer, _ := state.openMenuLayers()
+			canvas.PushLayer(panelLayer)
+		}
 		button := gfx.Rect{X: max(leading, usableRight-28), Y: 1, Width: 25, Height: 24}
 		if state.menuOverflowOpen || canvas.Hovered() == menuOverflowID {
 			canvas.Rounded(button.Inset(gfx.All(2)), 4, palette.toolbarHover)
@@ -249,6 +733,9 @@ func (state *model) paintMenuBar(canvas *gfx.Canvas, width float32) {
 		if canvas.Clicked(menuOverflowID) {
 			state.menuOpen, state.menuOverflowOpen = -1, !state.menuOverflowOpen
 			state.closeAllMenuSubmenus()
+		}
+		if elevateOverflow {
+			canvas.PopLayer()
 		}
 	} else {
 		state.menuOverflowOpen = false
@@ -263,13 +750,49 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 		return
 	}
 	if state.menuOpen < 0 || state.menuOpen >= len(menuCommands) || menuHidden(state.menuOpen) {
+		geo := state.menuHoverGeo()
+		*geo = menuHoverGeometry{hoverOpenedTopMenu: -1}
 		return
 	}
+	geo := state.menuHoverGeo()
+	geo.inPaintOpenMenu = true
+	geo.surfaceDepth = 0
+	geo.parentPanelRect = gfx.Rect{}
+	geo.subPanelRect = gfx.Rect{}
+	geo.subChildPanelRect = gfx.Rect{}
+	geo.openFlyoutCmd = ""
+	geo.openTriggerID = gfx.ID{}
+	geo.openTriggerRect = gfx.Rect{}
+	geo.openChildTriggerID = gfx.ID{}
+	geo.openChildTriggerRect = gfx.Rect{}
+	defer func() {
+		geo.inPaintOpenMenu = false
+		if state.menuOpen < 0 {
+			return
+		}
+		if openCmd := state.activeFlyoutParentCommand(); openCmd != "" {
+			geo.openFlyoutCmd = openCmd
+			geo.openTriggerID = state.menuParentItemID(state.menuOpen, openCmd)
+			if rect, ok := canvas.HitBounds(geo.openTriggerID); ok {
+				geo.openTriggerRect = rect
+			}
+			if state.menuOpen == menuIndexTools && openCmd == hashToolsMenu && state.hashMenuOpen {
+				algoIdx := min(max(0, state.hashMenuIndex), len(hashAlgorithmCommands)-1)
+				geo.openChildTriggerID = productivityScope.At(algoIdx)
+				if rect, ok := canvas.HitBounds(geo.openChildTriggerID); ok {
+					geo.openChildTriggerRect = rect
+				}
+			}
+		}
+	}()
 	dismissLayer, panelLayer, _ := state.openMenuLayers()
+	leading, trailing := state.titlebarInsets(canvas)
+	usableRight := max(leading, size.Width-trailing)
 	canvas.SetEscapeTarget(menuDismissID)
 	canvas.PushLayer(dismissLayer)
-	canvas.HitWithOptions(menuDismissID, gfx.Rect{Y: menuHeight, Width: size.Width, Height: size.Height - menuHeight}, state.preferenceText("Close menu"), gfx.HitOptions{Role: gfx.RoleButton})
-	if canvas.Clicked(menuDismissID) {
+	canvas.HitWithOptions(menuBarDismissID, gfx.Rect{X: leading, Y: 0, Width: max(0, usableRight-leading), Height: menuHeight}, state.preferenceText("Close menu"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
+	canvas.HitWithOptions(menuDismissID, gfx.Rect{Y: menuHeight, Width: size.Width, Height: max(0, size.Height-menuHeight)}, state.preferenceText("Close menu"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
+	if canvas.Clicked(menuDismissID) || canvas.Clicked(menuBarDismissID) {
 		state.menuOpen = -1
 		state.closeAllMenuSubmenus()
 		canvas.PopLayer()
@@ -277,7 +800,6 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	canvas.PopLayer()
 	anchorIndex := menuBarAnchorIndex(state.menuOpen)
-	leading, _ := state.titlebarInsets(canvas)
 	x := 8 + leading
 	for _, index := range topMenuBarOrder {
 		if index == anchorIndex {
@@ -429,6 +951,7 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 	if menuHot.Scope() != menuItemScope {
 		menuHot = canvas.FocusVisible()
 	}
+	activeFlyoutCmd := state.activeFlyoutParentCommand()
 	settingsOrder := [...]int{0, 14, 15, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16}
 	for row := 0; row < visible; row++ {
 		index := row
@@ -447,7 +970,8 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 		if row > 0 && menuDividerBefore(state.menuOpen, index) {
 			canvas.Fill(gfx.Rect{X: item.X + 8, Y: item.Y, Width: item.Width - 16, Height: 1}, palette.chromeLine)
 		}
-		if menuHot == id {
+		rowHighlighted := menuHot == id || (activeFlyoutCmd != "" && command == activeFlyoutCmd)
+		if rowHighlighted {
 			canvas.Rounded(item, 5, palette.hover)
 		}
 		checked := state.menuSelected(command)
@@ -531,7 +1055,7 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 	if state.insertDateOpen && state.menuOpen == 1 {
 		state.paintInsertDateMenu(canvas, size, x+width)
 	}
-	if state.hashMenuOpen && (state.menuOpen == menuIndexTools || state.menuOpen == menuIndexHash) {
+	if state.hashMenuOpen && (state.menuOpen == menuIndexHash || (state.menuOpen == menuIndexTools && state.productivityMenu == "")) {
 		state.paintHashMenu(canvas, size, x, x+width, rows.Y+float32(state.hashMenuIndex)*rowHeight)
 	}
 	if state.productivityMenu != "" && state.menuOpen == 7 {

@@ -220,7 +220,7 @@ func (state *model) editorTheme() gfx.Theme {
 func (state *model) themeCommand(command string) bool {
 	if command == themeMenuCommand {
 		state.productivityMenu = ""
-		state.menuOpen, state.themeMenuOpen = 3, !state.themeMenuOpen
+		state.menuOpen, state.themeMenuOpen = 3, true
 		state.symbolMenuOpen, state.viewTabMenuOpen, state.foldMenuOpen, state.namedBrowserMenuOpen = false, false, false, false
 		state.invalidator.Invalidate()
 		return true
@@ -245,6 +245,7 @@ func (state *model) themeCommand(command string) bool {
 }
 
 func (state *model) paintElevatedSurface(canvas *gfx.Canvas, bounds gfx.Rect, radius float32) {
+	state.recordMenuSurfaceBounds(bounds)
 	palette := state.palette()
 	outer, inner := gfx.RGBA(15, 23, 42, 0.06), gfx.RGBA(15, 23, 42, 0.09)
 	if state.renderTheme != syntax.ClassicLight {
@@ -274,9 +275,18 @@ func (state *model) paintSubmenu(canvas *gfx.Canvas, size gfx.Size, parentRight 
 		width = min(spec.MaxWidth, size.Width-parentRight-4)
 		x = parentRight
 	}
+	anchorY := spec.AnchorY
+	if spec.Width <= 0 {
+		if triggerY, ok := state.currentOpenFlyoutTriggerY(canvas); ok {
+			anchorY = triggerY
+		}
+	}
 	height := float32(len(spec.Commands))*27 + 8
-	y := min(spec.AnchorY, max(menuHeight, size.Height-statusHeight-height-4))
+	y := min(anchorY, max(menuHeight, size.Height-statusHeight-height-4))
 	_, _, childLayer := state.openMenuLayers()
+	if spec.Scope == hashScope && state.menuOpen == menuIndexTools {
+		childLayer++
+	}
 	canvas.PushLayer(childLayer)
 	state.paintElevatedSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: height}, 8)
 	hot := canvas.Hovered()

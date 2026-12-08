@@ -140,6 +140,26 @@ var (
 		gfx.MoveTo(6, 11), gfx.LineTo(18, 11), gfx.LineTo(18, 20), gfx.LineTo(6, 20), gfx.ClosePath(),
 		gfx.MoveTo(9, 11), gfx.LineTo(9, 7.5), gfx.CubicTo(9, 3.8, 15, 3.8, 15, 7.5), gfx.LineTo(15, 11),
 	}}
+	tableGridIcon = gfx.Icon{ViewBox: 24, Stroke: 1.9, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(3, 5), gfx.LineTo(21, 5), gfx.LineTo(21, 19), gfx.LineTo(3, 19), gfx.ClosePath(),
+		gfx.MoveTo(3, 10), gfx.LineTo(21, 10), gfx.MoveTo(3, 14.5), gfx.LineTo(21, 14.5),
+		gfx.MoveTo(9, 5), gfx.LineTo(9, 19), gfx.MoveTo(15, 5), gfx.LineTo(15, 19),
+	}}
+	puzzleGridIcon = gfx.Icon{ViewBox: 24, Stroke: 1.9, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(4, 4), gfx.LineTo(10.5, 4), gfx.LineTo(10.5, 10.5), gfx.LineTo(4, 10.5), gfx.ClosePath(),
+		gfx.MoveTo(13.5, 4), gfx.LineTo(20, 4), gfx.LineTo(20, 10.5), gfx.LineTo(13.5, 10.5), gfx.ClosePath(),
+		gfx.MoveTo(4, 13.5), gfx.LineTo(10.5, 13.5), gfx.LineTo(10.5, 20), gfx.LineTo(4, 20), gfx.ClosePath(),
+		gfx.MoveTo(16.75, 13.5), gfx.LineTo(16.75, 20), gfx.MoveTo(13.5, 16.75), gfx.LineTo(20, 16.75),
+	}}
+	bookGuideIcon = gfx.Icon{ViewBox: 24, Stroke: 1.9, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(12, 6.5), gfx.CubicTo(10, 5, 6.5, 5, 4, 6), gfx.LineTo(4, 18.5), gfx.CubicTo(6.5, 17.5, 10, 17.5, 12, 19),
+		gfx.MoveTo(12, 6.5), gfx.CubicTo(14, 5, 17.5, 5, 20, 6), gfx.LineTo(20, 18.5), gfx.CubicTo(17.5, 17.5, 14, 17.5, 12, 19),
+		gfx.MoveTo(12, 6.5), gfx.LineTo(12, 19),
+	}}
+	chatBubbleIcon = gfx.Icon{ViewBox: 24, Stroke: 1.9, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(4, 5.5), gfx.LineTo(20, 5.5), gfx.LineTo(20, 15.5), gfx.LineTo(9.5, 15.5), gfx.LineTo(5, 19.5), gfx.LineTo(5, 15.5), gfx.LineTo(4, 15.5), gfx.ClosePath(),
+		gfx.MoveTo(8, 10.5), gfx.LineTo(16, 10.5),
+	}}
 )
 
 func menuCommandIcon(command string) (gfx.Icon, bool) {
@@ -177,9 +197,9 @@ func menuCommandIcon(command string) (gfx.Icon, bool) {
 		return redoIcon, true
 	case "Cut":
 		return cutIcon, true
-	case "Copy", "Copy to Clipboard", "Copy Styled Text", pasteSpecialCommand:
+	case "Copy", "Copy to Clipboard", "Copy Styled Text":
 		return copyIcon, true
-	case "Paste", clipboardRingCommand:
+	case "Paste", pasteSpecialCommand, clipboardRingCommand:
 		return pasteIcon, true
 	case "Select All", "Column Editor...":
 		return selectAllIcon, true
@@ -187,8 +207,18 @@ func menuCommandIcon(command string) (gfx.Icon, bool) {
 		return duplicateIcon, true
 	case readOnlyCurrentCommand, "Read-Only in Notepad++":
 		return lockIcon, true
-	case "Comment/Uncomment", formatDocumentCommand, structuredToolsMenu, encodingToolsMenu, csvTableCommand, snippetsCommand:
+	case formatDocumentCommand:
+		return sparklesIcon, true
+	case csvTableCommand:
+		return tableGridIcon, true
+	case encodingToolsMenu:
+		return replaceIcon, true
+	case "Comment/Uncomment", structuredToolsMenu, snippetsCommand:
 		return codeIcon, true
+	case textPipelineCommand, runSubmenuCommand:
+		return terminalIcon, true
+	case mergeLogsCommand:
+		return sortIcon, true
 
 	case "Find...", "Find in Files...", filterLinesCommand, extractRegexMatchesCommand, "Incremental Search":
 		return searchIcon, true
@@ -225,8 +255,12 @@ func menuCommandIcon(command string) (gfx.Icon, bool) {
 		return eyeIcon, true
 	case "Always on Top":
 		return pinIcon, true
-	case "Toggle Full Screen Mode", distractionFreeCommand, postItCommand:
+	case "Toggle Full Screen Mode":
 		return fullscreenIcon, true
+	case distractionFreeCommand:
+		return eyeIcon, true
+	case postItCommand:
+		return windowIcon, true
 	case themeMenuCommand:
 		return moonIcon, true
 	case hexViewCommand:
@@ -234,8 +268,14 @@ func menuCommandIcon(command string) (gfx.Icon, bool) {
 
 	case batchConvertCommand:
 		return replaceIcon, true
-	case "Preferences...", "Date Time Format...", extensionsCommand, ecosystemSubmenuCommand:
+	case "Preferences...", "Date Time Format...", settingsSubmenuCommand:
 		return settingsIcon, true
+	case ecosystemSubmenuCommand, extensionsCommand:
+		return puzzleGridIcon, true
+	case sharePackCommand:
+		return externalIcon, true
+	case macroSubmenuCommand:
+		return playIcon, true
 	case shortcutMapperCommand:
 		return keyboardIcon, true
 	case styleConfiguratorCommand, highlightTokenAutoCommand:
@@ -257,13 +297,25 @@ func menuCommandIcon(command string) (gfx.Icon, bool) {
 		return terminalIcon, true
 	case "Sort By":
 		return sortIcon, true
-	case aboutHelpCommand, debugHelpCommand, feedbackHelpCommand, onboardingCommand, projectPageHelpCommand, userGuideHelpCommand, commandLineHelpCommand:
+	case aboutHelpCommand:
 		return infoIcon, true
+	case userGuideHelpCommand:
+		return bookGuideIcon, true
+	case commandLineHelpCommand:
+		return terminalIcon, true
+	case debugHelpCommand:
+		return codeIcon, true
+	case feedbackHelpCommand:
+		return chatBubbleIcon, true
+	case onboardingCommand:
+		return sparklesIcon, true
+	case projectPageHelpCommand:
+		return externalIcon, true
 	case "Select and Find Next":
 		return searchIcon, true
 	}
 	if command == fileReadOnlyLabel() {
-		return lockIcon, true
+		return fileIcon, true
 	}
 	return gfx.Icon{}, false
 }

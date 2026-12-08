@@ -222,8 +222,6 @@ func TestInWindowSubmenuBackNavigationClickAndKeyboard(t *testing.T) {
 		{"Settings", menuIndexTools, settingsSubmenuCommand, menuIndexSettings},
 		{"Macro", menuIndexTools, macroSubmenuCommand, menuIndexMacro},
 		{"Run", menuIndexTools, runSubmenuCommand, menuIndexRun},
-		{"Hash", menuIndexTools, hashToolsMenu, menuIndexHash},
-		{"Extensions & Ecosystem", menuIndexTools, ecosystemSubmenuCommand, menuIndexEcosystem},
 	}
 
 	for _, langCase := range []struct {
@@ -332,6 +330,45 @@ func TestInWindowSubmenuBackNavigationClickAndKeyboard(t *testing.T) {
 			}
 			if state.menuOpen != menuIndexLanguage {
 				t.Fatalf("KeyBackspace in language filter unexpectedly left Language submenu: menuOpen=%d", state.menuOpen)
+			}
+			if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+				t.Fatal(err)
+			}
+
+			// Hash and Extensions & Ecosystem open as side flyout submenus beside Tools
+			// while retaining direct menuIndexHash / menuIndexEcosystem Back fallback.
+			for _, flyoutCmd := range []string{hashToolsMenu, ecosystemSubmenuCommand} {
+				clickID(t, driver, menuScope.At(menuIndexTools))
+				clickID(t, driver, menuItemScope.At(slices.Index(menuCommands[menuIndexTools], flyoutCmd)))
+				if state.menuOpen != menuIndexTools || state.productivityMenu != flyoutCmd {
+					t.Fatalf("clicking %q got menuOpen=%d productivityMenu=%q, want Tools flyout", flyoutCmd, state.menuOpen, state.productivityMenu)
+				}
+				if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
+					t.Fatalf("Tools flyout %s layout problems: %+v", flyoutCmd, problems)
+				}
+				if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+					t.Fatal(err)
+				}
+				if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, legacyIdx := range []int{menuIndexHash, menuIndexEcosystem} {
+				state.selectTopMenu(legacyIdx)
+				state.invalidator.Invalidate()
+				if err := driver.Pump(); err != nil {
+					t.Fatal(err)
+				}
+				if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
+					t.Fatalf("legacy fallback menu %d layout problems: %+v", legacyIdx, problems)
+				}
+				clickID(t, driver, menuBackID)
+				if state.menuOpen != menuIndexTools {
+					t.Fatalf("legacy fallback Back from %d led to %d, want %d", legacyIdx, state.menuOpen, menuIndexTools)
+				}
+				if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+					t.Fatal(err)
+				}
 			}
 		})
 	}

@@ -8,11 +8,21 @@ import (
 )
 
 func (state *model) changeHistoryMenuKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if state.menuOpen != 2 || event.Modifiers != 0 {
+	if event.Modifiers != 0 {
 		return gfx.EventResult{}, false
 	}
 	parent := menuItemScope.At(slices.Index(menuCommands[2], "Change History"))
-	if event.Target != parent && event.Target.Scope() != changeHistoryScope {
+	inHistory := event.Target.Scope() == changeHistoryScope
+	if !inHistory && (state.menuOpen != 2 || event.Target != parent) {
+		return gfx.EventResult{}, false
+	}
+	if event.Release {
+		if inHistory || isMenuControlKey(event.Key) {
+			return gfx.EventResult{Handled: true}, true
+		}
+		return gfx.EventResult{}, false
+	}
+	if state.menuOpen != 2 {
 		return gfx.EventResult{}, false
 	}
 	submenu, horizontal := components.SubmenuCommandForKey(event.Key)

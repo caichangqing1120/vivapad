@@ -218,6 +218,9 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 	if event.Kind == gfx.PointerDown || event.Kind == gfx.PointerUp {
 		state.menuPointerShift = event.Modifiers&gfx.ModifierShift != 0
 	}
+	if result, handled := state.handleMenuPointerMove(event); handled {
+		return result
+	}
 	if result, handled := state.changeHistoryMenuPointer(event); handled {
 		return result
 	}

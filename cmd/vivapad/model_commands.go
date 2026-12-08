@@ -14,14 +14,12 @@ import (
 // submenuBridgeTargets maps top-level submenu bridge labels to their target
 // menu bar index without canceling IME composition or macro focus.
 var submenuBridgeTargets = map[string]int{
-	encodingSubmenuCommand:  menuIndexEncoding,
-	languageSubmenuCommand:  menuIndexLanguage,
-	settingsSubmenuCommand:  menuIndexSettings,
-	macroSubmenuCommand:     menuIndexMacro,
-	runSubmenuCommand:       menuIndexRun,
-	windowSubmenuCommand:    menuIndexWindow,
-	hashToolsMenu:           menuIndexHash,
-	ecosystemSubmenuCommand: menuIndexEcosystem,
+	encodingSubmenuCommand: menuIndexEncoding,
+	languageSubmenuCommand: menuIndexLanguage,
+	settingsSubmenuCommand: menuIndexSettings,
+	macroSubmenuCommand:    menuIndexMacro,
+	runSubmenuCommand:      menuIndexRun,
+	windowSubmenuCommand:   menuIndexWindow,
 }
 
 // largePreeditCancelCommands cancel an active large-file IME preedit instead of
@@ -494,7 +492,11 @@ func (state *model) command(command string) {
 	case "MD5", "SHA-1", "SHA-256", "SHA-512":
 		state.hashAlgorithm = hashAlgorithmForName(dispatchCmd)
 		state.hashMenuIndex = int(state.hashAlgorithm) - 1
-		state.menuOpen, state.hashMenuOpen = menuIndexHash, true
+		if fromMenu == menuIndexHash {
+			state.menuOpen, state.hashMenuOpen = menuIndexHash, true
+		} else {
+			state.menuOpen, state.productivityMenu, state.hashMenuOpen = menuIndexTools, hashToolsMenu, true
+		}
 	default:
 		if state.handleEditAndLineCommand(doc, dispatchCmd) {
 			return

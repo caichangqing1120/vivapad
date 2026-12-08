@@ -13,8 +13,21 @@ var bookmarkCommands = [...]string{
 }
 
 func (state *model) bookmarkMenuKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if event.Modifiers != 0 {
+		return gfx.EventResult{}, false
+	}
 	parent := menuItemScope.At(slices.Index(menuCommands[2], "Bookmark"))
-	if state.menuOpen != 2 || event.Modifiers != 0 || event.Target != parent && event.Target.Scope() != bookmarkScope {
+	inBookmark := event.Target.Scope() == bookmarkScope
+	if !inBookmark && (state.menuOpen != 2 || event.Target != parent) {
+		return gfx.EventResult{}, false
+	}
+	if event.Release {
+		if inBookmark || isMenuControlKey(event.Key) {
+			return gfx.EventResult{Handled: true}, true
+		}
+		return gfx.EventResult{}, false
+	}
+	if state.menuOpen != 2 {
 		return gfx.EventResult{}, false
 	}
 	if !state.bookmarkMenuOpen {

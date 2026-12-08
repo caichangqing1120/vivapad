@@ -126,17 +126,18 @@ func (state *model) paintOverflowMenu(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	palette := state.palette()
 	dismissLayer, panelLayer, _ := state.openMenuLayers()
+	leading, trailing := state.titlebarInsets(canvas)
+	usableRight := max(leading, size.Width-trailing)
 	canvas.SetEscapeTarget(menuDismissID)
 	canvas.PushLayer(dismissLayer)
-	canvas.HitWithOptions(menuDismissID, gfx.Rect{Y: menuHeight, Width: size.Width, Height: size.Height - menuHeight}, "Close hidden menus", gfx.HitOptions{Role: gfx.RoleButton})
-	if canvas.Clicked(menuDismissID) {
+	canvas.HitWithOptions(menuBarDismissID, gfx.Rect{X: leading, Y: 0, Width: max(0, usableRight-leading), Height: menuHeight}, "Close hidden menus", gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
+	canvas.HitWithOptions(menuDismissID, gfx.Rect{Y: menuHeight, Width: size.Width, Height: max(0, size.Height-menuHeight)}, "Close hidden menus", gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
+	if canvas.Clicked(menuDismissID) || canvas.Clicked(menuBarDismissID) {
 		state.menuOverflowOpen = false
 		canvas.PopLayer()
 		return
 	}
 	canvas.PopLayer()
-	_, trailing := state.titlebarInsets(canvas)
-	usableRight := max(0, size.Width-trailing)
 	width := min(float32(180), max(80, size.Width-8))
 	x := max(4, min(usableRight-width-4, size.Width-width-4))
 	count := 0

@@ -81,11 +81,21 @@ func isRecentMenuItem(id gfx.ID) bool {
 }
 
 func (state *model) recentMenuKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if state.menuOpen != 0 || event.Modifiers != 0 {
+	if event.Modifiers != 0 {
 		return gfx.EventResult{}, false
 	}
 	parent := menuItemScope.At(slices.Index(menuCommands[0], recentFilesCommand))
-	if event.Target != parent && (!state.recentOpen || !isRecentMenuItem(event.Target)) {
+	inRecent := isRecentMenuItem(event.Target)
+	if event.Release {
+		if (inRecent || state.menuOpen == 0 && event.Target == parent) && isMenuControlKey(event.Key) {
+			return gfx.EventResult{Handled: true}, true
+		}
+		return gfx.EventResult{}, false
+	}
+	if state.menuOpen != 0 {
+		return gfx.EventResult{}, false
+	}
+	if event.Target != parent && (!state.recentOpen || !inRecent) {
 		return gfx.EventResult{}, false
 	}
 	command, horizontal := components.SubmenuCommandForKey(event.Key)
