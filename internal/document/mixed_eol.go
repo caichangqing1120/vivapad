@@ -11,6 +11,9 @@ import (
 )
 
 func normalizeLineEndings(value string) (string, string, []string) {
+	if strings.IndexByte(value, '\r') < 0 {
+		return value, "\n", nil
+	}
 	var normalized strings.Builder
 	normalized.Grow(len(value))
 	breaks := make([]string, 0, strings.Count(value, "\n")+strings.Count(value, "\r"))

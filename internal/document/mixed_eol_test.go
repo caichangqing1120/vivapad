@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf16"
+	"unsafe"
 
 	"github.com/vivaui/viva/text"
 )
@@ -262,5 +263,44 @@ func TestSummaryCountsPreserveMixedLineEndingWidths(t *testing.T) {
 	}
 	if doc.Dirty() || doc.Editor.String() != "a\nbé\nc\nd" {
 		t.Fatal("byte counting changed the document")
+	}
+}
+
+func TestNormalizeLineEndingsPureLFZeroCopyFastPath(t *testing.T) {
+	pureLF := strings.Repeat("func work(i int) int { return i + 1 }\n", 512)
+	got, newline, breaks := normalizeLineEndings(pureLF)
+	if got != pureLF || newline != "\n" || breaks != nil {
+		t.Fatalf("pure LF normalize = (len=%d, newline=%q, breaks=%v)", len(got), newline, breaks)
+	}
+	if unsafe.StringData(got) != unsafe.StringData(pureLF) {
+		t.Fatal("expected pure LF normalizeLineEndings to return the original string without copying")
+	}
+	allocs := testing.AllocsPerRun(50, func() {
+		_, _, _ = normalizeLineEndings(pureLF)
+	})
+	if allocs != 0 {
+		t.Fatalf("pure LF normalizeLineEndings allocs = %v, want 0", allocs)
+	}
+
+	// Empty and single-line inputs also hit the zero-copy fast path.
+	for _, sample := range []string{"", "no newline here"} {
+		out, nl, br := normalizeLineEndings(sample)
+		if out != sample || nl != "\n" || br != nil {
+			t.Fatalf("normalizeLineEndings(%q) = (%q, %q, %v)", sample, out, nl, br)
+		}
+	}
+
+	// Uniform CRLF, uniform CR, and mixed line endings keep their exact contract.
+	crlfOut, crlfNL, crlfBreaks := normalizeLineEndings("a\r\nb\r\n")
+	if crlfOut != "a\nb\n" || crlfNL != "\r\n" || crlfBreaks != nil {
+		t.Fatalf("uniform CRLF = (%q, %q, %v)", crlfOut, crlfNL, crlfBreaks)
+	}
+	crOut, crNL, crBreaks := normalizeLineEndings("a\rb\r")
+	if crOut != "a\nb\n" || crNL != "\r" || crBreaks != nil {
+		t.Fatalf("uniform CR = (%q, %q, %v)", crOut, crNL, crBreaks)
+	}
+	mixedOut, mixedNL, mixedBreaks := normalizeLineEndings("a\r\nb\nc\r")
+	if mixedOut != "a\nb\nc\n" || mixedNL != "\r\n" || len(mixedBreaks) != 3 || mixedBreaks[0] != "\r\n" || mixedBreaks[1] != "\n" || mixedBreaks[2] != "\r" {
+		t.Fatalf("mixed = (%q, %q, %v)", mixedOut, mixedNL, mixedBreaks)
 	}
 }

@@ -18,18 +18,20 @@ const asyncMaxCachedLines = 512
 // block on full-file scanning: unready lines fall back to plain text until the
 // background worker finishes scanning their checkpoint window and invokes onReady.
 type AsyncLineHighlighter struct {
-	mu          sync.Mutex
-	mode        string
-	revision    uint64
-	shared      *Highlighter
-	text        string
-	onReady     func()
-	checkpoints map[int]int // checkpointLine -> start byte offset
-	lineCache   map[int][]components.CodeEditorRun
-	pendingLine int
-	scanning    bool
-	ready       bool
-	cancelCh    chan struct{}
+	mu                  sync.Mutex
+	mode                string
+	revision            uint64
+	shared              *Highlighter
+	text                string
+	onReady             func()
+	checkpoints         map[int]int // checkpointLine -> start byte offset
+	lineCache           map[int][]components.CodeEditorRun
+	pendingLine         int
+	lastScanStartLine   int
+	lastScanStartOffset int
+	scanning            bool
+	ready               bool
+	cancelCh            chan struct{}
 }
 
 // NewAsyncLineHighlighter constructs an async line highlighter for mode.
@@ -75,6 +77,8 @@ func (a *AsyncLineHighlighter) Update(mode string, revision uint64, text string)
 	clear(a.lineCache)
 	a.ready = false
 	a.pendingLine = -1
+	a.lastScanStartLine = 0
+	a.lastScanStartOffset = 0
 }
 
 // Close cancels any running background worker.
@@ -121,6 +125,18 @@ func (a *AsyncLineHighlighter) startWorkerLocked(targetLine int) {
 	text := a.text
 	hasHighlighter := a.shared != nil
 	onReady := a.onReady
+	windowStart := max(0, targetLine-60)
+	windowEnd := targetLine + 160
+	startLine := 0
+	startOffset := 0
+	for cpLine, cpOffset := range a.checkpoints {
+		if cpLine <= windowStart && cpLine > startLine && cpOffset >= 0 && cpOffset <= len(text) {
+			startLine = cpLine
+			startOffset = cpOffset
+		}
+	}
+	a.lastScanStartLine = startLine
+	a.lastScanStartOffset = startOffset
 	ch := make(chan struct{})
 	a.cancelCh = ch
 	a.scanning = true
@@ -136,13 +152,10 @@ func (a *AsyncLineHighlighter) startWorkerLocked(targetLine int) {
 			a.mu.Unlock()
 		}()
 
-		// Build coarse checkpoints up to targetLine + window without allocating per-line slices.
-		windowStart := max(0, targetLine-60)
-		windowEnd := targetLine + 160
+		// Resume scanning from the nearest saved checkpoint <= windowStart instead of byte 0.
 		checkpoints := make(map[int]int, 16)
-		checkpoints[0] = 0
-		lineIdx := 0
-		offset := 0
+		lineIdx := startLine
+		offset := startOffset
 		windowLines := make([]struct {
 			idx  int
 			text string
@@ -224,4 +237,11 @@ func (a *AsyncLineHighlighter) CheckpointCount() int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return len(a.checkpoints)
+}
+
+// LastScanStart returns the checkpoint line and byte offset used to start the most recent scan.
+func (a *AsyncLineHighlighter) LastScanStart() (line, offset int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.lastScanStartLine, a.lastScanStartOffset
 }

@@ -117,6 +117,9 @@ func singleEditPlainASCII(editor *text.Editor, cursor, revision uint64, value st
 }
 
 func (state *model) cachedLightweightPlainASCII(doc *document.Document, value string) bool {
+	if doc == nil || doc.Editor == nil {
+		return lightweightPlainASCII(value)
+	}
 	revision := doc.Editor.TrackEdits()
 	_, composing := doc.Editor.Composition()
 	if composing || state.provisional.doc == doc {
@@ -142,16 +145,10 @@ func (state *model) cachedLightweightPlainASCII(doc *document.Document, value st
 }
 
 func (state *model) shouldUseShapedEditor(doc *document.Document, value string) bool {
-	if doc == nil {
+	if doc == nil || doc.RTL {
 		return true
 	}
-	if doc.RTL {
-		return true
-	}
-	if doc.Lightweight() && state.cachedLightweightPlainASCII(doc, value) {
-		return false
-	}
-	if !state.fontLigatures && state.cachedLightweightPlainASCII(doc, value) {
+	if (doc.Lightweight() || !state.fontLigatures || len(value) >= plainASCIICacheThresholdBytes) && state.cachedLightweightPlainASCII(doc, value) {
 		return false
 	}
 	return true

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -17,6 +18,100 @@ import (
 	"vivapad/internal/document"
 	"vivapad/internal/texttools"
 )
+
+const (
+	// smartPillScanLimit bounds expensive content probes (replacement-rune search,
+	// JSON/XML validation, JSONL sniffing) to a safe prefix window so large files
+	// never stall Paint frames.
+	smartPillScanLimit       = 64 << 10
+	maxSmartPillCacheEntries = 64
+)
+
+type smartPillCacheKey struct {
+	editor              any
+	revision            uint64
+	textLen             int
+	lang                string
+	dismissed           string
+	path                string
+	encoding            document.Encoding
+	archiveEntries      int
+	dirty               bool
+	lightweight         bool
+	largeFile           bool
+	isLog               bool
+	logFilterVisible    bool
+	pipelineVisible     bool
+	csvTableActive      bool
+	markdownPreviewOpen bool
+	chineseUI           bool
+}
+
+type smartPillCacheEntry struct {
+	key  smartPillCacheKey
+	spec smartPillSpec
+	ok   bool
+}
+
+type smartPillCacheState struct {
+	mu      sync.Mutex
+	entries map[*document.Document]smartPillCacheEntry
+	hits    uint64
+	misses  uint64
+}
+
+var smartPillCache smartPillCacheState
+
+func (c *smartPillCacheState) reset() {
+	c.mu.Lock()
+	c.entries = nil
+	c.hits = 0
+	c.misses = 0
+	c.mu.Unlock()
+}
+
+func (c *smartPillCacheState) stats() (hits, misses uint64) {
+	c.mu.Lock()
+	hits, misses = c.hits, c.misses
+	c.mu.Unlock()
+	return
+}
+
+func (c *smartPillCacheState) lookup(doc *document.Document, key smartPillCacheKey) (smartPillSpec, bool, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[doc]
+	if ok && entry.key == key {
+		c.hits++
+		return entry.spec, entry.ok, true
+	}
+	c.misses++
+	return smartPillSpec{}, false, false
+}
+
+func (c *smartPillCacheState) store(doc *document.Document, key smartPillCacheKey, spec smartPillSpec, ok bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[*document.Document]smartPillCacheEntry, 8)
+	} else if len(c.entries) >= maxSmartPillCacheEntries {
+		if _, exists := c.entries[doc]; !exists {
+			clear(c.entries)
+		}
+	}
+	c.entries[doc] = smartPillCacheEntry{key: key, spec: spec, ok: ok}
+}
+
+func smartPillPrefix(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	end := limit
+	for end > 0 && end > limit-utf8.UTFMax && !utf8.RuneStart(value[end]) {
+		end--
+	}
+	return value[:end]
+}
 
 type detectedLangEntry struct {
 	length int
@@ -84,22 +179,79 @@ func (state *model) paintSmartOverlays(canvas *gfx.Canvas, bounds gfx.Rect, pane
 }
 
 func (state *model) detectSmartPill(doc *document.Document, value string) (smartPillSpec, bool) {
+	if doc == nil {
+		return smartPillSpec{}, false
+	}
 	dismissed := ""
 	if state.dismissedSmartPill != nil {
 		dismissed = state.dismissedSmartPill[doc]
 	}
+	lang := state.languageFor(doc)
+	archiveEntries := 0
+	if meta := state.compressedArchives[doc]; meta != nil {
+		archiveEntries = len(meta.entries)
+	}
+	isLog := state.isLogDocument(doc)
+	logFilterOpen := state.logFilterVisible()
+	pipelineOpen := state.pipelineVisible()
+	csvActive := state.isCSVTableActive(doc)
+
+	canCache := state.provisional.doc != doc
+	var revision uint64
+	if doc.Editor != nil {
+		revision = doc.Editor.TrackEdits()
+		if _, composing := doc.Editor.Composition(); composing {
+			canCache = false
+		}
+	}
+	var key smartPillCacheKey
+	if canCache {
+		key = smartPillCacheKey{
+			editor:              doc.Editor,
+			revision:            revision,
+			textLen:             len(value),
+			lang:                lang,
+			dismissed:           dismissed,
+			path:                doc.Path,
+			encoding:            doc.Encoding(),
+			archiveEntries:      archiveEntries,
+			dirty:               doc.Dirty(),
+			lightweight:         doc.Lightweight(),
+			largeFile:           doc.LargeFile() != nil,
+			isLog:               isLog,
+			logFilterVisible:    logFilterOpen,
+			pipelineVisible:     pipelineOpen,
+			csvTableActive:      csvActive,
+			markdownPreviewOpen: state.markdownPreviewOpen,
+			chineseUI:           state.chineseUI,
+		}
+		if spec, ok, hit := smartPillCache.lookup(doc, key); hit {
+			return spec, ok
+		}
+	}
+
+	spec, ok := state.computeSmartPill(doc, value, lang, dismissed, archiveEntries, isLog, logFilterOpen, pipelineOpen, csvActive)
+	if canCache {
+		smartPillCache.store(doc, key, spec, ok)
+	}
+	return spec, ok
+}
+
+func (state *model) computeSmartPill(doc *document.Document, value, lang, dismissed string, archiveEntries int, isLog, logFilterOpen, pipelineOpen, csvActive bool) (smartPillSpec, bool) {
 	// 0. Multi-entry compressed archive (.zip / .tar.gz) quick entry switcher.
-	if meta := state.compressedArchives[doc]; meta != nil && len(meta.entries) > 1 && dismissed != "archive-entries" {
+	if archiveEntries > 1 && dismissed != "archive-entries" {
 		return smartPillSpec{
 			kind:  "archive-entries",
-			badge: fmt.Sprintf(state.tr("Archive (%d files)", "归档含 %d 个文件"), len(meta.entries)),
+			badge: fmt.Sprintf(state.tr("Archive (%d files)", "归档含 %d 个文件"), archiveEntries),
 			act1:  state.tr("Switch Entry", "切换条目"),
 			cmd1:  func(s *model, d *document.Document) { s.cycleCompressedArchiveEntry(d) },
 		}, true
 	}
-	// 1. Possible GBK encoding on clean disk file containing UTF-8 replacement rune.
+	prefix := smartPillPrefix(value, smartPillScanLimit)
+	withinScanLimit := len(value) <= smartPillScanLimit
+	// 1. Possible GBK encoding on clean disk file containing UTF-8 replacement rune (prefix-bounded).
 	if !doc.Dirty() && doc.Path != "" && !doc.Lightweight() && doc.LargeFile() == nil &&
-		doc.Encoding() == document.UTF8 && strings.ContainsRune(value, '\ufffd') {
+		doc.Encoding() == document.UTF8 && strings.ContainsRune(prefix, '\ufffd') {
 		if dismissed != "possible-gbk" && state.probeDocumentGBK(doc) {
 			return smartPillSpec{
 				kind:  "possible-gbk",
@@ -109,9 +261,8 @@ func (state *model) detectSmartPill(doc *document.Document, value string) (smart
 			}, true
 		}
 	}
-	// 2. Minified single-line JSON (>= 80 bytes).
-	lang := state.languageFor(doc)
-	if (lang == ".json" || lang == ".json5") && !doc.Lightweight() && doc.LargeFile() == nil {
+	// 2. Minified single-line JSON (>= 80 bytes, bounded to safe scan window).
+	if withinScanLimit && (lang == ".json" || lang == ".json5") && !doc.Lightweight() && doc.LargeFile() == nil {
 		trimmed := strings.TrimSpace(value)
 		if len(trimmed) >= 80 && !strings.Contains(trimmed, "\n") && (trimmed[0] == '{' || trimmed[0] == '[') && json.Valid([]byte(trimmed)) {
 			if dismissed != "minified-json" {
@@ -126,9 +277,9 @@ func (state *model) detectSmartPill(doc *document.Document, value string) (smart
 			}
 		}
 	}
-	isJSONL := looksLikeJSONLines(value)
+	isJSONL := looksLikeJSONLines(prefix)
 	// 2a-extra. Escaped or Dirty JSON auto-rescue pill (skip valid multi-line JSONL streams).
-	if !isJSONL && !doc.Lightweight() && doc.LargeFile() == nil && len(value) >= 12 && len(value) <= 256<<10 {
+	if !isJSONL && withinScanLimit && !doc.Lightweight() && doc.LargeFile() == nil && len(value) >= 12 {
 		trimmed := strings.TrimSpace(value)
 		if !json.Valid([]byte(trimmed)) {
 			if (strings.Contains(trimmed, `{\"`) || strings.Contains(trimmed, `\"`)) && dismissed != "escaped-json" {
@@ -153,8 +304,8 @@ func (state *model) detectSmartPill(doc *document.Document, value string) (smart
 			}
 		}
 	}
-	// 2b. Minified single-line XML (>= 80 bytes).
-	if !doc.Lightweight() && doc.LargeFile() == nil && len(value) <= 2<<20 && (lang == ".xml" || (strings.HasPrefix(strings.TrimSpace(value), "<") && strings.Contains(value, "</"))) {
+	// 2b. Minified single-line XML (>= 80 bytes, bounded to safe scan window).
+	if withinScanLimit && !doc.Lightweight() && doc.LargeFile() == nil && (lang == ".xml" || (strings.HasPrefix(strings.TrimSpace(value), "<") && strings.Contains(value, "</"))) {
 		trimmed := strings.TrimSpace(value)
 		if len(trimmed) >= 80 && !strings.Contains(trimmed, "\n") && strings.HasPrefix(trimmed, "<") && strings.HasSuffix(trimmed, ">") {
 			if formatted, err := texttools.FormatXML(trimmed, "  "); err == nil && formatted != trimmed && dismissed != "minified-xml" {
@@ -174,7 +325,7 @@ func (state *model) detectSmartPill(doc *document.Document, value string) (smart
 		}
 	}
 	// 2c. Single-line JWT token pasted into editor.
-	if !doc.Lightweight() && doc.LargeFile() == nil {
+	if withinScanLimit && !doc.Lightweight() && doc.LargeFile() == nil {
 		trimmed := strings.TrimSpace(value)
 		if len(trimmed) >= 20 && !strings.Contains(trimmed, "\n") && strings.Count(trimmed, ".") == 2 {
 			if _, err := texttools.DecodeJWT(trimmed); err == nil && dismissed != "jwt" {
@@ -188,9 +339,9 @@ func (state *model) detectSmartPill(doc *document.Document, value string) (smart
 		}
 	}
 	// 2c-ii. Smart Paste detection for single-blob Base64, URL-encoded payload, or compact XML.
-	if !doc.Lightweight() && doc.LargeFile() == nil && doc.Path == "" {
+	if withinScanLimit && !doc.Lightweight() && doc.LargeFile() == nil && doc.Path == "" {
 		trimmed := strings.TrimSpace(value)
-		if len(trimmed) >= 16 && len(trimmed) <= 64<<10 && !strings.Contains(trimmed, "\n") {
+		if len(trimmed) >= 16 && !strings.Contains(trimmed, "\n") {
 			if strings.HasPrefix(trimmed, "<") && strings.HasSuffix(trimmed, ">") && strings.Contains(trimmed, "</") && dismissed != "xml-paste" {
 				return smartPillSpec{
 					kind:  "xml-paste",
@@ -222,7 +373,7 @@ func (state *model) detectSmartPill(doc *document.Document, value string) (smart
 		}
 	}
 	// 2d. JSON Lines (multi-line JSON objects).
-	if !state.isLogDocument(doc) && !state.logFilterVisible() && !state.pipelineVisible() && !state.isCSVTableActive(doc) && isJSONL {
+	if !isLog && !logFilterOpen && !pipelineOpen && !csvActive && isJSONL {
 		if dismissed != "jsonl" {
 			spec := smartPillSpec{
 				kind:  "jsonl",
@@ -238,7 +389,7 @@ func (state *model) detectSmartPill(doc *document.Document, value string) (smart
 		}
 	}
 	// 3. Log file workbench entry.
-	if state.isLogDocument(doc) && !state.logFilterVisible() {
+	if isLog && !logFilterOpen {
 		if dismissed != "log" {
 			return smartPillSpec{
 				kind:  "log",
@@ -262,7 +413,7 @@ func (state *model) detectSmartPill(doc *document.Document, value string) (smart
 		}
 	}
 	// 5. CSV / TSV quick tools.
-	if (lang == ".csv" || lang == ".tsv") && strings.Contains(value, "\n") && !state.isCSVTableActive(doc) {
+	if (lang == ".csv" || lang == ".tsv") && strings.IndexByte(prefix, '\n') >= 0 && !csvActive {
 		if dismissed != "csv" {
 			spec := smartPillSpec{
 				kind:  "csv",
@@ -281,8 +432,8 @@ func (state *model) detectSmartPill(doc *document.Document, value string) (smart
 }
 
 func looksLikeJSONLines(value string) bool {
-	if len(value) > 256<<10 {
-		value = value[:256<<10]
+	if len(value) > smartPillScanLimit {
+		value = value[:smartPillScanLimit]
 	}
 	if strings.IndexByte(value, '\n') < 0 {
 		return false

@@ -3,12 +3,15 @@ package main
 import (
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/vivaui/viva/gfx"
 	"vivapad/internal/document"
 )
 
 const stickyScrollCommand = "Sticky Scroll"
+
+const maxStickyScrollCacheEntries = 64
 
 var stickyScrollScope = tree.Sub(page, tree.Name("sticky-scroll-headers"))
 
@@ -18,27 +21,200 @@ type stickyScopeItem struct {
 	indent int
 }
 
+type stickyScrollCacheEntry struct {
+	editor        any
+	revision      uint64
+	textLen       int
+	hasTotalLines bool
+	totalLines    int
+	hasScopes     bool
+	mode          string
+	topLine       int
+	scopes        []stickyScopeItem
+}
+
+type stickyScrollCacheState struct {
+	mu           sync.Mutex
+	entries      map[*document.Document]stickyScrollCacheEntry
+	scopeHits    uint64
+	scopeMisses  uint64
+	lineHits     uint64
+	lineMisses   uint64
+}
+
+var stickyScrollCache stickyScrollCacheState
+
+func (c *stickyScrollCacheState) reset() {
+	c.mu.Lock()
+	c.entries = nil
+	c.scopeHits = 0
+	c.scopeMisses = 0
+	c.lineHits = 0
+	c.lineMisses = 0
+	c.mu.Unlock()
+}
+
+func (c *stickyScrollCacheState) stats() (scopeHits, scopeMisses, lineHits, lineMisses uint64) {
+	c.mu.Lock()
+	scopeHits, scopeMisses, lineHits, lineMisses = c.scopeHits, c.scopeMisses, c.lineHits, c.lineMisses
+	c.mu.Unlock()
+	return
+}
+
+func (c *stickyScrollCacheState) lookupScopes(doc *document.Document, editor any, revision uint64, textLen int, mode string, topLine int) ([]stickyScopeItem, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[doc]
+	if ok && entry.editor == editor && entry.revision == revision && entry.textLen == textLen && entry.hasScopes && entry.mode == mode && entry.topLine == topLine {
+		c.scopeHits++
+		return entry.scopes, true
+	}
+	c.scopeMisses++
+	return nil, false
+}
+
+func (c *stickyScrollCacheState) storeScopes(doc *document.Document, editor any, revision uint64, textLen int, mode string, topLine int, scopes []stickyScopeItem) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[*document.Document]stickyScrollCacheEntry, 8)
+	} else if len(c.entries) >= maxStickyScrollCacheEntries {
+		if _, exists := c.entries[doc]; !exists {
+			clear(c.entries)
+		}
+	}
+	entry := c.entries[doc]
+	if entry.editor != editor || entry.revision != revision || entry.textLen != textLen {
+		entry = stickyScrollCacheEntry{
+			editor:   editor,
+			revision: revision,
+			textLen:  textLen,
+		}
+	}
+	entry.hasScopes = true
+	entry.mode = mode
+	entry.topLine = topLine
+	entry.scopes = scopes
+	c.entries[doc] = entry
+}
+
+func (c *stickyScrollCacheState) lookupTotalLines(doc *document.Document, editor any, revision uint64, textLen int) (int, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[doc]
+	if ok && entry.editor == editor && entry.revision == revision && entry.textLen == textLen && entry.hasTotalLines {
+		c.lineHits++
+		return entry.totalLines, true
+	}
+	c.lineMisses++
+	return 0, false
+}
+
+func (c *stickyScrollCacheState) storeTotalLines(doc *document.Document, editor any, revision uint64, textLen int, totalLines int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.entries == nil {
+		c.entries = make(map[*document.Document]stickyScrollCacheEntry, 8)
+	} else if len(c.entries) >= maxStickyScrollCacheEntries {
+		if _, exists := c.entries[doc]; !exists {
+			clear(c.entries)
+		}
+	}
+	entry := c.entries[doc]
+	if entry.editor != editor || entry.revision != revision || entry.textLen != textLen {
+		entry = stickyScrollCacheEntry{
+			editor:   editor,
+			revision: revision,
+			textLen:  textLen,
+		}
+	}
+	entry.hasTotalLines = true
+	entry.totalLines = totalLines
+	c.entries[doc] = entry
+}
+
+func (state *model) cachedStickyScopes(doc *document.Document, mode, value string, topVisible1 int) []stickyScopeItem {
+	if topVisible1 <= 1 || value == "" {
+		return nil
+	}
+	if doc == nil || doc.Editor == nil {
+		return stickyScopesAtLine(mode, value, topVisible1)
+	}
+	_, composing := doc.Editor.Composition()
+	if composing || state.provisional.doc == doc {
+		return stickyScopesAtLine(mode, value, topVisible1)
+	}
+	revision := doc.Editor.TrackEdits()
+	if scopes, ok := stickyScrollCache.lookupScopes(doc, doc.Editor, revision, len(value), mode, topVisible1); ok {
+		return scopes
+	}
+	scopes := stickyScopesAtLine(mode, value, topVisible1)
+	stickyScrollCache.storeScopes(doc, doc.Editor, revision, len(value), mode, topVisible1, scopes)
+	return scopes
+}
+
+func (state *model) cachedStickyTotalLines(doc *document.Document, value string) int {
+	if doc == nil || doc.Editor == nil {
+		return strings.Count(value, "\n") + 1
+	}
+	_, composing := doc.Editor.Composition()
+	if composing || state.provisional.doc == doc {
+		return strings.Count(value, "\n") + 1
+	}
+	revision := doc.Editor.TrackEdits()
+	if totalLines, ok := stickyScrollCache.lookupTotalLines(doc, doc.Editor, revision, len(value)); ok {
+		return totalLines
+	}
+	totalLines := strings.Count(value, "\n") + 1
+	stickyScrollCache.storeTotalLines(doc, doc.Editor, revision, len(value), totalLines)
+	return totalLines
+}
+
+func forEachStickyLine(src string, limit int, fn func(index int, raw string)) {
+	rem := src
+	for index := 0; index < limit; index++ {
+		nl := strings.IndexByte(rem, '\n')
+		var raw string
+		var more bool
+		if nl < 0 {
+			raw = rem
+		} else {
+			raw = rem[:nl]
+			if len(raw) > 0 && raw[len(raw)-1] == '\r' {
+				raw = raw[:len(raw)-1]
+			}
+			rem = rem[nl+1:]
+			more = true
+		}
+		fn(index, raw)
+		if !more {
+			break
+		}
+	}
+}
+
 // stickyScopesAtLine extracts up to 2 enclosing structural headers above topVisible1
 // (1-based first visible line). Returns nil when at the top of file or no scope applies.
 func stickyScopesAtLine(mode, src string, topVisible1 int) []stickyScopeItem {
 	if topVisible1 <= 1 || src == "" {
 		return nil
 	}
-	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
-	if len(lines) < 3 {
+	// Equivalent to len(lines) < 3 without copying or splitting the entire file.
+	firstNL := strings.IndexByte(src, '\n')
+	if firstNL < 0 || strings.IndexByte(src[firstNL+1:], '\n') < 0 {
 		return nil
 	}
-	limit := min(topVisible1-1, len(lines))
+	limit := topVisible1 - 1
 	lower := strings.ToLower(strings.TrimSpace(mode))
 
 	var stack []stickyScopeItem
 	switch {
 	case lower == ".md" || lower == ".markdown":
-		stack = stickyMarkdownScopes(lines, limit)
+		stack = stickyMarkdownScopes(src, limit)
 	case lower == ".py" || lower == ".yaml" || lower == ".yml":
-		stack = stickyIndentScopes(lines, limit, lower == ".py")
+		stack = stickyIndentScopes(src, limit, lower == ".py")
 	default:
-		stack = stickyBraceScopes(lines, limit, lower == ".json" || lower == ".json5" || lower == ".jsonc")
+		stack = stickyBraceScopes(src, limit, lower == ".json" || lower == ".json5" || lower == ".jsonc")
 	}
 	if len(stack) == 0 {
 		return nil
@@ -49,18 +225,17 @@ func stickyScopesAtLine(mode, src string, topVisible1 int) []stickyScopeItem {
 	return stack
 }
 
-func stickyBraceScopes(lines []string, limit int, isJSON bool) []stickyScopeItem {
+func stickyBraceScopes(src string, limit int, isJSON bool) []stickyScopeItem {
 	type frame struct {
 		depth int
 		item  stickyScopeItem
 	}
 	var stack []frame
 	depth := 0
-	for index := 0; index < limit; index++ {
-		raw := lines[index]
+	forEachStickyLine(src, limit, func(index int, raw string) {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "*") {
-			continue
+			return
 		}
 		opens := strings.Count(trimmed, "{")
 		closes := strings.Count(trimmed, "}")
@@ -93,7 +268,7 @@ func stickyBraceScopes(lines []string, limit int, isJSON bool) []stickyScopeItem
 			stack = stack[:len(stack)-1]
 		}
 		depth = nextDepth
-	}
+	})
 	out := make([]stickyScopeItem, len(stack))
 	for i, f := range stack {
 		out[i] = f.item
@@ -122,13 +297,12 @@ func isStickyHeaderCandidate(trimmed string, isJSON bool) bool {
 	return strings.Contains(trimmed, "(") && !strings.HasPrefix(trimmed, "if ") && !strings.HasPrefix(trimmed, "for ") && !strings.HasPrefix(trimmed, "switch ")
 }
 
-func stickyIndentScopes(lines []string, limit int, isPython bool) []stickyScopeItem {
+func stickyIndentScopes(src string, limit int, isPython bool) []stickyScopeItem {
 	var stack []stickyScopeItem
-	for index := 0; index < limit; index++ {
-		raw := lines[index]
+	forEachStickyLine(src, limit, func(index int, raw string) {
 		trimmed := strings.TrimSpace(raw)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
+			return
 		}
 		indent := leadingIndentColumns(raw)
 		for len(stack) > 0 && stack[len(stack)-1].indent >= indent {
@@ -144,29 +318,29 @@ func stickyIndentScopes(lines []string, limit int, isPython bool) []stickyScopeI
 				stack = append(stack, stickyScopeItem{line: index + 1, label: strings.TrimSpace(trimmed[:colonIdx+1]), indent: indent})
 			}
 		}
-	}
+	})
 	return stack
 }
 
-func stickyMarkdownScopes(lines []string, limit int) []stickyScopeItem {
+func stickyMarkdownScopes(src string, limit int) []stickyScopeItem {
 	var stack []stickyScopeItem
-	for index := 0; index < limit; index++ {
-		trimmed := strings.TrimSpace(lines[index])
+	forEachStickyLine(src, limit, func(index int, raw string) {
+		trimmed := strings.TrimSpace(raw)
 		if !strings.HasPrefix(trimmed, "#") {
-			continue
+			return
 		}
 		level := 0
 		for level < len(trimmed) && trimmed[level] == '#' {
 			level++
 		}
 		if level == 0 || level > 6 || level >= len(trimmed) || trimmed[level] != ' ' {
-			continue
+			return
 		}
 		for len(stack) > 0 && stack[len(stack)-1].indent >= level {
 			stack = stack[:len(stack)-1]
 		}
 		stack = append(stack, stickyScopeItem{line: index + 1, label: trimmed, indent: level})
-	}
+	})
 	return stack
 }
 
@@ -195,7 +369,7 @@ func (state *model) paintStickyScroll(canvas *gfx.Canvas, bounds gfx.Rect, pane 
 	if firstLine0 <= 0 {
 		return
 	}
-	scopes := stickyScopesAtLine(state.languageFor(doc), value, firstLine0+1)
+	scopes := state.cachedStickyScopes(doc, state.languageFor(doc), value, firstLine0+1)
 	if len(scopes) == 0 {
 		return
 	}
@@ -228,7 +402,7 @@ func (state *model) paintStickyScroll(canvas *gfx.Canvas, bounds gfx.Rect, pane 
 	numberX := strip.X + inset + changeLane + foldLane + markerLane
 	numberLane := float32(0)
 	if state.showLineNumbers {
-		totalLines := strings.Count(value, "\n") + 1
+		totalLines := state.cachedStickyTotalLines(doc, value)
 		digits := max(len(strconv.Itoa(totalLines)), 2)
 		numberLane = float32(digits+2) * cellW
 	}
