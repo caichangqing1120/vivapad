@@ -8,7 +8,95 @@ import (
 	"vivapad/internal/document"
 	"vivapad/internal/external"
 	"vivapad/internal/macro"
+	"vivapad/internal/workbench"
 )
+
+// submenuBridgeTargets maps top-level submenu bridge labels to their target
+// menu bar index without canceling IME composition or macro focus.
+var submenuBridgeTargets = map[string]int{
+	encodingSubmenuCommand:  menuIndexEncoding,
+	languageSubmenuCommand:  menuIndexLanguage,
+	settingsSubmenuCommand:  menuIndexSettings,
+	macroSubmenuCommand:     menuIndexMacro,
+	runSubmenuCommand:       menuIndexRun,
+	windowSubmenuCommand:    menuIndexWindow,
+	hashToolsMenu:           menuIndexHash,
+	ecosystemSubmenuCommand: menuIndexEcosystem,
+}
+
+// largePreeditCancelCommands cancel an active large-file IME preedit instead of
+// mutating the provisional buffer.
+var largePreeditCancelCommands = map[string]bool{
+	"Undo":  true,
+	"Redo":  true,
+	"Cut":   true,
+	"Paste": true,
+}
+
+// changeHistoryNoticeCommands own their status notice so bookmark sync does not
+// overwrite success, refusal, or unavailable messages.
+var changeHistoryNoticeCommands = map[string]bool{
+	"Clear Change History":       true,
+	"Next Change":                true,
+	"Previous Change":            true,
+	"Change History":             true,
+	"Change History: Margin":     true,
+	"Change History: Indicator":  true,
+	"Change History: Both":       true,
+	"Change History: Off":        true,
+}
+
+func (state *model) resolveCommandSpec(command string) (string, workbench.CommandSpec, bool) {
+	spec, ok := state.ensureWorkbench().Spec(command)
+	if !ok {
+		return command, workbench.CommandSpec{}, false
+	}
+	if spec.Label != "" {
+		return spec.Label, spec, true
+	}
+	return command, spec, true
+}
+
+func (state *model) commandMutatesText(dispatchCmd string, spec workbench.CommandSpec, hasSpec bool) bool {
+	if hasSpec {
+		return spec.Flags.Has(workbench.MutatesText)
+	}
+	return state.textMutation(dispatchCmd)
+}
+
+func (state *model) commandRequiresWritable(dispatchCmd string, spec workbench.CommandSpec, hasSpec bool) bool {
+	if hasSpec {
+		return spec.Flags.EffectiveRequiresWritable()
+	}
+	return state.textMutation(dispatchCmd)
+}
+
+func (state *model) commandSupportsLargeFile(dispatchCmd string, spec workbench.CommandSpec, hasSpec bool) bool {
+	if hasSpec {
+		return spec.Flags.Has(workbench.SupportsLargeFile)
+	}
+	return !state.textMutation(dispatchCmd)
+}
+
+func (state *model) commandCancelsIME(dispatchCmd string, spec workbench.CommandSpec, hasSpec bool) bool {
+	if hasSpec {
+		return spec.Flags.Has(workbench.CancelsIME)
+	}
+	checksComposition := dispatchCmd == "Replace All in Open Documents" ||
+		dispatchCmd == "Next Search Result" || dispatchCmd == "Previous Search Result" ||
+		isCompletionCommand(dispatchCmd) || dispatchCmd == "Auto-Completion" ||
+		dispatchCmd == webSearchCommand || isCalltipCommand(dispatchCmd) ||
+		dispatchCmd == pasteSpecialCommand || isPasteSourceCommand(dispatchCmd) ||
+		dispatchCmd == columnModeHelpCommand
+	return !checksComposition
+}
+
+func (state *model) commandMacroSafe(dispatchCmd string, spec workbench.CommandSpec, hasSpec bool) bool {
+	if hasSpec {
+		return spec.Flags.Has(workbench.MacroSafe)
+	}
+	return dispatchCmd == columnModeHelpCommand || macroMenuSupported(dispatchCmd) || isCalltipCommand(dispatchCmd)
+}
 
 func (state *model) command(command string) {
 	crashguard.Log("cmd:%s", command)
@@ -16,43 +104,19 @@ func (state *model) command(command string) {
 		return
 	}
 	// Submenu-bridge entries switch active popup without canceling IME composition or macro focus.
-	switch command {
-	case encodingSubmenuCommand:
-		state.selectTopMenu(menuIndexEncoding)
-		return
-	case languageSubmenuCommand:
-		state.selectTopMenu(menuIndexLanguage)
-		return
-	case settingsSubmenuCommand:
-		state.selectTopMenu(menuIndexSettings)
-		return
-	case macroSubmenuCommand:
-		state.selectTopMenu(menuIndexMacro)
-		return
-	case runSubmenuCommand:
-		state.selectTopMenu(menuIndexRun)
-		return
-	case windowSubmenuCommand:
-		state.selectTopMenu(menuIndexWindow)
-		return
-	case hashToolsMenu:
-		state.selectTopMenu(menuIndexHash)
-		return
-	case ecosystemSubmenuCommand:
-		state.selectTopMenu(menuIndexEcosystem)
+	if targetMenu, ok := submenuBridgeTargets[command]; ok {
+		state.selectTopMenu(targetMenu)
 		return
 	}
+	dispatchCmd, spec, hasSpec := state.resolveCommandSpec(command)
 	if doc := state.space.Current(); doc.LargeFile() != nil {
-		if view := state.largeView(doc, state.activePane); view.preedit != nil {
-			switch command {
-			case "Undo", "Redo", "Cut", "Paste":
-				state.cancelLargeComposition(doc)
-				return
-			}
+		if view := state.largeView(doc, state.activePane); view.preedit != nil && largePreeditCancelCommands[dispatchCmd] {
+			state.cancelLargeComposition(doc)
+			return
 		}
 	}
 	if state.overlayModal() {
-		if doc := state.space.Current(); doc.LargeFile() != nil && state.textMutation(command) {
+		if doc := state.space.Current(); doc.LargeFile() != nil && state.commandMutatesText(dispatchCmd, spec, hasSpec) {
 			state.largeInputAllowed(doc)
 		}
 		return
@@ -60,53 +124,43 @@ func (state *model) command(command string) {
 	if state.nativeMenuBar {
 		defer state.syncNativeMenuBar()
 	}
-	if state.themeCommand(command) {
+	if state.themeCommand(dispatchCmd) {
 		return
 	}
 	// Post-It settles editor state only after the native transition is confirmed.
-	if command == postItCommand {
+	if dispatchCmd == postItCommand {
 		state.togglePostIt()
 		return
 	}
-	if command == textDirectionRTL || command == textDirectionLTR {
-		state.setTextDirection(command == textDirectionRTL)
+	if dispatchCmd == textDirectionRTL || dispatchCmd == textDirectionLTR {
+		state.setTextDirection(dispatchCmd == textDirectionRTL)
 		return
 	}
 	doc := state.space.Current()
 	fromMenu := state.menuOpen
 	fromSearchMenu := fromMenu == 2
-	tool, wholeDocument := findTextTool(command)
+	tool, wholeDocument := findTextTool(dispatchCmd)
 	// Clear refuses a live composition without mutating anything, so its preflight
 	// must run before the generic composition cancel below.
-	historyNotice := false
-	switch command {
-	case "Clear Change History":
+	historyNotice := changeHistoryNoticeCommands[dispatchCmd]
+	if dispatchCmd == "Clear Change History" {
 		if err := doc.ClearChangeHistoryPreflight(); err != nil {
 			// A refusal still dismisses the menus and returns focus, so the user can
 			// retry after finishing the composition.
 			state.menuOpen, state.changeHistoryMenuOpen, state.menuOverflowOpen = -1, false, false
 			state.notice = err.Error()
-			state.restoreEditorCommandFocus(command)
+			state.restoreEditorCommandFocus(dispatchCmd)
 			return
 		}
-		historyNotice = true
-	case "Next Change", "Previous Change", "Change History",
-		"Change History: Margin", "Change History: Indicator", "Change History: Both", "Change History: Off":
-		// Opening the submenu and changing the display mode report through the same
-		// notice, which a bookmark synchronization must not overwrite.
-		historyNotice = true
 	}
-	columnHelp := command == columnModeHelpCommand
-	checksComposition := command == "Replace All in Open Documents" ||
-		command == "Next Search Result" || command == "Previous Search Result" || isCompletionCommand(command) ||
-		command == "Auto-Completion" || command == webSearchCommand || isCalltipCommand(command) ||
-		command == pasteSpecialCommand || isPasteSourceCommand(command) || columnHelp
-	if !checksComposition {
+	columnHelp := dispatchCmd == columnModeHelpCommand
+	cancelsIME := state.commandCancelsIME(dispatchCmd, spec, hasSpec)
+	if cancelsIME {
 		state.cancelLiveComposition()
 	}
 	// Batch replacement and result navigation validate composition before acting.
 	// Do not map bookmarks or selection anchors against a provisional buffer.
-	trackActiveSource := !columnHelp && !isPasteSourceCommand(command) && (!checksComposition || !doc.Editor.CompositionActive())
+	trackActiveSource := !columnHelp && !isPasteSourceCommand(dispatchCmd) && (cancelsIME || !doc.Editor.CompositionActive())
 	if trackActiveSource {
 		state.bookmarkLines(doc)
 	}
@@ -118,62 +172,51 @@ func (state *model) command(command string) {
 			state.bookmarkLines(doc)
 			state.relocateSelectAnchors(doc, before, doc.Editor.String(), editStart)
 		}
-		if historyNotice || tool.transform != nil || command == formatDocumentCommand {
+		if historyNotice || tool.transform != nil || dispatchCmd == formatDocumentCommand {
 			// Bookmark synchronisation has its own warnings; a change-history command
 			// owns its result (success, refusal or unavailable reason).
 			state.notice = notice
 		}
-		state.restoreEditorCommandFocus(command)
-		if !state.editorCommandFocusBlocked() && slices.Contains(menuCommands[menuIndexSelection], command) {
-			state.requestEditorCommandFocus()
+		state.restoreEditorCommandFocus(dispatchCmd)
+		if !state.editorCommandFocusBlocked() {
+			if (hasSpec && spec.Flags.Has(workbench.RestoresFocus)) || slices.Contains(menuCommands[menuIndexSelection], dispatchCmd) {
+				state.requestEditorCommandFocus()
+			}
 		}
 	}()
 	state.menuOpen = -1
-	state.recentOpen, state.lineMenuOpen, state.caseMenuOpen, state.sessionMenuOpen, state.bookmarkMenuOpen, state.changeHistoryMenuOpen, state.closeMultipleMenuOpen, state.containingMenuOpen, state.autoMenuOpen, state.selectedSearchMenuOpen, state.blankMenuOpen, state.copyPathsMenuOpen, state.readOnlyMenuOpen, state.onSelectionMenuOpen, state.multiAllMenuOpen, state.multiNextMenuOpen = false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false
-	state.insertDateOpen = false
-	state.pasteSpecialOpen = false
-	state.markJumpMenuOpen = false
-	state.styleMenuMode = ""
-	state.hashMenuOpen = false
-	state.productivityMenu = ""
-	state.symbolMenuOpen = false
-	state.viewTabMenuOpen = false
-	state.themeMenuOpen = false
-	state.namedBrowserMenuOpen = false
-	state.foldMenuOpen = false
-	state.windowSortMenuOpen = false
-	state.commentMenuOpen = false
-	state.eolMenuOpen = false
-	state.charsetMenuOpen = false
-	state.savedMacroMenuOpen = false
-	if state.openProductivityMenu(command, fromMenu) {
+	state.closeAllMenuSubmenus()
+	if state.openProductivityMenu(dispatchCmd, fromMenu) {
 		return
 	}
-	if !isCompletionCommand(command) {
+	if !isCompletionCommand(dispatchCmd) {
 		state.wordCompletion = nil
 		state.wordFocusPending = false
 	}
 	if doc.LargeFile() != nil {
-		switch command {
+		switch dispatchCmd {
 		case "Copy":
 			state.copyLarge(doc)
 			return
 		case "Select All":
 			state.selectAllLarge(doc)
 			return
-		case "Rename...", "Read-Only on Current Document", "Toggle File Read-Only Attribute", "Read-Only Attribute in Windows", "File Read-Only Attribute":
-			state.notice = document.ErrLargeFileReadOnly.Error()
+		}
+		if state.largeInputCommand(doc, dispatchCmd) {
 			return
 		}
-		if state.largeInputCommand(doc, command) {
-			return
-		}
-		if state.textMutation(command) {
+		if !state.commandSupportsLargeFile(dispatchCmd, spec, hasSpec) {
+			if hasSpec {
+				state.recordWorkbenchDispatch(spec.ID, workbench.GateLargeFileUnsupported, state.newCommandContext().ActiveDocument())
+			}
 			state.notice = document.ErrLargeFileReadOnly.Error()
 			return
 		}
 	}
-	if state.isReadOnly(doc) && state.textMutation(command) {
+	if state.isReadOnly(doc) && state.commandRequiresWritable(dispatchCmd, spec, hasSpec) {
+		if hasSpec {
+			state.recordWorkbenchDispatch(spec.ID, workbench.GateReadOnly, state.newCommandContext().ActiveDocument())
+		}
 		state.notice = "Read-only document"
 		return
 	}
@@ -182,15 +225,15 @@ func (state *model) command(command string) {
 		state.applyTextTool(doc, tool, wholeDocument)
 		return
 	}
-	if command == formatDocumentCommand {
+	if dispatchCmd == formatDocumentCommand {
 		state.cancelMacroForCommand()
 		state.applyFormatDocument(doc)
 		return
 	}
-	if state.compareCommand(command) {
+	if state.compareCommand(dispatchCmd) {
 		return
 	}
-	if all, options, ok := multiSelectModeForCommand(command); ok {
+	if all, options, ok := multiSelectModeForCommand(dispatchCmd); ok {
 		state.multiSelect(options, all)
 		step := macro.Step{Kind: macro.SelectionStep, Selection: macro.SelectNextMatch}
 		if all {
@@ -207,59 +250,59 @@ func (state *model) command(command string) {
 		state.invalidator.Invalidate()
 		return
 	}
-	if state.macroRecording && !columnHelp && !macroMenuSupported(command) && !isCalltipCommand(command) {
+	if state.macroRecording && !state.commandMacroSafe(dispatchCmd, spec, hasSpec) {
 		state.cancelMacroUnsupported("command")
 	}
-	if language, ok := state.languageForCommand(command); ok {
+	if language, ok := state.languageForCommand(dispatchCmd); ok {
 		state.languages[doc] = language
 		state.configureCode(doc)
 		return
 	}
-	if foldLevelForCommand(command) {
-		state.foldCommand(doc, command)
+	if foldLevelForCommand(dispatchCmd) {
+		state.foldCommand(doc, dispatchCmd)
 		return
 	}
-	if sortCommand, ok := windowSortFor(command); ok {
+	if sortCommand, ok := windowSortFor(dispatchCmd); ok {
 		if err := state.sortWindowTabs(sortCommand); err != nil {
 			state.notice = "Window sort failed: " + err.Error()
 		} else {
-			state.notice = command
+			state.notice = dispatchCmd
 		}
 		return
 	}
-	if encoding, ok := document.EncodingFromLabel(command); ok {
+	if encoding, ok := document.EncodingFromLabel(dispatchCmd); ok {
 		doc.SetEncoding(encoding)
 		return
 	}
-	if operation, ok := blankOperationForCommand(command); ok {
+	if operation, ok := blankOperationForCommand(dispatchCmd); ok {
 		if state.applyBlankOperation(doc, operation) {
-			state.notice = command
+			state.notice = dispatchCmd
 		} else {
 			state.notice = "No blank changes"
 		}
 		return
 	}
-	if isLineSortCommand(command) && state.hasMultipleStreamSelections(doc) {
+	if isLineSortCommand(dispatchCmd) && state.hasMultipleStreamSelections(doc) {
 		state.notice = "Multiple stream selections cannot be sorted"
 		return
 	}
-	if state.sortRectangleCommand(doc, command) {
+	if state.sortRectangleCommand(doc, dispatchCmd) {
 		return
 	}
-	if mode, ascending, ok := numericSortForCommand(command); ok {
+	if mode, ascending, ok := numericSortForCommand(dispatchCmd); ok {
 		changed := false
 		var sortError error
 		state.editLineTargetsWithBookmarks(doc, "replace", func() { changed, sortError = doc.SortLinesMode(mode, ascending) })
 		if sortError != nil {
 			state.notice = sortError.Error()
 		} else if changed {
-			state.notice = command
+			state.notice = dispatchCmd
 		} else {
 			state.notice = "Lines already sorted"
 		}
 		return
 	}
-	switch command {
+	switch dispatchCmd {
 	case "New":
 		state.showInActivePane(state.space.NewDocument())
 	case "Open...":
@@ -349,10 +392,8 @@ func (state *model) command(command string) {
 		state.startUpdate(false)
 	case debugHelpCommand:
 		state.openHelp(debugHelp)
-	case feedbackHelpCommand:
-		state.openFeedbackDialog()
 	case projectPageHelpCommand, userGuideHelpCommand, commandLineHelpCommand, columnModeHelpCommand:
-		state.openHelpLink(command, app.OpenURL)
+		state.openHelpLink(dispatchCmd, app.OpenURL)
 	case "Monitoring (tail -f)":
 		state.toggleMonitoring()
 	case "Synchronize Vertical Scrolling":
@@ -414,7 +455,7 @@ func (state *model) command(command string) {
 	case "Close All but Pinned Documents":
 		state.startAllButPinned()
 	case "Close All to the Left", "Close All to the Right", "Close All Unchanged":
-		state.startViewClose(command)
+		state.startViewClose(dispatchCmd)
 	case "Pin Tab", "Unpin Tab":
 		state.togglePinned(state.paneDocument(state.activePane), state.activePane)
 	case "Reload from Disk":
@@ -448,16 +489,16 @@ func (state *model) command(command string) {
 		}
 		state.menuOpen, state.multiNextMenuOpen = targetMenu, true
 	case "MD5", "SHA-1", "SHA-256", "SHA-512":
-		state.hashAlgorithm = hashAlgorithmForName(command)
+		state.hashAlgorithm = hashAlgorithmForName(dispatchCmd)
 		state.hashMenuIndex = int(state.hashAlgorithm) - 1
 		state.menuOpen, state.hashMenuOpen = menuIndexHash, true
 	default:
-		if state.handleEditAndLineCommand(doc, command) {
+		if state.handleEditAndLineCommand(doc, dispatchCmd) {
 			return
 		}
-		if state.handleViewAndSearchCommand(doc, command, fromSearchMenu) {
+		if state.handleViewAndSearchCommand(doc, dispatchCmd, fromSearchMenu) {
 			return
 		}
-		state.ensureWorkbench().Execute(command, modelCommandContext{state: state})
+		state.executeWorkbenchCommand(command)
 	}
 }

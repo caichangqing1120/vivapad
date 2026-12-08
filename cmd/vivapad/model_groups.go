@@ -30,6 +30,25 @@ import (
 	"vivapad/internal/workbench"
 )
 
+// model_groups.go partitions model fields into 9 domain-grouped embedded structs
+// to establish incremental controller ownership boundaries without breaking
+// existing promoted field references across cmd/vivapad.
+//
+// Gradual Decoupling & Migration Conventions:
+//  1. Freeze promoted fields: do NOT add new flat fields directly onto model or
+//     these embedded groups when a field belongs to a single controller. Encapsulate
+//     controller-private state inside a named sub-struct (see workbenchHostState /
+//     workbenchHostMeta below).
+//  2. Respect document-keyed map invariants: every map[*document.Document]T
+//     reachable from model MUST be cleaned in model.releaseDocument(doc) and is
+//     continuously enforced by TestAllDocumentKeyedMapsCleanedOnRelease.
+//  3. Migrate one controller at a time: extract methods to operate on narrow
+//     contracts (e.g. workbench.CommandContext) before un-embedding group fields.
+
+// modelLargeFileState belongs to the Large File & Overlay Controller
+// (large_file.go, large_input.go, large_search.go, large_overlay.go, hex_dialog.go).
+// Document-keyed maps (cleaned on releaseDocument):
+// largeViews, overlayJournals, largeStyledTokens, compressedArchives, largeTypingRuns.
 type modelLargeFileState struct {
 	hexView                   *hexDialog
 	hexOffer                  *hexOffer
@@ -58,6 +77,10 @@ type modelLargeFileState struct {
 	groupLargeTypingUndo      bool
 }
 
+// modelSyntaxThemeState belongs to the Syntax Highlighting, UDL & Theme Controller
+// (syntax*.go, theme*.go, style_configurator.go, udl*.go).
+// Document-keyed maps (cleaned on releaseDocument):
+// lineHighlighters, asyncHighlighters, ansiBackgrounds, styledMarks.
 type modelSyntaxThemeState struct {
 	styles             preferences.Styles
 	editorStyle        *editorStyleCache
@@ -84,6 +107,11 @@ type modelSyntaxThemeState struct {
 	activeCustomTheme  *themeimport.Theme
 }
 
+// modelSearchReplaceState belongs to the Search, Replace, Results, Log Filter,
+// Outline & Markdown Preview Controller (model_search.go, search*.go, results*.go,
+// log_timeline.go, outline*.go, markdown*.go, hash*.go, web_search.go).
+// Migration note: new search/filter sub-panels should attach to dedicated sub-structs
+// (like logFilter, timeSliceUI, pipelineUI, searchAssist) rather than flat fields.
 type modelSearchReplaceState struct {
 	resultCustomHeight            float32
 	resultResizing                bool
@@ -175,6 +203,9 @@ type modelSearchReplaceState struct {
 	columnIncrement               *text.Editor
 }
 
+// modelMenuOverlayState belongs to the Menu Bar, Submenu Popups & Context Menu
+// Controller (menu*.go, context_menu*.go, status_popup.go).
+// Migration note: submenu open flags are reset centrally via closeAllMenuSubmenus().
 type modelMenuOverlayState struct {
 	lastMenuHover         gfx.ID
 	editorContext         editorContextMenu
@@ -222,6 +253,10 @@ type modelMenuOverlayState struct {
 	runMenuVisible        int
 }
 
+// modelMacroRunState belongs to the Macro Recording/Playback, Shortcut Mapper &
+// External Run Controller (macro.go, shortcuts*.go, run_command*.go, global_hotkey*.go).
+// Migration note: macro-safe command eligibility is transitioning to declarative
+// workbench.MacroSafe flags queried in model_commands.go.
 type modelMacroRunState struct {
 	shortcuts          *shortcuts.Registry
 	mapper             *shortcutMapper
@@ -260,6 +295,11 @@ type modelMacroRunState struct {
 	globalHotkeyHandle globalhotkey.Handle
 }
 
+// modelTabDockState belongs to the Tab Bar, Split Pane, Side/Bottom Docks &
+// CSV/NDJSON Virtual Table Controller (model_tabs.go, split*.go, folder*.go,
+// document_map.go, document_list*.go, csv_table.go, tab_picker.go).
+// Document-keyed maps (cleaned on releaseDocument):
+// documentListRowIDs, csvTables, tabHitIndices, closingTabSettings.
 type modelTabDockState struct {
 	tabDragDoc                 *document.Document
 	tabDragPane                int
@@ -353,6 +393,12 @@ type modelTabDockState struct {
 	activeKeymapPreset         string
 }
 
+// modelDialogUIState belongs to the Modal Dialogs, Command Palette, Preferences,
+// Productivity Overlays & Onboarding Controller (model_dialogs.go, model_prefs.go,
+// command_palette.go, modal_stack.go, extensions_ui.go, feedback_dialog.go,
+// onboarding.go, local_history*.go, draft_trash*.go, clipboard_ring*.go, snippets*.go).
+// Migration note: new dialogs must register in modal_stack.go and keep state in a
+// dedicated struct field (like feedback, onboarding, commandPalette).
 type modelDialogUIState struct {
 	m5                         *m5Dialog
 	batchConvert               *batchConvertDialog
@@ -459,6 +505,11 @@ type modelDialogUIState struct {
 	onboarding                 onboardingState
 }
 
+// modelSessionSyncState belongs to the File I/O, External Watcher, Session
+// Persistence & Crash Recovery Controller (model_session.go, model_file_ops.go,
+// external_watch.go, recovery*.go, git_status.go, auto_save.go).
+// Document-keyed maps (cleaned on releaseDocument):
+// monitorPaused, legacyRecovery, monitors.
 type modelSessionSyncState struct {
 	monitorPaused               map[*document.Document]bool
 	externalWatcher             *externalWatcher
@@ -488,6 +539,33 @@ type modelSessionSyncState struct {
 	recoveryWriter              *recovery.Writer
 }
 
+// workbenchHostMeta holds command-dispatch and context bookkeeping owned
+// exclusively by workbench_host.go (accessed via state.workbenchHost).
+// Other controllers must interact via ensureWorkbench()/command() rather than
+// mutating these fields directly.
+type workbenchHostMeta struct {
+	lastDispatchedID string
+	lastGateStatus   workbench.GateStatus
+	lastDocState     workbench.DocumentState
+	dispatchCount    uint64
+}
+
+// workbenchHostState isolates the workbench registry and host-internal dispatch
+// metadata. Embedded in modelEditorAuxState so legacy read-only callers of
+// state.wb (model_tabs.go, view_editor.go) remain source-compatible without
+// cross-repo churn while host-only state stays encapsulated under workbenchHost.
+type workbenchHostState struct {
+	wb            *workbench.Registry
+	workbenchHost workbenchHostMeta
+}
+
+// modelEditorAuxState belongs to the Editor Auxiliaries, Viewport/IME Composition,
+// Compare View, Workbench Host & Streaming Integrations Controller
+// (model_editor.go, view_editor.go, compare_view.go, workbench_host.go,
+// log_merge.go, stdin_stream.go, share_pack_ui.go, word_completion.go, calltip.go).
+// Document-keyed maps (cleaned on releaseDocument):
+// windowsRowIDs, windowsSelected, lightweightPlainCache, closingOwners,
+// asyncFoldCache, streamDocs.
 type modelEditorAuxState struct {
 	independentWindow       bool
 	invalidator             app.Invalidator
@@ -588,9 +666,9 @@ type modelEditorAuxState struct {
 	closingDivider          float32
 	closingAccepted         bool
 	recoveredDocCount       int
-	asyncFoldCache          map[*document.Document]*asyncFoldEntry
-	wb                      *workbench.Registry
-	editorLineHeight        float32
+	asyncFoldCache map[*document.Document]*asyncFoldEntry
+	workbenchHostState
+	editorLineHeight float32
 	logTimelineMode         bool
 	savedLogRuleSets        []logfilter.RuleSet
 	logMergeUI              *logMergeDialogState
