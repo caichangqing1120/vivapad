@@ -1126,7 +1126,7 @@ func (state *model) dispatchModalKey(event gfx.KeyEvent, priority modalPriority)
 		}
 		return gfx.EventResult{Handled: true}, true
 	}
-	if priority == modalPriorityDialog && state.filesDialogOpen {
+	if priority == modalPriorityDialog && state.filesDialogOpen && state.menuOpen < 0 && !state.menuOverflowOpen {
 		if state.filesDialogField(event.Target) {
 			if res, ok := state.handleSearchFieldOptionChord(event); ok {
 				return res, true

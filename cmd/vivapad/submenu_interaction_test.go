@@ -474,6 +474,123 @@ func TestSubmenuKeyUpDoubleTriggerAndLayeredEscape(t *testing.T) {
 	}
 }
 
+func TestSubmenuTwoLevelEscapeOverFindBarAndModelessPanels(t *testing.T) {
+	state, driver := startDriver(t)
+	if err := driver.Resize(1280, 800); err != nil {
+		t.Fatal(err)
+	}
+	doc := state.space.Current()
+	doc.Editor.Insert("alpha\nbeta\ngamma\n")
+
+	// 1. Bottom Find bar open + Tools -> Hash -> SHA-256 (2-level flyout) open:
+	// 4 consecutive full Escape presses (KeyDown + KeyUp) must close strictly 1 layer each:
+	//   1st Escape -> closes SHA-256 only (Hash, Tools, Find bar remain open)
+	//   2nd Escape -> closes Hash only (Tools, Find bar remain open)
+	//   3rd Escape -> closes Tools only (Find bar remains open, focus returns to editorID)
+	//   4th Escape -> closes Find bar
+	state.command("Find...")
+	state.invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if !state.searchOpen {
+		t.Fatal("expected bottom Find bar open")
+	}
+
+	hashParentIdx := slices.Index(menuCommands[menuIndexTools], hashToolsMenu)
+	if hashParentIdx < 0 {
+		t.Fatal("Tools menu missing Hash entry")
+	}
+	hashParentID := menuItemScope.At(hashParentIdx)
+
+	clickID(t, driver, menuScope.At(menuIndexTools))
+	moveToHitCenter(t, driver, hashParentID)
+	moveToHitCenter(t, driver, productivityScope.At(2)) // SHA-256
+	if state.menuOpen != menuIndexTools || state.productivityMenu != hashToolsMenu || !state.hashMenuOpen || !state.searchOpen {
+		t.Fatalf("precondition failed: menu=%d prod=%q hashOpen=%t searchOpen=%t",
+			state.menuOpen, state.productivityMenu, state.hashMenuOpen, state.searchOpen)
+	}
+
+	// 1st Escape (KeyDown + KeyUp): close SHA-256 only.
+	pressAndReleaseMenuKey(t, state, driver, gfx.KeyEscape)
+	if state.hashMenuOpen || state.productivityMenu != hashToolsMenu || state.menuOpen != menuIndexTools || !state.searchOpen {
+		t.Fatalf("after 1st Escape: hashOpen=%t prod=%q menu=%d searchOpen=%t (want false, %q, %d, true)",
+			state.hashMenuOpen, state.productivityMenu, state.menuOpen, state.searchOpen, hashToolsMenu, menuIndexTools)
+	}
+	if got := driver.Snapshot().Focused; got != productivityScope.At(2) {
+		t.Fatalf("after 1st Escape focus = %v, want SHA-256 row %v", got, productivityScope.At(2))
+	}
+
+	// 2nd Escape (KeyDown + KeyUp): close Hash only.
+	pressAndReleaseMenuKey(t, state, driver, gfx.KeyEscape)
+	if state.hashMenuOpen || state.productivityMenu != "" || state.menuOpen != menuIndexTools || !state.searchOpen {
+		t.Fatalf("after 2nd Escape: hashOpen=%t prod=%q menu=%d searchOpen=%t (want false, \"\", %d, true)",
+			state.hashMenuOpen, state.productivityMenu, state.menuOpen, state.searchOpen, menuIndexTools)
+	}
+	if got := driver.Snapshot().Focused; got != hashParentID {
+		t.Fatalf("after 2nd Escape focus = %v, want Hash parent row %v", got, hashParentID)
+	}
+
+	// 3rd Escape (KeyDown + KeyUp): close Tools only; bottom Find bar MUST stay open and focus returns to editorID.
+	pressAndReleaseMenuKey(t, state, driver, gfx.KeyEscape)
+	if state.menuOpen != -1 || state.productivityMenu != "" || state.hashMenuOpen || !state.searchOpen {
+		t.Fatalf("after 3rd Escape: menu=%d prod=%q hashOpen=%t searchOpen=%t (want -1, \"\", false, true)",
+			state.menuOpen, state.productivityMenu, state.hashMenuOpen, state.searchOpen)
+	}
+	if got := driver.Snapshot().Focused; got != editorID {
+		t.Fatalf("after 3rd Escape focus = %v, want editorID %v", got, editorID)
+	}
+
+	// 4th Escape (KeyDown + KeyUp): close bottom Find bar.
+	pressAndReleaseMenuKey(t, state, driver, gfx.KeyEscape)
+	if state.searchOpen {
+		t.Fatal("after 4th Escape: expected bottom Find bar to close")
+	}
+
+	// 2. Modeless Find Characters in Range (focused on byteRangeStartID / byteRangeFindID) + 2-level menu open:
+	// Escape must NOT fall through to SetEscapeTarget(menuDismissID) or be swallowed by byteRangeOpen.
+	for _, focusTarget := range []gfx.ID{byteRangeStartID, byteRangeFindID} {
+		state.command("Find characters in range...")
+		state.byteRangeMode = 2
+		state.invalidator.Invalidate()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		clickID(t, driver, focusTarget)
+
+		// Open Tools -> Hash -> SHA-256 while focus remains on the modeless byte-range control.
+		state.selectTopMenu(menuIndexTools)
+		state.openFlyoutSubmenu(menuIndexTools, hashToolsMenu)
+		state.hashAlgorithm = hashops.SHA256
+		state.hashMenuIndex = 2
+		state.hashMenuOpen = true
+		state.invalidator.Invalidate()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+
+		sendFullKeyPair(t, state, driver, gfx.KeyEscape, 0)
+		if state.hashMenuOpen || state.productivityMenu != hashToolsMenu || state.menuOpen != menuIndexTools || !state.byteRangeOpen {
+			t.Fatalf("byteRange(%v) 1st Escape jumped layers: hash=%t prod=%q menu=%d byteRange=%t",
+				focusTarget, state.hashMenuOpen, state.productivityMenu, state.menuOpen, state.byteRangeOpen)
+		}
+		sendFullKeyPair(t, state, driver, gfx.KeyEscape, 0)
+		if state.productivityMenu != "" || state.menuOpen != menuIndexTools || !state.byteRangeOpen {
+			t.Fatalf("byteRange(%v) 2nd Escape failed: prod=%q menu=%d byteRange=%t",
+				focusTarget, state.productivityMenu, state.menuOpen, state.byteRangeOpen)
+		}
+		sendFullKeyPair(t, state, driver, gfx.KeyEscape, 0)
+		if state.menuOpen != -1 || !state.byteRangeOpen {
+			t.Fatalf("byteRange(%v) 3rd Escape failed: menu=%d byteRange=%t",
+				focusTarget, state.menuOpen, state.byteRangeOpen)
+		}
+		sendFullKeyPair(t, state, driver, gfx.KeyEscape, 0)
+		if state.byteRangeOpen {
+			t.Fatalf("byteRange(%v) 4th Escape did not close byteRange dialog", focusTarget)
+		}
+	}
+}
+
 func TestCaptureSubmenuInteractionScreenshotsWhenRequested(t *testing.T) {
 	dir := os.Getenv("VIVAPAD_SUBMENU_SHOTS")
 	if dir == "" {

@@ -85,6 +85,10 @@ func (state *model) handleEscapeKey(event gfx.KeyEvent) (gfx.EventResult, bool) 
 		state.hashMenuOpen = false
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
+	if state.productivityMenu != "" {
+		state.productivityMenu = ""
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
 	if state.symbolMenuOpen {
 		state.symbolMenuOpen = false
 		return gfx.EventResult{Handled: true, Repaint: true}, true
