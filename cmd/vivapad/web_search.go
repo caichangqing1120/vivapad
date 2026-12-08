@@ -111,21 +111,31 @@ func (state *model) saveWebSearchSettings() {
 	state.closeWebSearchSettings()
 }
 
+var webSearchHeaderCloseID = tree.ID(page, "web-search-header-close")
+
 func (state *model) paintWebSearchSettings(canvas *gfx.Canvas, size gfx.Size) {
 	palette := state.palette()
 	title := state.tr("Search Engine", "搜索引擎")
 	width, height := min(float32(530), size.Width-24), float32(246)
-	x, y := (size.Width-width)/2, (size.Height-height)/2
-	canvas.PushFocusScope(webSearchDialogID)
-	canvas.TrapFocus(webSearchDialogID)
+	shell, closeShell, closed := state.beginModalShell(canvas, size, modalShellSpec{
+		PanelID:       webSearchDialogID,
+		EscapeID:      webSearchCancelID,
+		HeaderCloseID: webSearchHeaderCloseID,
+		BackdropLabel: title,
+		Title:         title,
+		Width:         width,
+		Height:        height,
+		BaseLayer:     4,
+		SingleLayer:   true,
+		TrapFocus:     true,
+		OnClose:       state.closeWebSearchSettings,
+	})
+	if closed {
+		return
+	}
+	defer closeShell()
 	canvas.SetInitialFocus(webSearchEngineScope.At(0))
-	canvas.SetEscapeTarget(webSearchCancelID)
-	canvas.PushLayer(4)
-	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, gfx.RGBA(0, 0, 0, 0.25))
-	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
-	state.paintDialogSurface(canvas, panel)
-	canvas.HitWithOptions(webSearchDialogID, panel, title, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
-	smallLabel(canvas, title, gfx.Rect{X: x + 18, Y: y + 10, Width: width - 36, Height: 30}, palette.text, 15)
+	x, y := shell.X, shell.Y
 	choiceWidth := (width - 48) / 3
 	for i, engine := range webSearchEngines {
 		id := webSearchEngineScope.At(i)
@@ -165,25 +175,19 @@ func (state *model) paintWebSearchSettings(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	errBounds := gfx.Rect{X: x + 18, Y: y + 154, Width: width - 36, Height: 26}
 	smallLabel(canvas, canvas.FitLine(state.statusMessage(state.webSearchError), 11, gfx.WeightRegular, errBounds.Width), errBounds, palette.text, 11)
+	// Secondary action (Cancel) on left, primary action (Save) on right.
 	for i, item := range []struct {
-		id    gfx.ID
-		label string
-	}{{webSearchSaveID, state.tr("Save", "保存")}, {webSearchCancelID, state.tr("Cancel", "取消")}} {
+		id      gfx.ID
+		label   string
+		primary bool
+	}{{webSearchCancelID, state.tr("Cancel", "取消"), false}, {webSearchSaveID, state.tr("Save", "保存"), true}} {
 		bounds := gfx.Rect{X: x + width - 194 + float32(i)*92, Y: y + height - 45, Width: 84, Height: 28}
-		border := palette.border
-		if canvas.FocusVisible() == item.id {
-			border = palette.accent
-		}
-		canvas.RoundedBorder(bounds, 4, 1, border, palette.toolbar)
-		canvas.LabelCenter(item.label, bounds, gfx.TextStyle{Size: 12, Color: palette.text})
-		if hitButton(canvas, item.id, bounds, item.label) {
-			if i == 0 {
+		if state.paintDialogButton(canvas, item.id, bounds, item.label, item.primary, false) {
+			if item.id == webSearchSaveID {
 				state.saveWebSearchSettings()
 			} else {
 				state.closeWebSearchSettings()
 			}
 		}
 	}
-	canvas.PopLayer()
-	canvas.PopFocusScope()
 }

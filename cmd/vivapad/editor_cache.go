@@ -57,29 +57,29 @@ func (state *model) cachedDocText(doc *document.Document) string {
 		return ""
 	}
 	rev := doc.Editor.TrackEdits()
-	if state.docTextCache != nil {
-		if entry, ok := state.docTextCache[doc]; ok && entry.revision == rev {
-			return entry.value
-		}
+	if s := state.docSession(doc); s != nil && s.hasDocText && s.docText.revision == rev {
+		return s.docText.value
 	}
 	value := doc.Editor.String()
-	if state.docTextCache == nil {
-		state.docTextCache = make(map[*document.Document]docTextCacheEntry)
-	}
-	state.docTextCache[doc] = docTextCacheEntry{revision: rev, value: value}
+	s := state.ensureDocSession(doc)
+	s.docText = docTextCacheEntry{revision: rev, value: value}
+	s.hasDocText = true
 	return value
 }
 
 func (state *model) dropDocPerfCaches(doc *document.Document) {
-	delete(state.docTextCache, doc)
+	if s := state.docSession(doc); s != nil {
+		s.docText = docTextCacheEntry{}
+		s.hasDocText = false
+	}
 	if entry := state.asyncFoldCache[doc]; entry != nil {
 		entry.mu.Lock()
 		entry.closed = true
 		entry.wantText = ""
 		entry.hasWant = false
 		entry.mu.Unlock()
-		delete(state.asyncFoldCache, doc)
 	}
+	delete(state.asyncFoldCache, doc)
 }
 
 func (state *model) asyncFoldRegions(doc *document.Document, mode, value string) []syntax.FoldRegion {

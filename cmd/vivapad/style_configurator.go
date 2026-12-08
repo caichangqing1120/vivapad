@@ -168,7 +168,7 @@ func (state *model) paintStyleConfigurator(canvas *gfx.Canvas, bounds gfx.Rect, 
 		dialog.size, dialog.message = preferences.Default().FontSize, ""
 		state.invalidator.Invalidate()
 	}
-	if palette.m5Button(canvas, styleApplyID, gfx.Rect{X: left + width - 156, Y: bottom, Width: 74, Height: 29}, state.tr("Save", "保存"), validation != nil) {
+	if state.paintDialogButton(canvas, styleApplyID, gfx.Rect{X: left + width - 74, Y: bottom, Width: 74, Height: 29}, state.tr("Save", "保存"), true, validation != nil) {
 		previous, main, sub, prevFont := state.styles, state.fontSize, state.subFontSize, state.editorFontFamily
 		*state.styles.ForTheme(dialog.theme) = colors
 		state.fontSize, state.subFontSize = dialog.size, dialog.size

@@ -491,8 +491,8 @@ func (state *model) largeStatus(doc *document.Document) string {
 		}
 	}
 	sizeStr := fmt.Sprintf("%.1f MiB", float64(doc.LargeContentLen())/(1<<20))
-	if d := state.largeOpenDuration[doc]; d > 0 {
-		sizeStr += fmt.Sprintf(" · %.1f ms", max(0.1, float64(d.Microseconds())/1000.0))
+	if s := state.docSession(doc); s != nil && s.largeOpenDuration > 0 {
+		sizeStr += fmt.Sprintf(" · %.1f ms", max(0.1, float64(s.largeOpenDuration.Microseconds())/1000.0))
 	}
 	status := fmt.Sprintf("%s   %s   Lines indexed: %d / %s   Ln: %d  Col: %d",
 		mode, sizeStr, progress.Lines, total, line, column)

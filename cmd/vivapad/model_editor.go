@@ -35,14 +35,13 @@ func (state *model) languageFor(doc *document.Document) string {
 	if state.autoDetectLanguage && doc.Path == "" && !doc.Lightweight() && doc.LargeFile() == nil && doc.Editor != nil {
 		value := doc.Editor.String()
 		sigLen, sigHash := contentSignature(value)
-		if entry, ok := state.detectedLangs[doc]; ok && entry.length == sigLen && entry.hash == sigHash {
-			return entry.mode
-		}
-		if state.detectedLangs == nil {
-			state.detectedLangs = make(map[*document.Document]detectedLangEntry)
+		if s := state.docSession(doc); s != nil && s.hasDetectedLang && s.detectedLang.length == sigLen && s.detectedLang.hash == sigHash {
+			return s.detectedLang.mode
 		}
 		mode := syntax.DetectContentLanguage(value)
-		state.detectedLangs[doc] = detectedLangEntry{length: sigLen, hash: sigHash, mode: mode}
+		s := state.ensureDocSession(doc)
+		s.detectedLang = detectedLangEntry{length: sigLen, hash: sigHash, mode: mode}
+		s.hasDetectedLang = true
 		return mode
 	}
 	return ""
@@ -67,7 +66,8 @@ func (state *model) configureCode(doc *document.Document) {
 		options.HardTabs = false
 	}
 	if state.editorConfigEnabled {
-		if props, ok := state.editorConfigs[doc]; ok {
+		if s := state.docSession(doc); s != nil && s.hasEditorConfig {
+			props := s.editorConfig
 			if props.TabWidthSet && props.TabWidth > 0 {
 				options.TabWidth = props.TabWidth
 			} else if props.IndentSizeSet && props.IndentSize > 0 {
@@ -92,10 +92,9 @@ func (state *model) applyEditorConfigForDoc(doc *document.Document) {
 	if err != nil {
 		return
 	}
-	if state.editorConfigs == nil {
-		state.editorConfigs = make(map[*document.Document]editorconfig.Properties)
-	}
-	state.editorConfigs[doc] = props
+	s := state.ensureDocSession(doc)
+	s.editorConfig = props
+	s.hasEditorConfig = true
 	if !doc.Dirty() && doc.Editor != nil && doc.Editor.RuneCount() == 0 {
 		switch props.EndOfLine {
 		case "lf":

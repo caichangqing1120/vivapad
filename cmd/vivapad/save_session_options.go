@@ -38,17 +38,25 @@ func (state *model) openSaveSessionOptions() {
 	state.saveSessionError = ""
 }
 
+var saveSessionHeaderCloseID = tree.ID(page, "save-session-header-close")
+
 func (state *model) paintSaveSessionOptions(canvas *gfx.Canvas, size gfx.Size) {
 	palette := state.palette()
-	canvas.SetEscapeTarget(saveSessionCancelID)
-	canvas.PushLayer(3)
-	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, gfx.RGBA(0, 0, 0, 0.25))
-	canvas.HitWithOptions(dialogBackdropID, gfx.Rect{Width: size.Width, Height: size.Height}, state.tr("Save Session options", "保存会话选项"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
-	canvas.PushLayer(4)
 	width, height := min(float32(420), size.Width-32), float32(180)
-	x, y := (size.Width-width)/2, (size.Height-height)/2
-	state.paintDialogSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: height})
-	smallLabel(canvas, state.tr("Save Session", "保存会话"), gfx.Rect{X: x + 20, Y: y + 16, Width: width - 40, Height: 27}, palette.text, 15)
+	shell, closeShell, closed := state.beginModalShell(canvas, size, modalShellSpec{
+		EscapeID:      saveSessionCancelID,
+		HeaderCloseID: saveSessionHeaderCloseID,
+		BackdropLabel: state.tr("Save Session options", "保存会话选项"),
+		Title:         state.tr("Save Session", "保存会话"),
+		Width:         width,
+		Height:        height,
+		OnClose:       func() { state.saveSessionOptionsOpen = false },
+	})
+	if closed {
+		return
+	}
+	defer closeShell()
+	x, y := shell.X, shell.Y
 	canvas.Fill(gfx.Rect{X: x + 1, Y: y + 52, Width: width - 2, Height: 1}, palette.border)
 	box := gfx.Rect{X: x + 22, Y: y + 71, Width: 17, Height: 17}
 	canvas.Border(box, 1, palette.border, palette.popup)
@@ -68,15 +76,18 @@ func (state *model) paintSaveSessionOptions(canvas *gfx.Canvas, size gfx.Size) {
 		smallLabel(canvas, message, gfx.Rect{X: x + 20, Y: y + 105, Width: width - 40, Height: 18}, palette.accent, 11)
 	}
 	canvas.Fill(gfx.Rect{X: x + 1, Y: y + height - 52, Width: width - 2, Height: 1}, palette.border)
+	// Secondary action (Cancel) on left, primary action (Save...) on right.
 	for _, button := range []struct {
-		id     gfx.ID
-		label  string
-		offset float32
-	}{{saveSessionConfirmID, state.tr("Save...", "保存..."), 199}, {saveSessionCancelID, state.tr("Cancel", "取消"), 101}} {
+		id      gfx.ID
+		label   string
+		offset  float32
+		primary bool
+	}{
+		{saveSessionCancelID, state.tr("Cancel", "取消"), 199, false},
+		{saveSessionConfirmID, state.tr("Save...", "保存..."), 101, true},
+	} {
 		bounds := gfx.Rect{X: x + width - button.offset, Y: y + height - 41, Width: 86, Height: 28}
-		canvas.Border(bounds, 1, palette.border, palette.toolbar)
-		canvas.LabelCenter(button.label, bounds, gfx.TextStyle{Size: 12, Color: palette.text})
-		if hitButton(canvas, button.id, bounds, button.label) {
+		if state.paintDialogButton(canvas, button.id, bounds, button.label, button.primary, false) {
 			if button.id == saveSessionCancelID {
 				state.saveSessionOptionsOpen = false
 			} else {
@@ -85,6 +96,4 @@ func (state *model) paintSaveSessionOptions(canvas *gfx.Canvas, size gfx.Size) {
 			}
 		}
 	}
-	canvas.PopLayer()
-	canvas.PopLayer()
 }

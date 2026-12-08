@@ -189,7 +189,7 @@ func (state *model) paintUDLManager(canvas *gfx.Canvas, bounds gfx.Rect, dialog 
 		}
 		return
 	}
-	if palette.m5Button(canvas, udlSaveID, gfx.Rect{X: left + width - 156, Y: bottom, Width: 74, Height: 29}, state.tr("Save", "保存"), false) {
+	if state.paintDialogButton(canvas, udlSaveID, gfx.Rect{X: left + width - 74, Y: bottom, Width: 74, Height: 29}, state.tr("Save", "保存"), true, false) {
 		field := func(index int) string { return strings.TrimSpace(dialog.fields[index].String()) }
 		definition := syntax.UDL{Name: field(0), Extensions: strings.FieldsFunc(field(1), func(value rune) bool { return unicode.IsSpace(value) || value == ',' }),
 			Keywords: strings.Fields(field(2)), LineComment: field(3), BlockStart: field(4), BlockEnd: field(5), Quotes: strings.Fields(field(6))}

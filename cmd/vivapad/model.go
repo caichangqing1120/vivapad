@@ -393,6 +393,7 @@ type model struct {
 	modelEditorAuxState
 
 	// Direct core/literal-initialized fields.
+	sessions               map[*document.Document]*docSession
 	udlHighlights          map[*document.Document]udlHighlightCache
 	projects               projectPanel
 	externalBindings       map[*document.Document]externalBinding
@@ -479,6 +480,7 @@ func newModel() *model {
 		openConsole = external.OpenConsole
 	}
 	state := &model{
+		sessions:         make(map[*document.Document]*docSession),
 		udlHighlights:    make(map[*document.Document]udlHighlightCache),
 		projects:         projectPanel{selected: -1},
 		externalBindings: make(map[*document.Document]externalBinding),

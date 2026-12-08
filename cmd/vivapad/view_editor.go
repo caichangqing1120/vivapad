@@ -420,8 +420,8 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 	bounds = state.paintTokenMarkerBar(canvas, bounds, pane, doc, value, provisional)
 	ed := state.codeEditorForPane(pane)
 	ed.Paint(canvas, theme, bounds, snapshot)
-	if state.pendingFollowBottom[doc] {
-		delete(state.pendingFollowBottom, doc)
+	if s := state.docSession(doc); s != nil && s.pendingFollowBottom {
+		s.pendingFollowBottom = false
 		ed.SetScrollY(ed.MaxScrollY())
 	}
 	state.paintStickyScroll(canvas, bounds, pane, doc, value, snapshot.FoldGutter || len(snapshot.FoldMarkers) > 0, len(snapshot.ChangeLines) > 0)

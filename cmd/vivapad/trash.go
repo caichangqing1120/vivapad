@@ -111,21 +111,29 @@ func (state *model) confirmTrash() {
 	state.notice = "Moved to Recycle Bin " + filepath.Base(path)
 }
 
+var trashHeaderCloseID = tree.ID(page, "trash-header-close")
+
 func (state *model) paintTrashDialog(canvas *gfx.Canvas, size gfx.Size) {
 	palette := state.palette()
 	request := state.pendingTrash
 	if request == nil {
 		return
 	}
-	canvas.SetEscapeTarget(trashCancelID)
-	canvas.PushLayer(3)
-	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, gfx.RGBA(0, 0, 0, 0.25))
-	canvas.HitWithOptions(dialogBackdropID, gfx.Rect{Width: size.Width, Height: size.Height}, state.tr("Move to Recycle Bin", "移到回收站"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
-	canvas.PushLayer(4)
 	width, height := min(float32(440), size.Width-32), float32(184)
-	x, y := (size.Width-width)/2, (size.Height-height)/2
-	state.paintDialogSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: height})
-	smallLabel(canvas, state.tr("Move to Recycle Bin?", "确定移到回收站？"), gfx.Rect{X: x + 20, Y: y + 16, Width: width - 40, Height: 28}, palette.text, 15)
+	shell, closeShell, closed := state.beginModalShell(canvas, size, modalShellSpec{
+		EscapeID:      trashCancelID,
+		HeaderCloseID: trashHeaderCloseID,
+		BackdropLabel: state.tr("Move to Recycle Bin", "移到回收站"),
+		Title:         state.tr("Move to Recycle Bin?", "确定移到回收站？"),
+		Width:         width,
+		Height:        height,
+		OnClose:       state.dismissTrash,
+	})
+	if closed {
+		return
+	}
+	defer closeShell()
+	x, y := shell.X, shell.Y
 	name := canvas.FitLine(request.doc.Name, 13, gfx.WeightRegular, width-40)
 	smallLabel(canvas, name, gfx.Rect{X: x + 20, Y: y + 52, Width: width - 40, Height: 22}, palette.text, 13)
 	directory := canvas.FitLine(filepath.Dir(request.doc.Path), 11, gfx.WeightRegular, width-40)
@@ -136,17 +144,17 @@ func (state *model) paintTrashDialog(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	smallLabel(canvas, message, gfx.Rect{X: x + 20, Y: y + 107, Width: width - 40, Height: 22}, palette.accent, 11)
 	canvas.Fill(gfx.Rect{X: x + 1, Y: y + height - 51, Width: width - 2, Height: 1}, palette.border)
+	// Secondary action (Cancel) on left, primary action (Move to Trash) on right.
 	for _, button := range []struct {
-		id     gfx.ID
-		label  string
-		bounds gfx.Rect
+		id      gfx.ID
+		label   string
+		bounds  gfx.Rect
+		primary bool
 	}{
-		{trashConfirmID, state.tr("Move to Trash", "移到回收站"), gfx.Rect{X: x + width - 240, Y: y + height - 42, Width: 122, Height: 29}},
-		{trashCancelID, state.tr("Cancel", "取消"), gfx.Rect{X: x + width - 104, Y: y + height - 42, Width: 86, Height: 29}},
+		{trashCancelID, state.tr("Cancel", "取消"), gfx.Rect{X: x + width - 236, Y: y + height - 42, Width: 86, Height: 29}, false},
+		{trashConfirmID, state.tr("Move to Trash", "移到回收站"), gfx.Rect{X: x + width - 140, Y: y + height - 42, Width: 122, Height: 29}, true},
 	} {
-		canvas.Border(button.bounds, 1, palette.border, palette.toolbar)
-		canvas.LabelCenter(button.label, button.bounds, gfx.TextStyle{Size: 12, Color: palette.text})
-		if hitButton(canvas, button.id, button.bounds, button.label) {
+		if state.paintDialogButton(canvas, button.id, button.bounds, button.label, button.primary, false) {
 			if button.id == trashCancelID {
 				state.dismissTrash()
 			} else {
@@ -154,6 +162,4 @@ func (state *model) paintTrashDialog(canvas *gfx.Canvas, size gfx.Size) {
 			}
 		}
 	}
-	canvas.PopLayer()
-	canvas.PopLayer()
 }

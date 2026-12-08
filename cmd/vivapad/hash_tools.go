@@ -142,20 +142,28 @@ func (state *model) paintHashMenu(canvas *gfx.Canvas, size gfx.Size, parentLeft,
 	})
 }
 
+var hashHeaderCloseID = tree.ID(page, "hash-header-close")
+
 func (state *model) paintHashDialog(canvas *gfx.Canvas, size gfx.Size) {
 	palette := state.palette()
-	canvas.SetEscapeTarget(hashCloseID)
-	canvas.PushLayer(3)
-	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, gfx.RGBA(0, 0, 0, 0.25))
-	canvas.HitWithOptions(dialogBackdropID, gfx.Rect{Width: size.Width, Height: size.Height}, state.tr("Hash tool", "哈希计算工具"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
-	canvas.PushLayer(4)
 	width := min(float32(500), size.Width-32)
 	height := min(float32(310), size.Height-24)
-	x, y := (size.Width-width)/2, (size.Height-height)/2
-	state.paintDialogSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: height})
-	smallLabel(canvas, state.tr("Generate ", "生成 ")+state.hashAlgorithm.String(), gfx.Rect{X: x + 20, Y: y + 13, Width: width - 40, Height: 28}, palette.text, 15)
+	shell, closeShell, closed := state.beginModalShell(canvas, size, modalShellSpec{
+		EscapeID:      hashCloseID,
+		HeaderCloseID: hashHeaderCloseID,
+		BackdropLabel: state.tr("Hash tool", "哈希计算工具"),
+		Title:         state.tr("Generate ", "生成 ") + state.hashAlgorithm.String(),
+		Width:         width,
+		Height:        height,
+		OnClose:       state.closeHashDialog,
+	})
+	if closed {
+		return
+	}
+	defer closeShell()
+	x, y := shell.X, shell.Y
 	theme := state.uiTheme()
-	theme.Metrics.ControlHeight, theme.Metrics.FontSizeM, theme.Metrics.RadiusControl = 28, 12, 2
+	theme.Metrics.ControlHeight, theme.Metrics.FontSizeM, theme.Metrics.RadiusControl = 28, 12, 6
 	theme.Border, theme.Ring = palette.border, palette.accent
 	if state.hashMode == hashFromText {
 		input := state.hashInput.String()
@@ -184,9 +192,7 @@ func (state *model) paintHashDialog(canvas *gfx.Canvas, size gfx.Size) {
 		state.refreshTextHash(input)
 	} else {
 		choose := gfx.Rect{X: x + 20, Y: y + 52, Width: 146, Height: 28}
-		canvas.Border(choose, 1, palette.border, palette.toolbar)
-		canvas.LabelCenter(state.tr("Choose files...", "选择文件..."), choose, gfx.TextStyle{Size: 11, Color: palette.text})
-		if hitButton(canvas, hashBrowseID, choose, state.tr("Choose files to hash", "选择要计算哈希的文件")) {
+		if state.paintDialogButton(canvas, hashBrowseID, choose, state.tr("Choose files...", "选择文件..."), false, false) {
 			canvas.AfterPaint(state.chooseHashFiles)
 		}
 	}
@@ -201,18 +207,18 @@ func (state *model) paintHashDialog(canvas *gfx.Canvas, size gfx.Size) {
 		message := canvas.FitLine(state.statusMessage(state.hashError), 11, gfx.WeightRegular, width-40)
 		smallLabel(canvas, message, gfx.Rect{X: x + 20, Y: y + height - 52, Width: width - 40, Height: 18}, palette.accent, 11)
 	}
+	// Secondary action (Close) on left, primary action (Copy) on right.
 	for _, button := range []struct {
-		id    gfx.ID
-		label string
-		x     float32
+		id      gfx.ID
+		label   string
+		x       float32
+		primary bool
 	}{
-		{hashCopyID, state.tr("Copy", "复制"), x + width - 190},
-		{hashCloseID, state.tr("Close", "关闭"), x + width - 100},
+		{hashCloseID, state.tr("Close", "关闭"), x + width - 190, false},
+		{hashCopyID, state.tr("Copy", "复制"), x + width - 100, true},
 	} {
 		bounds := gfx.Rect{X: button.x, Y: y + height - 43, Width: 80, Height: 28}
-		canvas.Border(bounds, 1, palette.border, palette.toolbar)
-		canvas.LabelCenter(button.label, bounds, gfx.TextStyle{Size: 11, Color: palette.text})
-		if hitButton(canvas, button.id, bounds, button.label) {
+		if state.paintDialogButton(canvas, button.id, bounds, button.label, button.primary, false) {
 			if button.id == hashCloseID {
 				state.closeHashDialog()
 			} else {
@@ -220,6 +226,4 @@ func (state *model) paintHashDialog(canvas *gfx.Canvas, size gfx.Size) {
 			}
 		}
 	}
-	canvas.PopLayer()
-	canvas.PopLayer()
 }

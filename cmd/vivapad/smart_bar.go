@@ -183,8 +183,8 @@ func (state *model) detectSmartPill(doc *document.Document, value string) (smart
 		return smartPillSpec{}, false
 	}
 	dismissed := ""
-	if state.dismissedSmartPill != nil {
-		dismissed = state.dismissedSmartPill[doc]
+	if s := state.docSession(doc); s != nil {
+		dismissed = s.dismissedSmartPill
 	}
 	lang := state.languageFor(doc)
 	archiveEntries := 0
@@ -467,17 +467,16 @@ func (state *model) probeDocumentGBK(doc *document.Document) bool {
 		return false
 	}
 	sigLen, sigHash := contentSignature(doc.Editor.String())
-	if entry, ok := state.gbkProbeCache[doc]; ok && entry.length == sigLen && entry.hash == sigHash {
-		return entry.possible
-	}
-	if state.gbkProbeCache == nil {
-		state.gbkProbeCache = make(map[*document.Document]gbkProbeEntry)
+	if s := state.docSession(doc); s != nil && s.hasGBKProbe && s.gbkProbe.length == sigLen && s.gbkProbe.hash == sigHash {
+		return s.gbkProbe.possible
 	}
 	possible := false
 	if res, err := document.ReadSearchSource(doc.Path, document.GB18030, document.LightweightThreshold-1); err == nil {
 		possible = res.Text != "" && !strings.ContainsRune(res.Text, '\ufffd')
 	}
-	state.gbkProbeCache[doc] = gbkProbeEntry{length: sigLen, hash: sigHash, possible: possible}
+	s := state.ensureDocSession(doc)
+	s.gbkProbe = gbkProbeEntry{length: sigLen, hash: sigHash, possible: possible}
+	s.hasGBKProbe = true
 	return possible
 }
 
@@ -558,10 +557,7 @@ func (state *model) paintContextualPill(canvas *gfx.Canvas, bounds gfx.Rect, doc
 	}
 	canvas.DrawIcon(closeIcon, closeRect.Inset(gfx.All(5)), palette.muted)
 	if hitButton(canvas, smartPillCloseID, closeRect, state.tr("Dismiss suggestion", "忽略提示")) {
-		if state.dismissedSmartPill == nil {
-			state.dismissedSmartPill = make(map[*document.Document]string)
-		}
-		state.dismissedSmartPill[doc] = spec.kind
+		state.ensureDocSession(doc).dismissedSmartPill = spec.kind
 	}
 }
 

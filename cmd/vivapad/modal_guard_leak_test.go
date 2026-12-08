@@ -168,21 +168,6 @@ func TestReleaseDocumentCleansAllLeakedMaps(t *testing.T) {
 	doc := state.space.NewDocument()
 	doc.Editor.Insert("sample content")
 
-	if state.largeOpenDuration == nil {
-		state.largeOpenDuration = make(map[*document.Document]time.Duration)
-	}
-	if state.detectedLangs == nil {
-		state.detectedLangs = make(map[*document.Document]detectedLangEntry)
-	}
-	if state.gbkProbeCache == nil {
-		state.gbkProbeCache = make(map[*document.Document]gbkProbeEntry)
-	}
-	if state.editorConfigs == nil {
-		state.editorConfigs = make(map[*document.Document]editorconfig.Properties)
-	}
-	if state.dismissedSmartPill == nil {
-		state.dismissedSmartPill = make(map[*document.Document]string)
-	}
 	if state.legacyRecovery == nil {
 		state.legacyRecovery = make(map[*document.Document]*recovery.Tab)
 	}
@@ -190,31 +175,23 @@ func TestReleaseDocumentCleansAllLeakedMaps(t *testing.T) {
 		state.styledMarks = make(map[*document.Document]*styleMarkState)
 	}
 
-	state.largeOpenDuration[doc] = 42 * time.Millisecond
-	state.detectedLangs[doc] = detectedLangEntry{length: 14, hash: 123, mode: "JSON"}
-	state.gbkProbeCache[doc] = gbkProbeEntry{length: 14, hash: 123, possible: true}
-	state.editorConfigs[doc] = editorconfig.Properties{}
-	state.dismissedSmartPill[doc] = "json"
+	s := state.ensureDocSession(doc)
+	s.largeOpenDuration = 42 * time.Millisecond
+	s.detectedLang = detectedLangEntry{length: 14, hash: 123, mode: "JSON"}
+	s.hasDetectedLang = true
+	s.gbkProbe = gbkProbeEntry{length: 14, hash: 123, possible: true}
+	s.hasGBKProbe = true
+	s.editorConfig = editorconfig.Properties{}
+	s.hasEditorConfig = true
+	s.dismissedSmartPill = "json"
 	state.legacyRecovery[doc] = &recovery.Tab{}
 	state.styledMarks[doc] = &styleMarkState{}
 	state.ensurePipelineUI().lastDoc = doc
 
 	state.releaseDocument(doc)
 
-	if _, ok := state.largeOpenDuration[doc]; ok {
-		t.Error("largeOpenDuration leaked closed document")
-	}
-	if _, ok := state.detectedLangs[doc]; ok {
-		t.Error("detectedLangs leaked closed document")
-	}
-	if _, ok := state.gbkProbeCache[doc]; ok {
-		t.Error("gbkProbeCache leaked closed document")
-	}
-	if _, ok := state.editorConfigs[doc]; ok {
-		t.Error("editorConfigs leaked closed document")
-	}
-	if _, ok := state.dismissedSmartPill[doc]; ok {
-		t.Error("dismissedSmartPill leaked closed document")
+	if state.docSession(doc) != nil {
+		t.Error("sessions leaked closed document")
 	}
 	if _, ok := state.legacyRecovery[doc]; ok {
 		t.Error("legacyRecovery leaked closed document")

@@ -184,36 +184,45 @@ func (state *model) paintSavedMacroMenu(canvas *gfx.Canvas, size gfx.Size, paren
 	}
 }
 
+var macroHeaderCloseID = tree.ID(page, "macro-header-close")
+
 func (state *model) paintMacroDialog(canvas *gfx.Canvas, size gfx.Size) {
 	palette := state.palette()
-	canvas.SetEscapeTarget(macroCancelID)
-	canvas.PushLayer(3)
-	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, gfx.RGBA(0, 0, 0, 0.25))
-	canvas.HitWithOptions(dialogBackdropID, gfx.Rect{Width: size.Width, Height: size.Height}, state.tr("Macro dialog", "宏对话框"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
-	canvas.PushLayer(4)
 	width := min(float32(420), size.Width-32)
 	height := float32(170)
+	title := state.tr("Save Current Recorded Macro", "保存当前录制的宏")
 	if state.macroRunOpen {
 		height = 260
+		title = state.tr("Run a Macro Multiple Times", "多次运行宏")
 	}
-	x, y := (size.Width-width)/2, (size.Height-height)/2
-	state.paintDialogSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: height})
+	shell, closeShell, closed := state.beginModalShell(canvas, size, modalShellSpec{
+		EscapeID:      macroCancelID,
+		HeaderCloseID: macroHeaderCloseID,
+		BackdropLabel: state.tr("Macro dialog", "宏对话框"),
+		Title:         title,
+		Width:         width,
+		Height:        height,
+		OnClose:       state.closeMacroDialog,
+	})
+	if closed {
+		return
+	}
+	defer closeShell()
+	x, y := shell.X, shell.Y
 	theme := state.uiTheme()
-	theme.Metrics.ControlHeight, theme.Metrics.FontSizeM, theme.Metrics.RadiusControl = 30, 12, 2
+	theme.Metrics.ControlHeight, theme.Metrics.FontSizeM, theme.Metrics.RadiusControl = 30, 12, 6
 	theme.Border, theme.Ring = palette.border, palette.accent
 	if state.macroSaveOpen {
-		smallLabel(canvas, state.tr("Save Current Recorded Macro", "保存当前录制的宏"), gfx.Rect{X: x + 20, Y: y + 14, Width: width - 40, Height: 26}, palette.text, 15)
 		components.PaintInput(canvas, theme, gfx.Rect{X: x + 20, Y: y + 50, Width: width - 40, Height: 30}, components.InputSnapshot{
 			ID: macroNameID, Label: state.tr("Macro name", "宏名称"), Value: state.macroName.String(), PlatformEditing: canvas.Focused() == macroNameID,
 		})
 	} else {
-		smallLabel(canvas, state.tr("Run a Macro Multiple Times", "多次运行宏"), gfx.Rect{X: x + 20, Y: y + 14, Width: width - 40, Height: 26}, palette.text, 15)
 		sourceName := state.tr("Current recorded macro", "当前录制的宏")
 		if state.macroRunIndex >= 0 && state.macroRunIndex < len(state.namedMacros) {
 			sourceName = state.namedMacros[state.macroRunIndex].Name
 		}
 		source := gfx.Rect{X: x + 20, Y: y + 46, Width: width - 40, Height: 30}
-		canvas.Border(source, 1, palette.border, palette.popup)
+		canvas.RoundedBorder(source, 6, 1, palette.border, palette.popup)
 		label := canvas.FitLine(sourceName, 12, gfx.WeightRegular, source.Width-48)
 		smallLabel(canvas, label, gfx.Rect{X: source.X + 10, Y: source.Y, Width: source.Width - 42, Height: 30}, palette.text, 12)
 		canvas.DrawIcon(downIcon, gfx.Rect{X: source.X + source.Width - 27, Y: source.Y + 7, Width: 16, Height: 16}, palette.muted)
@@ -247,20 +256,19 @@ func (state *model) paintMacroDialog(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	buttonY := y + height - 48
 	for _, button := range []struct {
-		id    gfx.ID
-		label string
-		x     float32
+		id      gfx.ID
+		label   string
+		x       float32
+		primary bool
 	}{
-		{macroCancelID, state.tr("Cancel", "取消"), x + width - 190},
-		{macroRunID, state.tr("Run macro", "运行宏"), x + width - 100},
+		{macroCancelID, state.tr("Cancel", "取消"), x + width - 190, false},
+		{macroRunID, state.tr("Run macro", "运行宏"), x + width - 100, true},
 	} {
 		if state.macroSaveOpen && button.id == macroRunID {
 			button.id, button.label = macroSaveID, state.tr("Save macro", "保存宏")
 		}
 		bounds := gfx.Rect{X: button.x, Y: buttonY, Width: 80, Height: 30}
-		canvas.Border(bounds, 1, palette.border, palette.toolbar)
-		canvas.LabelCenter(button.label, bounds, gfx.TextStyle{Size: 12, Color: palette.text})
-		if hitButton(canvas, button.id, bounds, button.label) {
+		if state.paintDialogButton(canvas, button.id, bounds, button.label, button.primary, false) {
 			if button.id == macroCancelID {
 				state.closeMacroDialog()
 			} else {
@@ -271,8 +279,6 @@ func (state *model) paintMacroDialog(canvas *gfx.Canvas, size gfx.Size) {
 	if state.macroRunOpen && state.macroSourceOpen {
 		state.paintMacroSources(canvas, sourceRect(x, y, width), size.Height)
 	}
-	canvas.PopLayer()
-	canvas.PopLayer()
 }
 
 func sourceRect(x, y, width float32) gfx.Rect {

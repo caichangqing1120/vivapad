@@ -65,14 +65,13 @@ func (state *model) cachedDerivedScratchTitle(doc *document.Document) string {
 		return ""
 	}
 	revision, _ := doc.Editor.LFLabelRevision()
-	if cached, ok := state.scratchTitleCache[doc]; ok && cached.revision == revision {
-		return cached.title
+	if s := state.docSession(doc); s != nil && s.hasScratchTitle && s.scratchTitle.revision == revision {
+		return s.scratchTitle.title
 	}
 	title := drafttrash.DeriveTitle(doc.Editor.String())
-	if state.scratchTitleCache == nil {
-		state.scratchTitleCache = make(map[*document.Document]scratchTitleCacheEntry)
-	}
-	state.scratchTitleCache[doc] = scratchTitleCacheEntry{revision: revision, title: title}
+	s := state.ensureDocSession(doc)
+	s.scratchTitle = scratchTitleCacheEntry{revision: revision, title: title}
+	s.hasScratchTitle = true
 	return title
 }
 

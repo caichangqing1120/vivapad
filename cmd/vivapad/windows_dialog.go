@@ -247,20 +247,31 @@ func windowDialogColumns(width float32) [5]float32 {
 	return [5]float32{width * 0.25, width * 0.34, width * 0.17, width * 0.11, width * 0.13}
 }
 
+var windowsHeaderCloseID = tree.ID(page, "windows-header-close")
+
 func (state *model) paintWindowsDialog(canvas *gfx.Canvas, size gfx.Size) {
 	palette := state.palette()
 	state.refreshWindowsRows()
-	canvas.SetEscapeTarget(windowsOKID)
-	canvas.PushLayer(3)
-	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, gfx.RGBA(0, 0, 0, 0.25))
-	canvas.HitWithOptions(dialogBackdropID, gfx.Rect{Width: size.Width, Height: size.Height}, state.tr("Windows dialog", "窗口管理对话框"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
-	canvas.PushLayer(4)
 	width, height := min(float32(620), size.Width-24), min(float32(360), max(260, float32(len(state.windowsRows))*23+150), size.Height-28)
-	x, y := (size.Width-width)/2, (size.Height-height)/2
-	state.paintDialogSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: height})
 	title := state.tr("Windows - ", "窗口 - ") + strconv.Itoa(len(state.windowsRows)) + state.tr(" documents", " 个文档")
-	smallLabel(canvas, title, gfx.Rect{X: x + 14, Y: y + 10, Width: width - 28, Height: 27}, palette.text, 15)
-	list := gfx.Rect{X: x + 12, Y: y + 45, Width: width - 143, Height: height - 83}
+	shell, closeShell, closed := state.beginModalShell(canvas, size, modalShellSpec{
+		EscapeID:      windowsOKID,
+		HeaderCloseID: windowsHeaderCloseID,
+		BackdropLabel: state.tr("Windows dialog", "窗口管理对话框"),
+		Title:         title,
+		Width:         width,
+		Height:        height,
+		OnClose: func() {
+			state.closeWindowsDialog()
+			canvas.RequestFocus(state.commandEditorFocusID())
+		},
+	})
+	if closed {
+		return
+	}
+	defer closeShell()
+	x, y := shell.X, shell.Y
+	list := gfx.Rect{X: x + 12, Y: y + 48, Width: width - 143, Height: height - 86}
 	canvas.Border(list, 1, palette.border, palette.popup)
 	columns := windowDialogColumns(list.Width)
 	columnX := list.X
@@ -350,20 +361,18 @@ func (state *model) paintWindowsDialog(canvas *gfx.Canvas, size gfx.Size) {
 		smallLabel(canvas, message, gfx.Rect{X: list.X + 31, Y: list.Y + list.Height - 25, Width: list.Width - 62, Height: 22}, palette.muted, 10)
 	}
 	for index, button := range []struct {
-		id    gfx.ID
-		label string
+		id      gfx.ID
+		label   string
+		primary bool
 	}{
-		{windowsActivateID, state.tr("Activate", "激活窗口")},
-		{windowsSaveID, state.tr("Save", "保存")},
-		{windowsCloseID, state.tr("Close window(s)", "关闭窗口")},
-		{windowsSortTabsID, state.tr("Sort tabs", "排序标签")},
-		{windowsOKID, state.tr("OK", "确定")},
+		{windowsActivateID, state.tr("Activate", "激活窗口"), false},
+		{windowsSaveID, state.tr("Save", "保存"), false},
+		{windowsCloseID, state.tr("Close window(s)", "关闭窗口"), false},
+		{windowsSortTabsID, state.tr("Sort tabs", "排序标签"), false},
+		{windowsOKID, state.tr("OK", "确定"), true},
 	} {
-		bounds := gfx.Rect{X: x + width - 117, Y: y + 47 + float32(index)*40, Width: 102, Height: 29}
-		canvas.Border(bounds, 1, palette.border, palette.toolbar)
-		label := canvas.FitLine(button.label, 11, gfx.WeightRegular, bounds.Width-12)
-		canvas.LabelCenter(label, bounds, gfx.TextStyle{Size: 11, Color: palette.text})
-		if hitButton(canvas, button.id, bounds, button.label) {
+		bounds := gfx.Rect{X: x + width - 117, Y: y + 48 + float32(index)*40, Width: 102, Height: 29}
+		if state.paintDialogButton(canvas, button.id, bounds, button.label, button.primary, false) {
 			switch button.id {
 			case windowsActivateID:
 				if state.activateWindowsDialogDocument() {
@@ -381,6 +390,4 @@ func (state *model) paintWindowsDialog(canvas *gfx.Canvas, size gfx.Size) {
 			}
 		}
 	}
-	canvas.PopLayer()
-	canvas.PopLayer()
 }

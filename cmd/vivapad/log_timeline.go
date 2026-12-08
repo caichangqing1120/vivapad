@@ -60,28 +60,29 @@ func (state *model) logTimelineFor(doc *document.Document) (logfilter.Timeline, 
 	if doc == nil {
 		return logfilter.Timeline{}, false
 	}
-	if state.logTimelineCache == nil {
-		state.logTimelineCache = make(map[*document.Document]logTimelineCacheEntry)
-	}
 	if lf := doc.LargeFile(); lf != nil {
 		prog := lf.Progress()
-		if cached, ok := state.logTimelineCache[doc]; ok && cached.rev == prog.Revision && cached.size == prog.Size {
-			return cached.timeline, true
+		if s := state.docSession(doc); s != nil && s.hasLogTimeline && s.logTimeline.rev == prog.Revision && s.logTimeline.size == prog.Size {
+			return s.logTimeline.timeline, true
 		}
 		tl := logfilter.BuildTimelineReaderAt(lf, prog.Size, 48)
-		state.logTimelineCache[doc] = logTimelineCacheEntry{rev: prog.Revision, size: prog.Size, timeline: tl}
+		s := state.ensureDocSession(doc)
+		s.logTimeline = logTimelineCacheEntry{rev: prog.Revision, size: prog.Size, timeline: tl}
+		s.hasLogTimeline = true
 		return tl, true
 	}
 	if doc.Editor == nil {
 		return logfilter.Timeline{}, false
 	}
 	rev := doc.Editor.TrackEdits()
-	if cached, ok := state.logTimelineCache[doc]; ok && cached.rev == rev {
-		return cached.timeline, true
+	if s := state.docSession(doc); s != nil && s.hasLogTimeline && s.logTimeline.rev == rev {
+		return s.logTimeline.timeline, true
 	}
 	val := state.cachedDocText(doc)
 	tl := logfilter.BuildTimelineString(val, 48)
-	state.logTimelineCache[doc] = logTimelineCacheEntry{rev: rev, size: int64(len(val)), timeline: tl}
+	s := state.ensureDocSession(doc)
+	s.logTimeline = logTimelineCacheEntry{rev: rev, size: int64(len(val)), timeline: tl}
+	s.hasLogTimeline = true
 	return tl, true
 }
 

@@ -16,13 +16,10 @@ func (state *model) announceLargeFileOpen(doc *document.Document, elapsed time.D
 	if doc == nil || doc.LargeFile() == nil {
 		return
 	}
-	if state.largeOpenDuration == nil {
-		state.largeOpenDuration = make(map[*document.Document]time.Duration)
-	}
 	if elapsed <= 0 {
 		elapsed = 100 * time.Microsecond
 	}
-	state.largeOpenDuration[doc] = elapsed
+	state.ensureDocSession(doc).largeOpenDuration = elapsed
 	if doc.LargeContentLen() >= 1<<20 {
 		ms := max(0.1, float64(elapsed.Microseconds())/1000.0)
 		mb := float64(doc.LargeContentLen()) / (1 << 20)

@@ -55,7 +55,6 @@ func (state *model) m5TextInput(id gfx.ID) *app.TextInput {
 
 func (state *model) paintM5Dialog(canvas *gfx.Canvas, size gfx.Size) {
 	dialog := state.m5
-	palette := state.palette()
 	width, height := float32(530), float32(348)
 	if dialog.kind == projectPanelCommand {
 		width, height = 388, 158
@@ -68,7 +67,6 @@ func (state *model) paintM5Dialog(canvas *gfx.Canvas, size gfx.Size) {
 		Width:         min(width, size.Width-20),
 		Height:        min(height, size.Height-20),
 		BaseLayer:     5,
-		BackdropColor: gfx.RGBA(0, 0, 0, .3),
 		TrapFocus:     true,
 		OnClose:       state.closeM5Dialog,
 	})
@@ -90,7 +88,13 @@ func (state *model) paintM5Dialog(canvas *gfx.Canvas, size gfx.Size) {
 		dialog.focus = false
 	}
 	cancel := state.tr("Cancel", "取消")
-	if state.m5 == dialog && palette.m5Button(canvas, m5CancelID, gfx.Rect{X: inner.X + inner.Width - 74, Y: inner.Y + inner.Height - 29, Width: 74, Height: 29}, cancel, false) {
+	// Secondary action (Cancel) sits left of the primary Save button when a Save action is present.
+	cancelX := inner.X + inner.Width - 74
+	hasPrimarySave := dialog.kind == styleConfiguratorCommand || dialog.kind == projectPanelCommand || (dialog.kind == udlManagerCommand && dialog.udl.action == udlEdit)
+	if hasPrimarySave {
+		cancelX = inner.X + inner.Width - 156
+	}
+	if state.m5 == dialog && state.paintDialogButton(canvas, m5CancelID, gfx.Rect{X: cancelX, Y: inner.Y + inner.Height - 29, Width: 74, Height: 29}, cancel, false, false) {
 		state.closeM5Dialog()
 	}
 }

@@ -1,11 +1,69 @@
 package main
 
 import (
+	"runtime"
 	"slices"
 
 	"github.com/vivaui/viva/gfx"
+	"vivapad/internal/fileassociation"
 	"vivapad/internal/syntax"
 )
+
+var (
+	windowsShellRegisterID    = tree.ID(page, "preferences-windows-shell-register")
+	windowsShellUnregisterID  = tree.ID(page, "preferences-windows-shell-unregister")
+	shellIntegrationEnabledFn = func() bool { return runtime.GOOS == "windows" }
+	registerWindowsShellFn    = fileassociation.RegisterShell
+	unregisterWindowsShellFn  = fileassociation.Unregister
+)
+
+func (state *model) registerWindowsShellAction() {
+	if err := registerWindowsShellFn(); err != nil {
+		msg := state.tr("Could not register Explorer context menu", "无法注册资源管理器右键菜单") + ": " + err.Error()
+		state.preferencesNotice, state.notice = msg, msg
+		state.showToast(msg)
+		return
+	}
+	msg := state.tr("Registered Explorer context menu (Edit with VivaPad)", "已注册资源管理器右键菜单（使用 VivaPad 编辑）")
+	state.preferencesNotice, state.notice = msg, msg
+	state.showToast(msg)
+}
+
+func (state *model) unregisterWindowsShellAction() {
+	if err := unregisterWindowsShellFn(); err != nil {
+		msg := state.tr("Could not remove Explorer context menu", "无法清理资源管理器右键菜单") + ": " + err.Error()
+		state.preferencesNotice, state.notice = msg, msg
+		state.showToast(msg)
+		return
+	}
+	msg := state.tr("Removed Explorer context menu entries", "已清理资源管理器右键菜单项")
+	state.preferencesNotice, state.notice = msg, msg
+	state.showToast(msg)
+}
+
+func (state *model) paintWindowsShellIntegrationRow(canvas *gfx.Canvas, row gfx.Rect) {
+	regLabel := state.tr("Register", "注册")
+	unregLabel := state.tr("Remove", "清理")
+	regW := max(float32(62), state.settingsButtonWidth(canvas, regLabel))
+	unregW := max(float32(62), state.settingsButtonWidth(canvas, unregLabel))
+	btnH := min(float32(28), max(22, row.Height-8))
+	btnY := row.Y + (row.Height-btnH)/2
+	gap := float32(6)
+	regRect := gfx.Rect{X: row.X + row.Width - regW, Y: btnY, Width: regW, Height: btnH}
+	unregRect := gfx.Rect{X: regRect.X - gap - unregW, Y: btnY, Width: unregW, Height: btnH}
+	controlArea := gfx.Rect{X: unregRect.X, Y: btnY, Width: regW + gap + unregW, Height: btnH}
+	state.settingsRowTitleSubtitle(canvas,
+		state.tr("Explorer context menu", "资源管理器右键菜单"),
+		state.tr("Register or remove \"Edit with VivaPad\" in Windows Explorer right-click menu", "在 Windows 资源管理器右键菜单中一键注册或清理「使用 VivaPad 编辑」"),
+		row, controlArea)
+	// Secondary action (Remove) on left, primary action (Register) on right.
+	if state.settingsButton(canvas, windowsShellUnregisterID, unregRect, unregLabel, false) {
+		state.unregisterWindowsShellAction()
+	}
+	if state.settingsButton(canvas, windowsShellRegisterID, regRect, regLabel, true) {
+		state.registerWindowsShellAction()
+	}
+}
 
 func (state *model) paintEditingIndentRows(canvas *gfx.Canvas, card settingsCard, top, h float32) {
 	widths := []int{2, 4, 8}

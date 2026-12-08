@@ -92,23 +92,31 @@ func (state *model) paintRunMenu(canvas *gfx.Canvas, size gfx.Size, origin float
 	}
 }
 
+var runDialogHeaderCloseID = tree.ID(page, "run-dialog-header-close")
+
 func (state *model) paintRunDialog(canvas *gfx.Canvas, size gfx.Size) {
 	palette := state.palette()
-	canvas.SetEscapeTarget(runDialogCancelID)
-	canvas.PushLayer(3)
-	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, gfx.RGBA(0, 0, 0, 0.25))
-	canvas.HitWithOptions(dialogBackdropID, gfx.Rect{Width: size.Width, Height: size.Height}, state.tr("Run dialog", "运行命令对话框"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
-	canvas.PushLayer(4)
 	width, height := min(float32(480), size.Width-32), float32(210)
-	x, y := (size.Width-width)/2, (size.Height-height)/2
-	state.paintDialogSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: height})
 	title := state.tr("Run...", "运行...")
 	if state.runSaveMode {
 		title = state.tr("Save Run Command", "保存运行命令")
 	}
-	smallLabel(canvas, title, gfx.Rect{X: x + 20, Y: y + 14, Width: width - 40, Height: 27}, palette.text, 15)
+	shell, closeShell, closed := state.beginModalShell(canvas, size, modalShellSpec{
+		EscapeID:      runDialogCancelID,
+		HeaderCloseID: runDialogHeaderCloseID,
+		BackdropLabel: state.tr("Run dialog", "运行命令对话框"),
+		Title:         title,
+		Width:         width,
+		Height:        height,
+		OnClose:       state.cancelRunDialog,
+	})
+	if closed {
+		return
+	}
+	defer closeShell()
+	x, y := shell.X, shell.Y
 	theme := state.uiTheme()
-	theme.Metrics.ControlHeight, theme.Metrics.FontSizeM, theme.Metrics.RadiusControl = 30, 12, 2
+	theme.Metrics.ControlHeight, theme.Metrics.FontSizeM, theme.Metrics.RadiusControl = 30, 12, 6
 	theme.Border, theme.Ring = palette.border, palette.accent
 	if state.runSaveMode {
 		components.PaintInput(canvas, theme, gfx.Rect{X: x + 20, Y: y + 55, Width: width - 40, Height: 30}, components.InputSnapshot{
@@ -130,7 +138,7 @@ func (state *model) paintRunDialog(canvas *gfx.Canvas, size gfx.Size) {
 			{runDialogVariablesID, newAccentIcon, state.tr("Insert variable", "插入变量"), x + width - 53},
 		} {
 			bounds := gfx.Rect{X: button.x, Y: y + 56, Width: 27, Height: 28}
-			canvas.Border(bounds, 1, palette.border, palette.toolbar)
+			canvas.RoundedBorder(bounds, 6, 1, palette.border, palette.toolbar)
 			canvas.DrawIcon(button.icon, bounds.Inset(gfx.All(5)), palette.text)
 			if hitButton(canvas, button.id, bounds, button.label) {
 				if button.id == runDialogBrowseID {
@@ -152,24 +160,38 @@ func (state *model) paintRunDialog(canvas *gfx.Canvas, size gfx.Size) {
 	if state.runDialogError != "" {
 		smallLabel(canvas, canvas.FitLine(state.statusMessage(state.runDialogError), 11, gfx.WeightRegular, width-40), gfx.Rect{X: x + 20, Y: y + 129, Width: width - 40, Height: 20}, palette.accent, 11)
 	}
-	buttons := []struct {
-		id    gfx.ID
-		label string
-		x     float32
-	}{
-		{runDialogExecuteID, state.tr("Run", "运行"), x + width - 278},
-		{runDialogSaveID, state.tr("Save...", "保存..."), x + width - 188},
-		{runDialogCancelID, state.tr("Cancel", "取消"), x + width - 98},
+	// Secondary actions on left, primary action on right.
+	var buttons []struct {
+		id      gfx.ID
+		label   string
+		x       float32
+		primary bool
 	}
 	if state.runSaveMode {
-		buttons = buttons[1:]
-		buttons[0].label, buttons[1].label = state.tr("Save", "保存"), state.tr("Back", "返回")
+		buttons = []struct {
+			id      gfx.ID
+			label   string
+			x       float32
+			primary bool
+		}{
+			{runDialogCancelID, state.tr("Back", "返回"), x + width - 188, false},
+			{runDialogSaveID, state.tr("Save", "保存"), x + width - 98, true},
+		}
+	} else {
+		buttons = []struct {
+			id      gfx.ID
+			label   string
+			x       float32
+			primary bool
+		}{
+			{runDialogCancelID, state.tr("Cancel", "取消"), x + width - 278, false},
+			{runDialogSaveID, state.tr("Save...", "保存..."), x + width - 188, false},
+			{runDialogExecuteID, state.tr("Run", "运行"), x + width - 98, true},
+		}
 	}
 	for _, button := range buttons {
 		bounds := gfx.Rect{X: button.x, Y: y + height - 45, Width: 80, Height: 28}
-		canvas.Border(bounds, 1, palette.border, palette.toolbar)
-		canvas.LabelCenter(button.label, bounds, gfx.TextStyle{Size: 12, Color: palette.text})
-		if hitButton(canvas, button.id, bounds, button.label) {
+		if state.paintDialogButton(canvas, button.id, bounds, button.label, button.primary, false) {
 			switch button.id {
 			case runDialogCancelID:
 				state.cancelRunDialog()
@@ -188,8 +210,6 @@ func (state *model) paintRunDialog(canvas *gfx.Canvas, size gfx.Size) {
 	if state.runVariablesOpen && !state.runSaveMode {
 		state.paintRunVariables(canvas, size, x, y, width)
 	}
-	canvas.PopLayer()
-	canvas.PopLayer()
 }
 
 func (state *model) paintRunVariables(canvas *gfx.Canvas, size gfx.Size, x, y, width float32) {

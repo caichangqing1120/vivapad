@@ -100,13 +100,7 @@ func newConfig(state *model) app.Config {
 }
 
 func (state *model) handleFileDrop(event gfx.FileDropEvent) gfx.EventResult {
-	if state.overlayModal() {
-		return gfx.EventResult{}
-	}
-	if state.hexView != nil || state.mapper != nil || state.m5 != nil || state.batchConvert != nil || state.nppImport != nil || state.commandPalette != nil {
-		return gfx.EventResult{}
-	}
-	if state.saveSessionOptionsOpen || state.columnDialogOpen || state.preferencesOpen || state.runDialogOpen || state.summaryOpen || state.helpMode != noHelp || state.feedback.open || state.onboarding.open || state.sharePackUI.open || (state.logMergeUI != nil && state.logMergeUI.open) || (state.extensions != nil && state.extensions.open) || (state.snippetsUI != nil && state.snippetsUI.open) || (state.localHistoryUI != nil && state.localHistoryUI.open) || (state.draftTrashUI != nil && state.draftTrashUI.open) || (state.timeSliceUI != nil && state.timeSliceUI.open) || (state.clipboardRingUI != nil && state.clipboardRingUI.open) || state.byteRangeOpen || state.webSearchOpen || state.pendingClose >= 0 || state.pendingReload >= 0 || state.filesDialogOpen || state.replaceConfirmOpen || state.largeReplaceConfirmOpen || state.renameDoc != nil || state.renamePlan != nil || state.pendingTrash != nil || state.dateTimeDialogOpen || state.hashDialogOpen || state.windowsDialogOpen {
+	if state.blocksFileDrop() {
 		return gfx.EventResult{}
 	}
 	if event.Phase == gfx.FileDropDrop {
@@ -125,128 +119,7 @@ func (state *model) handleFileDrop(event gfx.FileDropEvent) gfx.EventResult {
 }
 
 func (state *model) handleCloseRequest(allow func()) {
-	if state.overlayModal() {
-		state.notice = state.tr("Finish or cancel the large-file operation before closing", "请先完成或取消大文件操作，再关闭窗口")
-		state.invalidator.Invalidate()
-		return
-	}
-	if state.hexView != nil {
-		state.closeHexView()
-		state.invalidator.Invalidate()
-		return
-	}
-	if state.commandPalette != nil {
-		state.closeCommandPalette()
-		state.requestEditorCommandFocus()
-		return
-	}
-	if state.nppImport != nil {
-		state.closeNPPImportDialog()
-		return
-	}
-	if state.batchConvert != nil {
-		state.closeBatchConvertDialog()
-		return
-	}
-	if state.m5 != nil {
-		state.closeM5Dialog()
-		return
-	}
-	if state.mapper != nil {
-		state.closeShortcutMapper()
-		return
-	}
-	if state.allowClose != nil {
-		return
-	}
-	if state.saveSessionOptionsOpen {
-		state.notice = "Finish or cancel Save Session before closing"
-		state.invalidator.Invalidate()
-		return
-	}
-	if state.columnDialogOpen {
-		state.notice = "Finish or cancel Column Editor before closing"
-		state.invalidator.Invalidate()
-		return
-	}
-	if state.preferencesOpen {
-		state.notice = "Close Preferences before exiting"
-		state.invalidator.Invalidate()
-		return
-	}
-	if state.localHistoryUI != nil && state.localHistoryUI.open {
-		state.notice = state.tr("Close Local History before exiting", "请先关闭本地历史记录窗口后再退出")
-		state.invalidator.Invalidate()
-		return
-	}
-	if state.draftTrashUI != nil && state.draftTrashUI.open {
-		state.notice = state.tr("Close Closed Drafts before exiting", "请先关闭草稿回收站窗口后再退出")
-		state.invalidator.Invalidate()
-		return
-	}
-	if state.timeSliceUI != nil && state.timeSliceUI.open {
-		state.notice = state.tr("Close Slice Log by Time Window before exiting", "请先关闭按时间窗截取日志窗口后再退出")
-		state.invalidator.Invalidate()
-		return
-	}
-	if state.clipboardRingUI != nil && state.clipboardRingUI.open {
-		state.notice = state.tr("Close Clipboard History before exiting", "请先关闭剪贴板历史窗口后再退出")
-		state.invalidator.Invalidate()
-		return
-	}
-	if state.snippetsUI != nil && state.snippetsUI.open {
-		state.notice = state.tr("Close Code Snippets before exiting", "请先关闭代码片段库后再退出")
-		state.invalidator.Invalidate()
-		return
-	}
-	if state.extensions != nil && state.extensions.open {
-		state.notice = state.tr("Close Extensions before exiting", "请先关闭扩展管理窗口后再退出")
-		state.invalidator.Invalidate()
-		return
-	}
-	if state.sharePackUI.open {
-		state.notice = state.tr("Close Share Pack & Sync before exiting", "请先关闭团队配置分享窗口后再退出")
-		state.invalidator.Invalidate()
-		return
-	}
-	if state.logMergeUI != nil && state.logMergeUI.open {
-		state.notice = state.tr("Close Merge Logs before exiting", "请先关闭多日志合并窗口后再退出")
-		state.invalidator.Invalidate()
-		return
-	}
-	if state.runDialogOpen {
-		state.notice = "Finish or cancel Run before closing"
-		state.invalidator.Invalidate()
-		return
-	}
-	if state.renameDoc != nil || state.renamePlan != nil {
-		state.notice = "Finish or cancel Rename before closing"
-		state.invalidator.Invalidate()
-		return
-	}
-	if state.pendingTrash != nil {
-		state.notice = "Finish or cancel Move to Recycle Bin before closing"
-		state.invalidator.Invalidate()
-		return
-	}
-	if state.batchActive {
-		state.notice = "Finish or cancel the batch close before exiting"
-		state.invalidator.Invalidate()
-		return
-	}
-	if state.pendingReload >= 0 {
-		state.notice = "Finish or cancel Reload from Disk before closing"
-		state.invalidator.Invalidate()
-		return
-	}
-	if state.replaceConfirmOpen {
-		state.notice = "Finish or cancel Replace in Files before closing"
-		state.invalidator.Invalidate()
-		return
-	}
-	if state.largeReplaceConfirmOpen {
-		state.notice = "Finish or cancel large file replacement before closing"
-		state.invalidator.Invalidate()
+	if state.handleModalCloseRequest() {
 		return
 	}
 	state.closingDocs = append(state.closingDocs[:0], state.space.Documents...)

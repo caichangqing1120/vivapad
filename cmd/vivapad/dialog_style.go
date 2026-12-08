@@ -78,7 +78,10 @@ func (state *model) beginModalShell(canvas *gfx.Canvas, size gfx.Size, spec moda
 		titleX = shell.X + 56
 	}
 	closeRect := gfx.Rect{X: shell.X + shell.Width - 44, Y: shell.Y + 13, Width: 26, Height: 26}
-	maxTextW := max(40, closeRect.X-titleX-12)
+	maxTextW := max(40, shell.X+shell.Width-titleX-20)
+	if spec.HeaderCloseID != (gfx.ID{}) {
+		maxTextW = max(40, closeRect.X-titleX-12)
+	}
 	if spec.Title != "" {
 		titleY := shell.Y + 13
 		if spec.Subtitle == "" {

@@ -44,7 +44,6 @@ func (state *model) paintNPPImport(canvas *gfx.Canvas, size gfx.Size) {
 		Width:         min(float32(820), size.Width-20),
 		Height:        min(float32(580), size.Height-20),
 		BaseLayer:     5,
-		BackdropColor: palette.dock,
 		TrapFocus:     true,
 		OnClose:       func() { state.closeNPPImportDialog() },
 	})
@@ -101,14 +100,15 @@ func (state *model) paintNPPImport(canvas *gfx.Canvas, size gfx.Size) {
 	if dialog.backupDir != "" {
 		state.interfaceLabel(canvas, state.tr("Backup: ", "备份目录：")+nppImportText(dialog.backupDir), row(footer-39, 24), palette.text, 11)
 	}
-	if palette.m5Button(canvas, nppLoadID, gfx.Rect{X: left, Y: footer, Width: 145, Height: 27}, state.tr("Load Preview (Dry Run)", "加载预览（不修改）"), busy || dialog.directory == "") {
+	if state.paintDialogButton(canvas, nppLoadID, gfx.Rect{X: left, Y: footer, Width: 145, Height: 27}, state.tr("Load Preview (Dry Run)", "加载预览（不修改）"), false, busy || dialog.directory == "") {
 		state.loadNPPImport()
 	}
-	if palette.m5Button(canvas, nppApplyID, gfx.Rect{X: right - 190, Y: footer, Width: 110, Height: 27}, state.tr("Import", "导入"), !dialog.canApply()) {
-		state.applyNPPImport()
-	}
-	if palette.m5Button(canvas, nppCloseID, gfx.Rect{X: right - 72, Y: footer, Width: 72, Height: 27}, state.tr("Close", "关闭"), busy && dialog.job.applying) {
+	// Secondary action (Close) on left, primary action (Import) on right.
+	if state.paintDialogButton(canvas, nppCloseID, gfx.Rect{X: right - 190, Y: footer, Width: 72, Height: 27}, state.tr("Close", "关闭"), false, busy && dialog.job.applying) {
 		state.closeNPPImportDialog()
+	}
+	if state.paintDialogButton(canvas, nppApplyID, gfx.Rect{X: right - 110, Y: footer, Width: 110, Height: 27}, state.tr("Import", "导入"), true, !dialog.canApply()) {
+		state.applyNPPImport()
 	}
 }
 

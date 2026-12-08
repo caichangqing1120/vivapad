@@ -164,36 +164,43 @@ func (state *model) rebindReloadedDocument(previous, current *document.Document)
 	}
 }
 
+var reloadHeaderCloseID = tree.ID(page, "reload-header-close")
+
 func (state *model) paintReloadDialog(canvas *gfx.Canvas, size gfx.Size) {
 	palette := state.palette()
 	if state.pendingReload >= len(state.space.Documents) {
 		state.pendingReload = -1
 		return
 	}
-	canvas.SetEscapeTarget(reloadCancelID)
-	canvas.PushLayer(3)
-	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, gfx.RGBA(0, 0, 0, 0.25))
-	canvas.HitWithOptions(dialogBackdropID, gfx.Rect{Width: size.Width, Height: size.Height}, state.tr("Reload confirmation", "确认重新加载"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
-	canvas.PushLayer(4)
-	width := float32(388)
-	x, y := (size.Width-width)/2, (size.Height-158)/2
-	state.paintDialogSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: 158})
+	width := min(float32(388), size.Width-32)
 	name := state.space.Documents[state.pendingReload].Name
-	title := canvas.FitLine(fmt.Sprintf(state.tr("Reload %s from disk?", "从磁盘重新加载 %s？"), name), 15, gfx.WeightRegular, width-40)
-	smallLabel(canvas, title, gfx.Rect{X: x + 20, Y: y + 18, Width: width - 40, Height: 30}, palette.text, 15)
+	shell, closeShell, closed := state.beginModalShell(canvas, size, modalShellSpec{
+		EscapeID:      reloadCancelID,
+		HeaderCloseID: reloadHeaderCloseID,
+		BackdropLabel: state.tr("Reload confirmation", "确认重新加载"),
+		Title:         fmt.Sprintf(state.tr("Reload %s from disk?", "从磁盘重新加载 %s？"), name),
+		Width:         width,
+		Height:        158,
+		OnClose:       state.cancelReload,
+	})
+	if closed {
+		return
+	}
+	defer closeShell()
+	x, y := shell.X, shell.Y
 	smallLabel(canvas, state.tr("Unsaved changes in this tab will be discarded.", "此标签页中未保存的更改将被丢弃。"), gfx.Rect{X: x + 20, Y: y + 56, Width: width - 40, Height: 25}, palette.muted, 12)
+	// Secondary action (Cancel) on left, primary action (Reload) on right.
 	for _, item := range []struct {
-		id    gfx.ID
-		label string
-		x     float32
+		id      gfx.ID
+		label   string
+		x       float32
+		primary bool
 	}{
-		{reloadConfirmID, state.tr("Reload", "重新加载"), x + 188},
-		{reloadCancelID, state.tr("Cancel", "取消"), x + 284},
+		{reloadCancelID, state.tr("Cancel", "取消"), x + width - 196, false},
+		{reloadConfirmID, state.tr("Reload", "重新加载"), x + width - 104, true},
 	} {
 		bounds := gfx.Rect{X: item.x, Y: y + 105, Width: 80, Height: 30}
-		canvas.Border(bounds, 1, palette.border, palette.toolbar)
-		canvas.LabelCenter(item.label, bounds, gfx.TextStyle{Size: 12, Color: palette.text})
-		if hitButton(canvas, item.id, bounds, item.label) {
+		if state.paintDialogButton(canvas, item.id, bounds, item.label, item.primary, false) {
 			index := state.pendingReload
 			if item.id == reloadConfirmID {
 				state.pendingReload = -1
@@ -204,6 +211,4 @@ func (state *model) paintReloadDialog(canvas *gfx.Canvas, size gfx.Size) {
 			}
 		}
 	}
-	canvas.PopLayer()
-	canvas.PopLayer()
 }

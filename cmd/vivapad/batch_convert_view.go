@@ -46,7 +46,6 @@ func (state *model) paintBatchConvert(canvas *gfx.Canvas, size gfx.Size) {
 		Width:         min(float32(780), size.Width-20),
 		Height:        min(float32(530), size.Height-20),
 		BaseLayer:     5,
-		BackdropColor: gfx.RGBA(0, 0, 0, .3),
 		TrapFocus:     true,
 		OnClose:       func() { state.closeBatchConvertDialog() },
 	})
@@ -112,18 +111,15 @@ func (state *model) paintBatchConvert(canvas *gfx.Canvas, size gfx.Size) {
 	state.interfaceLabel(canvas, summary, gfx.Rect{X: left, Y: line, Width: inner.Width, Height: 22}, palette.accent, 12)
 	line += 24
 	state.paintBatchList(canvas, gfx.Rect{X: left, Y: line, Width: inner.Width, Height: max(0, footer-line-47)}, dialog)
-	if palette.m5Button(canvas, batchPreviewID, gfx.Rect{X: left, Y: footer, Width: 132, Height: 27}, state.tr("Preview (Dry Run)", "预览（不修改）"), !dialog.canPreview()) {
+	if state.paintDialogButton(canvas, batchPreviewID, gfx.Rect{X: left, Y: footer, Width: 132, Height: 27}, state.tr("Preview (Dry Run)", "预览（不修改）"), false, !dialog.canPreview()) {
 		state.previewBatchConversion()
 	}
-	applyColor := *palette
-	if dialog.canApply() {
-		applyColor.toolbar = palette.selectedRow
-	}
-	if applyColor.m5Button(canvas, batchApplyID, gfx.Rect{X: right - 209, Y: footer, Width: 132, Height: 27}, state.tr("Apply Conversion", "应用转换"), !dialog.canApply()) {
-		state.applyBatchConversion()
-	}
-	if palette.m5Button(canvas, batchCloseID, gfx.Rect{X: right - 70, Y: footer, Width: 70, Height: 27}, state.tr("Close", "关闭"), busy && dialog.job.applying) {
+	// Secondary action (Close) on left, primary action (Apply Conversion) on right.
+	if state.paintDialogButton(canvas, batchCloseID, gfx.Rect{X: right - 210, Y: footer, Width: 70, Height: 27}, state.tr("Close", "关闭"), false, busy && dialog.job.applying) {
 		state.closeBatchConvertDialog()
+	}
+	if state.paintDialogButton(canvas, batchApplyID, gfx.Rect{X: right - 132, Y: footer, Width: 132, Height: 27}, state.tr("Apply Conversion", "应用转换"), true, !dialog.canApply()) {
+		state.applyBatchConversion()
 	}
 }
 

@@ -53,8 +53,8 @@ func (state *model) paintProjectName(canvas *gfx.Canvas, bounds gfx.Rect, dialog
 	nameLabel := state.tr("Project name", "工程名称")
 	state.paintM5Field(canvas, gfx.Rect{X: bounds.X, Y: bounds.Y + 28, Width: bounds.Width, Height: 29}, 0, nameLabel, nameLabel, false)
 	smallLabel(canvas, canvas.FitLine(state.statusMessage(dialog.message), 11, gfx.WeightRegular, bounds.Width), gfx.Rect{X: bounds.X, Y: bounds.Y + 61, Width: bounds.Width, Height: 24}, palette.diff[0], 11)
-	button := gfx.Rect{X: bounds.X + bounds.Width - 156, Y: bounds.Y + bounds.Height - 29, Width: 74, Height: 29}
-	if palette.m5Button(canvas, projectSaveID, button, state.tr("Save", "保存"), false) {
+	button := gfx.Rect{X: bounds.X + bounds.Width - 74, Y: bounds.Y + bounds.Height - 29, Width: 74, Height: 29}
+	if state.paintDialogButton(canvas, projectSaveID, button, state.tr("Save", "保存"), true, false) {
 		groups, index := slices.Clone(state.projects.groups), dialog.index
 		name := strings.TrimSpace(dialog.fields[0].String())
 		if index < 0 {

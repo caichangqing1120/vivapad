@@ -134,8 +134,16 @@ func (state *model) paintGeneralPreferences(canvas *gfx.Canvas, body gfx.Rect, h
 	}
 	if body.Height >= 400 && body.Width >= 480 {
 		body.Y += state.settingsSectionHeading(canvas, body, state.tr("Interface & Startup", "界面与启动"))
+		showWinShell := shellIntegrationEnabledFn()
 		h1, hSub := float32(48), float32(56)
-		card := state.settingsCard(canvas, body, h1*3+hSub)
+		cardH := h1*3 + hSub
+		cardGap := float32(18)
+		if showWinShell {
+			h1, hSub = 41, 48
+			cardH = h1*3 + hSub*2
+			cardGap = 12
+		}
+		card := state.settingsCard(canvas, body, cardH)
 		paintInterfaceRows(card, h1)
 		cliRow := card.row(canvas, h1*3, hSub)
 		cliLabel := state.tr("Install vp", "安装 vp")
@@ -148,14 +156,17 @@ func (state *model) paintGeneralPreferences(canvas *gfx.Canvas, body gfx.Rect, h
 			state.installCLICommandAction()
 			state.preferencesNotice = state.notice
 		}
-		body.Y += h1*3 + hSub + 18
+		if showWinShell {
+			state.paintWindowsShellIntegrationRow(canvas, card.row(canvas, h1*3+hSub, hSub))
+		}
+		body.Y += cardH + cardGap
 		headingH2 := state.settingsSectionHeading(canvas, body, state.tr("Shortcuts & Configuration", "快捷入口与配置"))
 		body.Y += headingH2
 
 		surface := state.settingsColors()
 		tileGap := float32(10)
 		tileW := (body.Width - tileGap*2) / 3
-		tileH := min(float32(124), max(96, body.Y+body.Height-body.Y-6))
+		tileH := min(float32(124), max(96, body.Height-cardH-cardGap-headingH2-28))
 		actions := [3]struct {
 			id       gfx.ID
 			icon     gfx.Icon
@@ -206,19 +217,34 @@ func (state *model) paintGeneralPreferences(canvas *gfx.Canvas, body gfx.Rect, h
 		}
 		return
 	}
+	showWinShell := shellIntegrationEnabledFn()
+	totalRows := float32(6)
+	if showWinShell {
+		totalRows = 7
+	}
+	height = min(height, max(24, (body.Height-settingsCardGap)/totalRows))
 	card := state.settingsCard(canvas, body, height*3)
 	paintInterfaceRows(card, height)
 	body.Y += height*3 + settingsCardGap
-	card = state.settingsCard(canvas, body, height*3)
-	if state.settingsAction(canvas, card.row(canvas, 0, height), state.tr("Keyboard shortcuts", "快捷键"), openShortcutMapperPrefID, state.tr("Shortcut Mapper", "快捷键管理")) {
+	actionRows := float32(3)
+	if showWinShell {
+		actionRows = 4
+	}
+	card = state.settingsCard(canvas, body, height*actionRows)
+	rowTop := float32(0)
+	if showWinShell {
+		state.paintWindowsShellIntegrationRow(canvas, card.row(canvas, rowTop, height))
+		rowTop += height
+	}
+	if state.settingsAction(canvas, card.row(canvas, rowTop, height), state.tr("Keyboard shortcuts", "快捷键"), openShortcutMapperPrefID, state.tr("Shortcut Mapper", "快捷键管理")) {
 		state.closePreferences()
 		state.openShortcutMapper()
 		return
 	}
-	if state.settingsAction(canvas, card.row(canvas, height, height), state.tr("Configuration", "配置文件"), openConfigFolderID, state.tr("Open Config Folder", "打开配置目录")) {
+	if state.settingsAction(canvas, card.row(canvas, rowTop+height, height), state.tr("Configuration", "配置文件"), openConfigFolderID, state.tr("Open Config Folder", "打开配置目录")) {
 		state.openConfigFolder()
 	}
-	if state.settingsAction(canvas, card.row(canvas, height*2, height), state.tr("Default preferences", "默认设置"), resetPreferencesID, state.tr("Reset Defaults", "恢复默认设置")) {
+	if state.settingsAction(canvas, card.row(canvas, rowTop+height*2, height), state.tr("Default preferences", "默认设置"), resetPreferencesID, state.tr("Reset Defaults", "恢复默认设置")) {
 		state.resetPreferencesPending = true
 	}
 }

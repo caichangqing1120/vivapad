@@ -39,10 +39,14 @@ func (state *model) releaseDocument(doc *document.Document) {
 	if err := state.removeOverlayJournal(doc); err != nil {
 		state.notice = err.Error()
 	}
+	delete(state.overlayJournals, doc)
 	state.releaseExternalWatch(doc)
 	delete(state.udlHighlights, doc)
 	state.releaseDocumentComposition(doc)
 	state.stopMonitor(doc)
+	delete(state.monitors, doc)
+	delete(state.autoSave.revisions, doc)
+	delete(state.autoSave.lastEditAt, doc)
 	if state.largeSearch != nil && state.largeSearch.doc == doc {
 		state.cancelLargeSearch()
 	}
@@ -59,8 +63,13 @@ func (state *model) releaseDocument(doc *document.Document) {
 		state.largeDrag, state.largeDragDoc = 0, nil
 	}
 	delete(state.largeViews, doc)
-	delete(state.largeOpenDuration, doc)
 	delete(state.csvTables, doc)
+	state.deleteDocSession(doc)
+	delete(state.updates.approved, doc)
+	if state.allowClose == nil {
+		delete(state.closingTabSettings, doc)
+		delete(state.closingOwners, doc)
+	}
 	state.resetLargeTypingTracker(doc)
 	_ = doc.Close()
 	state.cleanupCompressedArchive(doc)
@@ -77,28 +86,21 @@ func (state *model) releaseDocument(doc *document.Document) {
 	delete(state.secondEditors, doc)
 	delete(state.paneOwner, doc)
 	delete(state.languages, doc)
-	delete(state.detectedLangs, doc)
-	delete(state.gbkProbeCache, doc)
-	delete(state.editorConfigs, doc)
-	delete(state.dismissedSmartPill, doc)
 	delete(state.legacyRecovery, doc)
-	delete(state.scratchTitleCache, doc)
 	if state.pipelineUI != nil && state.pipelineUI.lastDoc == doc {
 		state.pipelineUI.lastDoc = nil
 	}
 	delete(state.lineHighlighters, doc)
 	if async := state.asyncHighlighters[doc]; async != nil {
 		async.Close()
-		delete(state.asyncHighlighters, doc)
 	}
+	delete(state.asyncHighlighters, doc)
 	delete(state.ansiBackgrounds, doc)
 	delete(state.bookmarks, doc)
 	delete(state.styledMarks, doc)
 	delete(state.largeStyledTokens, doc)
 	delete(state.changeView, doc)
 	state.dropDocPerfCaches(doc)
-	delete(state.logTimelineCache, doc)
-	delete(state.pendingFollowBottom, doc)
 	if state.streamDocs[doc] && (strings.Contains(state.notice, "stdin") || strings.Contains(state.notice, "标准输入")) {
 		state.notice = ""
 	}

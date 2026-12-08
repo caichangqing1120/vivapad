@@ -13,26 +13,28 @@ var (
 func (state *model) paintColumnDialog(canvas *gfx.Canvas, size gfx.Size) {
 	palette := state.palette()
 	surface := state.settingsColors()
-	canvas.SetEscapeTarget(columnCancelID)
-	canvas.PushLayer(3)
-	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, gfx.RGBA(0, 0, 0, 0.25))
-	canvas.HitWithOptions(dialogBackdropID, gfx.Rect{Width: size.Width, Height: size.Height}, state.tr("Column Editor dialog", "列块编辑器对话框"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
-	canvas.PushLayer(4)
 	targetH := float32(236)
 	if state.columnNumber {
 		targetH = 340
 	}
 	width, height := min(float32(520), size.Width-32), min(targetH, size.Height-32)
-	x, y := (size.Width-width)/2, (size.Height-height)/2
-	state.paintDialogSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: height})
-	state.settingsLabel(canvas, state.tr("Column / Multi-Selection Editor", "列块 / 多选区编辑器"), gfx.Rect{X: x + 20, Y: y + 13, Width: width - 72, Height: 27}, palette.text, 15, gfx.WeightSemibold)
-	if state.paintDialogHeaderClose(canvas, columnHeaderCloseID, gfx.Rect{X: x + width - 44, Y: y + 11, Width: 28, Height: 28}, state.tr("Close Column Editor", "关闭列块编辑器")) {
-		state.columnDialogOpen = false
-		state.requestEditorCommandFocus()
-		canvas.PopLayer()
-		canvas.PopLayer()
+	shell, closeShell, closed := state.beginModalShell(canvas, size, modalShellSpec{
+		EscapeID:      columnCancelID,
+		HeaderCloseID: columnHeaderCloseID,
+		BackdropLabel: state.tr("Column Editor dialog", "列块编辑器对话框"),
+		Title:         state.tr("Column / Multi-Selection Editor", "列块 / 多选区编辑器"),
+		Width:         width,
+		Height:        height,
+		OnClose: func() {
+			state.columnDialogOpen = false
+			state.requestEditorCommandFocus()
+		},
+	})
+	if closed {
 		return
 	}
+	defer closeShell()
+	x, y := shell.X, shell.Y
 	for _, mode := range []struct {
 		id     gfx.ID
 		label  string
@@ -77,12 +79,13 @@ func (state *model) paintColumnDialog(canvas *gfx.Canvas, size gfx.Size) {
 		smallLabel(canvas, message, gfx.Rect{X: x + 20, Y: y + height - 68, Width: available, Height: 20}, palette.accent, 11)
 	}
 	canvas.Fill(gfx.Rect{X: x + 1, Y: y + height - 49, Width: width - 2, Height: 1}, surface.divider)
+	// Secondary action (Cancel) on left, primary action (Insert) on right.
 	for _, button := range []struct {
 		id      gfx.ID
 		label   string
 		offset  float32
 		primary bool
-	}{{columnApplyID, state.tr("Insert", "插入"), 190, true}, {columnCancelID, state.tr("Cancel", "取消"), 98, false}} {
+	}{{columnCancelID, state.tr("Cancel", "取消"), 190, false}, {columnApplyID, state.tr("Insert", "插入"), 98, true}} {
 		bounds := gfx.Rect{X: x + width - button.offset, Y: y + height - 39, Width: 80, Height: 29}
 		if state.paintDialogButton(canvas, button.id, bounds, button.label, button.primary, false) {
 			if button.id == columnCancelID {
@@ -92,8 +95,6 @@ func (state *model) paintColumnDialog(canvas *gfx.Canvas, size gfx.Size) {
 			}
 		}
 	}
-	canvas.PopLayer()
-	canvas.PopLayer()
 }
 
 func (state *model) paintColumnNumbers(canvas *gfx.Canvas, theme gfx.Theme, x, y, width float32) {

@@ -240,7 +240,7 @@ type preferencesCategory struct {
 
 func preferencesCategories() []preferencesCategory {
 	return []preferencesCategory{
-		{preferencesGeneralID, preferencesGeneralPage, settingsIcon, 0, "General", "Language, text size, and startup", "语言、文字大小和启动选项", "general language chinese english ui text size tab numbers updates shortcut mapper config reset 通用 语言 中文 英文 界面 字号 序号 更新 快捷键 配置 重置"},
+		{preferencesGeneralID, preferencesGeneralPage, settingsIcon, 0, "General", "Language, text size, and startup", "语言、文字大小和启动选项", "general language chinese english ui text size tab numbers updates shortcut mapper config reset explorer shell context menu register unregister 通用 语言 中文 英文 界面 字号 序号 更新 快捷键 配置 重置 资源管理器 右键 菜单 注册 清理"},
 		{preferencesSessionID, preferencesSessionPage, historyIcon, 0, "Session", "Restore session, drafts, and admin cache", "恢复上次会话、草稿与提权保存缓存", "session restore unsaved temp admin cache duration timeout clear 会话 恢复 未保存 临时 提权 缓存 时长"},
 		{preferencesEditingID, preferencesEditingPage, codeIcon, 0, "Editing", "Tabs, indentation, and brackets", "制表符、缩进和括号", "editing tab width indent spaces tabs auto bracket detect editorconfig rainbow csv 编辑 制表符 缩进 空格 括号 自动检测"},
 		{preferencesViewID, preferencesViewPage, eyeIcon, 0, "View", "Appearance and editor display", "主题和编辑器显示", "view theme light dark monokai font wrap line numbers whitespace eol indent guide zoom 视图 外观 主题 深色 浅色 字体 换行 行号 空白 行尾 缩进 缩放"},

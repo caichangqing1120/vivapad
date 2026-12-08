@@ -15,11 +15,7 @@ func (state *model) editorDialogOpen() bool {
 }
 
 func (state *model) otherDialogOpen() bool {
-	return state.overlayModal() || state.hexView != nil || state.mapper != nil || state.m5 != nil || state.batchConvert != nil || state.nppImport != nil || state.tabPicker.open || (state.extensions != nil && state.extensions.open) || (state.localHistoryUI != nil && state.localHistoryUI.open) || (state.draftTrashUI != nil && state.draftTrashUI.open) || (state.timeSliceUI != nil && state.timeSliceUI.open) || (state.clipboardRingUI != nil && state.clipboardRingUI.open) || (state.snippetsUI != nil && state.snippetsUI.open) || state.saveSessionOptionsOpen || state.columnDialogOpen ||
-		state.preferencesOpen || state.runDialogOpen || state.summaryOpen || state.helpMode != noHelp || state.feedback.open || state.onboarding.open || state.sharePackUI.open || (state.logMergeUI != nil && state.logMergeUI.open) || state.webSearchOpen || state.windowsDialogOpen ||
-		state.macroSaveOpen || state.macroRunOpen || state.hashDialogOpen || state.dateTimeDialogOpen ||
-		state.renameDoc != nil || state.renamePlan != nil || state.pendingTrash != nil ||
-		state.pendingClose >= 0 || state.pendingReload >= 0 || state.filesDialogOpen || state.replaceConfirmOpen || state.largeReplaceConfirmOpen
+	return state.hasFocusBlockingModal()
 }
 
 func (state *model) restoreEditorCommandFocus(command string) {

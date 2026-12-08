@@ -231,10 +231,7 @@ func (state *model) handleIncomingStreamRequest(req singleinstance.LaunchRequest
 			limit := doc.Editor.RuneCount()
 			doc.Editor.SetSelection(text.Range{Start: min(prevSel.Start, limit), End: min(prevSel.End, limit)})
 		} else {
-			if state.pendingFollowBottom == nil {
-				state.pendingFollowBottom = make(map[*document.Document]bool)
-			}
-			state.pendingFollowBottom[doc] = true
+			state.ensureDocSession(doc).pendingFollowBottom = true
 		}
 	case "end":
 		if doc := state.liveStreams[req.StreamID]; doc != nil {

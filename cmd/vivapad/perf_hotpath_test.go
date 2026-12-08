@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
-
-	"vivapad/internal/document"
 )
 
 func TestPerfHotpathShapedEditorThreshold(t *testing.T) {
@@ -145,16 +143,13 @@ func TestPerfHotpathSmartBarCacheAndPrefixBound(t *testing.T) {
 	}
 
 	// Dismissing the pill invalidates the cached result even without changing text revision.
-	if state.dismissedSmartPill == nil {
-		state.dismissedSmartPill = make(map[*document.Document]string)
-	}
-	state.dismissedSmartPill[doc] = "minified-json"
+	state.ensureDocSession(doc).dismissedSmartPill = "minified-json"
 	if _, ok := state.detectSmartPill(doc, val); ok {
 		t.Fatal("dismissed smart pill should not be returned from stale cache")
 	}
 
 	// Editing the document invalidates the cached result via revision change.
-	delete(state.dismissedSmartPill, doc)
+	state.ensureDocSession(doc).dismissedSmartPill = ""
 	doc.Editor.MoveTo(1, false)
 	doc.Editor.Insert("\n")
 	if _, ok := state.detectSmartPill(doc, doc.Editor.String()); ok {

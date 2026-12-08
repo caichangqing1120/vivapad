@@ -7,10 +7,8 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"sync/atomic"
-	"time"
 	"vivapad/internal/document"
 	"vivapad/internal/drafttrash"
-	"vivapad/internal/editorconfig"
 	"vivapad/internal/foldertree"
 	"vivapad/internal/globalhotkey"
 	"vivapad/internal/hashops"
@@ -55,7 +53,6 @@ type modelLargeFileState struct {
 	largeResultOverlay        bool
 	saveLargeFilePicker       func(app.SaveFileOptions) (string, error)
 	largeStyledTokens         map[*document.Document][tokenStyleCount]string
-	largeOpenDuration         map[*document.Document]time.Duration
 	compressedArchives        map[*document.Document]*compressedDocMeta
 	largeTypingRuns           map[*document.Document]*largeTypingTracker
 	groupLargeTypingUndo      bool
@@ -503,10 +500,6 @@ type modelEditorAuxState struct {
 	provisional             provisionalComposition
 	compositionFallback     map[*text.Editor]bool
 	requestLinuxComposition bool
-	detectedLangs           map[*document.Document]detectedLangEntry
-	gbkProbeCache           map[*document.Document]gbkProbeEntry
-	editorConfigs           map[*document.Document]editorconfig.Properties
-	dismissedSmartPill      map[*document.Document]string
 	dismissedDecodeText     string
 	syncVertical            bool
 	syncHorizontal          bool
@@ -550,7 +543,6 @@ type modelEditorAuxState struct {
 	filesEncoding           document.Encoding
 	filesMessage            string
 	filesApplying           bool
-	scratchTitleCache       map[*document.Document]scratchTitleCacheEntry
 	windowsRows             []*document.Document
 	windowsRowIDs           map[*document.Document]gfx.ID
 	windowsNextRowID        int
@@ -596,18 +588,15 @@ type modelEditorAuxState struct {
 	closingDivider          float32
 	closingAccepted         bool
 	recoveredDocCount       int
-	docTextCache            map[*document.Document]docTextCacheEntry
 	asyncFoldCache          map[*document.Document]*asyncFoldEntry
 	wb                      *workbench.Registry
 	editorLineHeight        float32
 	logTimelineMode         bool
-	logTimelineCache        map[*document.Document]logTimelineCacheEntry
 	savedLogRuleSets        []logfilter.RuleSet
 	logMergeUI              *logMergeDialogState
 	mergedTempFiles         []string
 	liveStreams             map[string]*document.Document
 	streamDocs              map[*document.Document]bool
-	pendingFollowBottom     map[*document.Document]bool
 	csvStatsPending         chan string
 	csvStatsTitle           string
 	sharePackUI             sharePackDialogState

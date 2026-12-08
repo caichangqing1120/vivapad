@@ -75,22 +75,24 @@ var dateTimeHeaderCloseID = tree.ID(page, "date-time-header-close")
 func (state *model) paintDateTimeDialog(canvas *gfx.Canvas, size gfx.Size) {
 	palette := state.palette()
 	surface := state.settingsColors()
-	canvas.SetEscapeTarget(dateTimeCancelID)
-	canvas.PushLayer(3)
-	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, gfx.RGBA(0, 0, 0, 0.25))
-	canvas.HitWithOptions(dialogBackdropID, gfx.Rect{Width: size.Width, Height: size.Height}, state.tr("Date time settings", "日期时间格式设置"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
-	canvas.PushLayer(4)
 	width := min(float32(420), size.Width-32)
-	x, y := (size.Width-width)/2, (size.Height-208)/2
-	state.paintDialogSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: 208})
-	state.settingsLabel(canvas, state.tr("Date Time Format", "日期时间格式"), gfx.Rect{X: x + 20, Y: y + 13, Width: width - 72, Height: 26}, palette.text, 15, gfx.WeightSemibold)
-	if state.paintDialogHeaderClose(canvas, dateTimeHeaderCloseID, gfx.Rect{X: x + width - 42, Y: y + 12, Width: 26, Height: 26}, state.tr("Close", "关闭")) {
-		state.closeDateTimeDialog()
-		state.requestEditorCommandFocus()
-		canvas.PopLayer()
-		canvas.PopLayer()
+	shell, closeShell, closed := state.beginModalShell(canvas, size, modalShellSpec{
+		EscapeID:      dateTimeCancelID,
+		HeaderCloseID: dateTimeHeaderCloseID,
+		BackdropLabel: state.tr("Date time settings", "日期时间格式设置"),
+		Title:         state.tr("Date Time Format", "日期时间格式"),
+		Width:         width,
+		Height:        208,
+		OnClose: func() {
+			state.closeDateTimeDialog()
+			state.requestEditorCommandFocus()
+		},
+	})
+	if closed {
 		return
 	}
+	defer closeShell()
+	x, y := shell.X, shell.Y
 	theme := state.uiTheme()
 	theme.Metrics.ControlHeight, theme.Metrics.FontSizeM, theme.Metrics.RadiusControl = 30, 12, 6
 	theme.Border, theme.Ring = surface.btnBorder, palette.accent
@@ -132,6 +134,4 @@ func (state *model) paintDateTimeDialog(canvas *gfx.Canvas, size gfx.Size) {
 			}
 		}
 	}
-	canvas.PopLayer()
-	canvas.PopLayer()
 }
