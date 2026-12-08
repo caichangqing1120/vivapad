@@ -135,6 +135,10 @@ func (state *model) handleTabOverflowPickerKey(event gfx.KeyEvent) (gfx.EventRes
 		return gfx.EventResult{}, false
 	}
 	if event.Release {
+		switch event.Key {
+		case gfx.KeyEscape, gfx.KeyUp, gfx.KeyDown, gfx.KeyEnter:
+			return gfx.EventResult{Handled: true}, true
+		}
 		if event.Target == tabPickerInputID {
 			return gfx.EventResult{}, true
 		}

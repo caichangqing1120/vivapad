@@ -448,6 +448,11 @@ func TestRenameDialogBlocksWindowCloseUntilCanceled(t *testing.T) {
 	if len(state.space.Documents) != 1 {
 		t.Fatal("toolbar click passed through Rename dialog")
 	}
+	if state.renameDoc != nil {
+		t.Fatal("backdrop click outside Rename dialog did not dismiss it")
+	}
+	clickID(t, driver, menuScope.At(0))
+	clickID(t, driver, menuItemScope.At(14))
 	allowed := false
 	newConfig(state).OnCloseRequest(func() { allowed = true })
 	if allowed || state.renameDoc == nil || !strings.Contains(state.notice, "Rename") {

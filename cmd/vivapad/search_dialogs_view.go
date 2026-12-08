@@ -334,8 +334,13 @@ func (state *model) paintFilesDialog(canvas *gfx.Canvas, size gfx.Size) {
 	field := func(id gfx.ID, label, value string, offset, fieldWidth float32) {
 		label = state.preferenceText(label)
 		state.interfaceLabel(canvas, label, gfx.Rect{X: x + 18, Y: y + offset, Width: 76, Height: 26}, palette.text, 12)
+		focused := canvas.Focused() == id
+		display := value
+		if !focused {
+			display = canvas.FitLine(value, fieldTheme.Metrics.FontSizeM, gfx.WeightRegular, max(12, fieldWidth-28))
+		}
 		components.PaintInput(canvas, fieldTheme, gfx.Rect{X: x + 94, Y: y + offset, Width: fieldWidth, Height: 26}, components.InputSnapshot{
-			ID: id, Label: label, Value: value, PlatformEditing: canvas.Focused() == id,
+			ID: id, Label: label, Value: value, DisplayValue: display, PlatformEditing: focused,
 		})
 	}
 	field(queryID, "Find:", state.query.String(), 45, width-116)

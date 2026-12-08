@@ -155,6 +155,7 @@ func (state *model) paintHashDialog(canvas *gfx.Canvas, size gfx.Size) {
 		Title:         state.tr("Generate ", "生成 ") + state.hashAlgorithm.String(),
 		Width:         width,
 		Height:        height,
+		TrapFocus:     true,
 		OnClose:       state.closeHashDialog,
 	})
 	if closed {

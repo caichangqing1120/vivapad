@@ -241,6 +241,10 @@ func (state *model) pasteClipboardRingSelection(filteredIdx int) {
 func (state *model) handleClipboardRingKey(event gfx.KeyEvent) gfx.EventResult {
 	ui := state.clipboardRingUI
 	if event.Release {
+		switch event.Key {
+		case gfx.KeyEscape, gfx.KeyEnter, gfx.KeyUp, gfx.KeyDown:
+			return gfx.EventResult{Handled: true}
+		}
 		if event.Target == clipboardRingFilterID {
 			return gfx.EventResult{}
 		}
@@ -301,13 +305,18 @@ func (state *model) paintClipboardRingDialog(canvas *gfx.Canvas, size gfx.Size) 
 	palette := state.palette()
 	surface := state.settingsColors()
 	canvas.SetEscapeTarget(clipboardRingCloseID)
+	canvas.PushFocusScope(clipboardRingPanelID)
+	canvas.TrapFocus(clipboardRingPanelID)
 	canvas.PushLayer(3)
 	viewport := gfx.Rect{Width: size.Width, Height: size.Height}
 	// Backdrop-free quick-paste popover: keep live editor fully legible behind the card.
 	canvas.HitWithOptions(dialogBackdropID, viewport, state.tr("Clipboard History", "剪贴板历史"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
 	canvas.PushLayer(4)
-	canvas.PushFocusScope(clipboardRingPanelID)
-	canvas.TrapFocus(clipboardRingPanelID)
+	cleanup := func() {
+		canvas.PopLayer()
+		canvas.PopLayer()
+		canvas.PopFocusScope()
+	}
 
 	width := min(float32(620), max(290, size.Width-28))
 	height := min(float32(420), max(250, size.Height-34))
@@ -325,7 +334,13 @@ func (state *model) paintClipboardRingDialog(canvas *gfx.Canvas, size gfx.Size) 
 	shell := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	canvas.Elevate(shell, 12, gfx.ShadowLG)
 	canvas.RoundedBorder(shell, 12, 1, surface.accentBorder, surface.canvas)
+	canvas.Block(shell)
 	canvas.HitWithOptions(clipboardRingPanelID, shell, state.tr("Clipboard History", "剪贴板历史"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
+	if canvas.Clicked(dialogBackdropID) {
+		state.closeClipboardRingDialog()
+		cleanup()
+		return
+	}
 
 	title := state.tr("Clipboard History Ring", "内存剪贴板历史环")
 	subtitle := state.tr("Up to 15 recent copies kept strictly in memory (never written to disk).", "保留最近 15 条复制内容，仅驻留进程内存、绝不落盘。")
@@ -333,9 +348,7 @@ func (state *model) paintClipboardRingDialog(canvas *gfx.Canvas, size gfx.Size) 
 	state.interfaceLabel(canvas, subtitle, gfx.Rect{X: x + 20, Y: y + 33, Width: width - 70, Height: 16}, palette.muted, 10.5)
 	if state.paintDialogHeaderClose(canvas, clipboardRingHeaderCloseID, gfx.Rect{X: x + width - 42, Y: y + 13, Width: 26, Height: 26}, state.tr("Close", "关闭")) {
 		state.closeClipboardRingDialog()
-		canvas.PopFocusScope()
-		canvas.PopLayer()
-		canvas.PopLayer()
+		cleanup()
 		return
 	}
 
@@ -403,9 +416,7 @@ func (state *model) paintClipboardRingDialog(canvas *gfx.Canvas, size gfx.Size) 
 				if ui.selected == fIdx {
 					state.pasteClipboardRingSelection(fIdx)
 					canvas.Unclip()
-					canvas.PopFocusScope()
-					canvas.PopLayer()
-					canvas.PopLayer()
+					cleanup()
 					return
 				}
 				ui.selected = fIdx
@@ -484,21 +495,15 @@ func (state *model) paintClipboardRingDialog(canvas *gfx.Canvas, size gfx.Size) 
 	if ui.selected >= 0 && ui.selected < len(ui.filtered) {
 		if state.settingsButton(canvas, clipboardRingPasteID, pasteRect, pasteLabel, true) {
 			state.pasteClipboardRingSelection(ui.selected)
-			canvas.PopFocusScope()
-			canvas.PopLayer()
-			canvas.PopLayer()
+			cleanup()
 			return
 		}
 	}
 	if state.settingsButton(canvas, clipboardRingCloseID, closeRect, closeLabel, false) {
 		state.closeClipboardRingDialog()
-		canvas.PopFocusScope()
-		canvas.PopLayer()
-		canvas.PopLayer()
+		cleanup()
 		return
 	}
 
-	canvas.PopFocusScope()
-	canvas.PopLayer()
-	canvas.PopLayer()
+	cleanup()
 }

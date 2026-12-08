@@ -407,17 +407,18 @@ func (state *model) paintHexGrid(canvas *gfx.Canvas, bounds gfx.Rect) {
 }
 func (state *model) paintHexCloseConfirm(canvas *gfx.Canvas, size gfx.Size) {
 	d, p := state.hexView, state.palette()
-	canvas.PushLayer(7)
-	defer canvas.PopLayer()
-	panel := gfx.Rect{X: (size.Width - min(500, size.Width-24)) / 2, Y: (size.Height - 130) / 2, Width: min(500, size.Width-24), Height: 130}
-	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, p.dock)
-	canvas.HitWithOptions(hexConfirmID, gfx.Rect{Width: size.Width, Height: size.Height}, state.tr("Unsaved byte edits", "字节修改未保存"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
-	canvas.Border(panel, 1, p.border, p.popup)
 	canvas.PushFocusScope(hexConfirmID)
 	canvas.TrapFocus(hexConfirmID)
 	canvas.SetEscapeTarget(hexKeepID)
 	defer canvas.PopFocusScope()
-	state.interfaceLabel(canvas, state.tr("Save changes before closing?", "关闭前保存修改？"), panel.Inset(gfx.All(12)), p.text, 14)
+	canvas.PushLayer(7)
+	defer canvas.PopLayer()
+	panel := gfx.Rect{X: (size.Width - min(500, size.Width-24)) / 2, Y: (size.Height - 130) / 2, Width: min(500, size.Width-24), Height: 130}
+	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, p.dock)
+	canvas.HitWithOptions(hexConfirmID, gfx.Rect{Width: size.Width, Height: size.Height}, state.tr("Unsaved byte edits", "字节修改未保存"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
+	canvas.Border(panel, 1, p.border, p.popup)
+	canvas.Block(panel)
+	state.interfaceLabel(canvas, state.tr("Save changes before closing?", "关闭前保存修改？"), gfx.Rect{X: panel.X + 16, Y: panel.Y + 18, Width: panel.Width - 32, Height: 28}, p.text, 14)
 	y := panel.Y + 87
 	if p.m5Button(canvas, hexConfirmSaveID, gfx.Rect{X: panel.X + 12, Y: y, Width: 95, Height: 28}, state.tr("Save", "保存"), false) {
 		if !state.saveHexView(false) {
@@ -427,7 +428,7 @@ func (state *model) paintHexCloseConfirm(canvas *gfx.Canvas, size gfx.Size) {
 	if p.m5Button(canvas, hexDiscardID, gfx.Rect{X: panel.X + 119, Y: y, Width: 110, Height: 28}, state.tr("Discard", "丢弃"), false) {
 		state.discardHexView()
 	}
-	if p.m5Button(canvas, hexKeepID, gfx.Rect{X: panel.X + 241, Y: y, Width: 95, Height: 28}, state.tr("Cancel", "取消"), false) {
+	if p.m5Button(canvas, hexKeepID, gfx.Rect{X: panel.X + 241, Y: y, Width: 95, Height: 28}, state.tr("Cancel", "取消"), false) || canvas.Clicked(hexConfirmID) {
 		d.confirmClose = false
 		canvas.RequestFocus(hexGridID)
 	}

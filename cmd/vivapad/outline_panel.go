@@ -110,6 +110,9 @@ func (state *model) scrollOutlinePanel(event gfx.ScrollEvent) gfx.EventResult {
 
 func (state *model) outlineFilterKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if event.Key == gfx.KeyEscape {
+		if event.Release {
+			return gfx.EventResult{Handled: true}, true
+		}
 		state.requestEditorCommandFocus()
 		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}, true
 	}

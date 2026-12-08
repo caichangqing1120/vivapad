@@ -10,6 +10,9 @@ import (
 )
 
 func (state *model) handleEscapeKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if event.Release {
+		return gfx.EventResult{Handled: true}, true
+	}
 	if state.styleMenuMode != "" {
 		state.styleMenuMode = ""
 		return gfx.EventResult{Handled: true, Repaint: true}, true
@@ -231,6 +234,22 @@ func (state *model) handleEscapeKey(event gfx.KeyEvent) (gfx.EventResult, bool) 
 }
 
 func (state *model) handleEditorAndDialogBodyKey(event gfx.KeyEvent) gfx.EventResult {
+	if event.Release {
+		if state.renamePlan != nil || state.pendingTrash != nil || state.pendingClose >= 0 || state.pendingReload >= 0 ||
+			state.replaceConfirmOpen || state.largeReplaceConfirmOpen || isComparePreview(event.Target) {
+			return gfx.EventResult{Handled: true}
+		}
+		if state.dateTimeDialogOpen && event.Target != dateTimeFieldID ||
+			(state.macroSaveOpen || state.macroRunOpen) && event.Target != macroNameID && event.Target != macroCountID ||
+			state.hashDialogOpen && !(state.hashMode == hashFromText && event.Target == hashInputID) {
+			return gfx.EventResult{Handled: true}
+		}
+		switch event.Key {
+		case gfx.KeyEnter, gfx.KeyEscape, gfx.KeyUp, gfx.KeyDown, gfx.KeyLeft, gfx.KeyRight, gfx.KeyHome, gfx.KeyEnd, gfx.KeyPageUp, gfx.KeyPageDown, gfx.KeyTab:
+			return gfx.EventResult{Handled: true}
+		}
+		return gfx.EventResult{}
+	}
 	if state.renameDoc != nil {
 		if event.Key == gfx.KeyEnter && event.Target == renameFieldID {
 			state.applyUntitledRename()

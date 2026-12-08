@@ -217,6 +217,9 @@ func (state *model) windowsDialogSpace(event gfx.KeyEvent) gfx.EventResult {
 }
 
 func (state *model) windowsDialogKey(event gfx.KeyEvent) gfx.EventResult {
+	if event.Release {
+		return gfx.EventResult{Handled: true}
+	}
 	switch event.Key {
 	case gfx.KeyEscape:
 		state.closeWindowsDialog()

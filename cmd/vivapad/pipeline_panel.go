@@ -328,15 +328,18 @@ func (state *model) handlePipelineKey(event gfx.KeyEvent) (gfx.EventResult, bool
 	if event.Target != pipelineQueryID && event.Target != pipelinePaneID {
 		return gfx.EventResult{}, false
 	}
-	if event.Release {
-		return gfx.EventResult{}, false
-	}
 	switch event.Key {
 	case gfx.KeyEscape:
+		if event.Release {
+			return gfx.EventResult{Handled: true}, true
+		}
 		state.pipelineUI.open = false
 		state.activeBottomDock = ""
 		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}, true
 	case gfx.KeyEnter:
+		if event.Release {
+			return gfx.EventResult{Handled: true}, true
+		}
 		if event.Modifiers&primary() != 0 {
 			state.openPipelineInNewTab()
 		} else {

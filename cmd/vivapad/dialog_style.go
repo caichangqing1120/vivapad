@@ -50,25 +50,29 @@ func (state *model) beginModalShell(canvas *gfx.Canvas, size gfx.Size, spec moda
 		panelID = defaultModalPanelID
 	}
 
-	canvas.PushLayer(baseLayer)
-	canvas.Fill(viewport, backdrop)
-	canvas.HitWithOptions(dialogBackdropID, viewport, backdropLabel, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
-	if !spec.SingleLayer {
-		canvas.PushLayer(baseLayer + 1)
-	}
 	trapped := spec.TrapFocus && panelID != (gfx.ID{})
 	if trapped {
 		canvas.PushFocusScope(panelID)
 		canvas.TrapFocus(panelID)
 	}
+	canvas.PushLayer(baseLayer)
+	canvas.Fill(viewport, backdrop)
+	canvas.HitWithOptions(dialogBackdropID, viewport, backdropLabel, gfx.HitOptions{
+		Role:      gfx.RoleButton,
+		Disabled:  spec.CloseDisabled,
+		SkipFocus: true,
+	})
+	if !spec.SingleLayer {
+		canvas.PushLayer(baseLayer + 1)
+	}
 	cleanup := func() {
-		if trapped {
-			canvas.PopFocusScope()
-		}
 		if !spec.SingleLayer {
 			canvas.PopLayer()
 		}
 		canvas.PopLayer()
+		if trapped {
+			canvas.PopFocusScope()
+		}
 	}
 
 	shell := gfx.Rect{
@@ -78,7 +82,13 @@ func (state *model) beginModalShell(canvas *gfx.Canvas, size gfx.Size, spec moda
 		Height: spec.Height,
 	}
 	state.paintDialogSurface(canvas, shell)
+	canvas.Block(shell)
 	canvas.HitWithOptions(panelID, shell, backdropLabel, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
+	if trapped && !spec.CloseDisabled && spec.OnClose != nil && canvas.Clicked(dialogBackdropID) {
+		spec.OnClose()
+		cleanup()
+		return shell, func() {}, true
+	}
 
 	titleX := shell.X + 20
 	if len(spec.Icon.Commands) > 0 {

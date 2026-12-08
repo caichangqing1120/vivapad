@@ -382,11 +382,34 @@ func TestBlockingModalsRejectNativeTypeAndBackdropClickPenetration(t *testing.T)
 				}
 			}
 
-			// 4. Backdrop and panel hits must exist, and clicking toolbar button outside the card must not penetrate.
+			// 4. Backdrop and panel hits must exist; clicking header padding inside the centered card
+			// keeps the modal open, while clicking the toolbar button outside the card dismisses
+			// the modal without penetrating to toolbarWrapID.
 			snap := driver.Snapshot()
 			if !snapshotHasHit(snap, dialogBackdropID) {
 				t.Fatalf("%s missing dialogBackdropID fullscreen hit", tc.name)
 			}
+			var panelRect gfx.Rect
+			for _, h := range snap.Hits {
+				if h.ID != dialogBackdropID && h.Role == gfx.RoleGroup && h.Bounds.Width > 200 && h.Bounds.Width < 1200 && h.Bounds.Height > 100 {
+					panelRect = h.Bounds
+					break
+				}
+			}
+			if panelRect.Width == 0 {
+				t.Fatalf("%s missing centered modal panel hit", tc.name)
+			}
+			if err := driver.Click(panelRect.X+24, panelRect.Y+16); err != nil {
+				t.Fatal(err)
+			}
+			if !state.hasBlockingModal() {
+				t.Fatalf("%s closed when clicking inside centered modal surface", tc.name)
+			}
+			_ = driver.Type("LEAK")
+			if doc.Editor.String() != "ORIGINAL\n" {
+				t.Fatalf("%s leaked typing after in-panel click: got %q", tc.name, doc.Editor.String())
+			}
+
 			tx := wrapBtnHit.Bounds.X + wrapBtnHit.Bounds.Width/2
 			ty := wrapBtnHit.Bounds.Y + wrapBtnHit.Bounds.Height/2
 			if err := driver.Click(tx, ty); err != nil {
@@ -395,12 +418,8 @@ func TestBlockingModalsRejectNativeTypeAndBackdropClickPenetration(t *testing.T)
 			if state.wrap != beforeWrap {
 				t.Fatalf("%s backdrop click penetrated to toolbarWrapID button: wrap=%v->%v", tc.name, beforeWrap, state.wrap)
 			}
-			if !state.hasBlockingModal() {
-				t.Fatalf("%s unexpectedly closed on backdrop click", tc.name)
-			}
-			_ = driver.Type("LEAK")
-			if doc.Editor.String() != "ORIGINAL\n" {
-				t.Fatalf("%s leaked typing after backdrop click: got %q", tc.name, doc.Editor.String())
+			if state.hasBlockingModal() {
+				t.Fatalf("%s remained open after clicking outside backdrop", tc.name)
 			}
 
 			tc.close(state)

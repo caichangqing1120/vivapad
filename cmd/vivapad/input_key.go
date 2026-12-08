@@ -43,6 +43,9 @@ func (state *model) handleKey(event gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{}
 	}
 	if event.Key == gfx.KeyEscape && state.largeSearch != nil {
+		if event.Release {
+			return gfx.EventResult{Handled: true}
+		}
 		doc := state.largeSearch.doc
 		state.cancelLargeSearch()
 		state.setLargeSearchNotice(doc, "Search canceled")
@@ -50,20 +53,32 @@ func (state *model) handleKey(event gfx.KeyEvent) gfx.EventResult {
 	}
 	if state.markDialogOpen {
 		if event.Key == gfx.KeyEscape && state.menuOpen < 0 && !state.menuOverflowOpen {
+			if event.Release {
+				return gfx.EventResult{Handled: true}
+			}
 			state.markDialogOpen = false
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		if event.Key == gfx.KeyEnter && event.Target == queryID {
+			if event.Release {
+				return gfx.EventResult{Handled: true}
+			}
 			state.markAll()
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 	}
 	if state.byteRangeOpen {
 		if event.Key == gfx.KeyEscape && state.menuOpen < 0 && !state.menuOverflowOpen {
+			if event.Release {
+				return gfx.EventResult{Handled: true}
+			}
 			state.byteRangeOpen = false
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		if event.Key == gfx.KeyEnter && (event.Target == byteRangeStartID || event.Target == byteRangeEndID || event.Target == byteRangeFindID) {
+			if event.Release {
+				return gfx.EventResult{Handled: true}
+			}
 			state.findByteRange()
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
@@ -111,6 +126,11 @@ func (state *model) handleKey(event gfx.KeyEvent) gfx.EventResult {
 	if state.wordCompletion != nil {
 		if !state.validWordCompletion() {
 			state.wordCompletion = nil
+		} else if event.Release {
+			switch event.Key {
+			case gfx.KeyEscape, gfx.KeyDown, gfx.KeyUp, gfx.KeyEnter, gfx.KeyTab:
+				return gfx.EventResult{Handled: true}
+			}
 		} else {
 			switch event.Key {
 			case gfx.KeyEscape:
@@ -141,6 +161,9 @@ func (state *model) handleKey(event gfx.KeyEvent) gfx.EventResult {
 			}
 		}
 	}
+	if event.Release && (state.menuOpen >= 0 || state.menuOverflowOpen) {
+		return gfx.EventResult{Handled: true}
+	}
 	if result, handled := state.changeHistoryMenuKey(event); handled {
 		return result
 	}
@@ -154,10 +177,16 @@ func (state *model) handleKey(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if event.Key == gfx.KeyEscape && state.menuOpen < 0 && !state.menuOverflowOpen && state.calltip != nil {
+		if event.Release {
+			return gfx.EventResult{Handled: true}
+		}
 		state.calltip = nil
 		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}
 	}
 	if event.Key == gfx.KeyEscape {
+		if event.Release {
+			return gfx.EventResult{Handled: true}
+		}
 		wasMenuOpen := state.menuOpen >= 0
 		if res, handled := state.handleEscapeKey(event); handled {
 			if wasMenuOpen && state.menuOpen < 0 {

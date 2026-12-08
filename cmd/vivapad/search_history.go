@@ -105,7 +105,10 @@ func setSearchFieldText(editor *text.Editor, value string) {
 }
 
 func (state *model) handleSearchHistoryKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
-	if state.searchAssist.popover != searchPopoverNone && event.Key == gfx.KeyEscape && !event.Release {
+	if state.searchAssist.popover != searchPopoverNone && event.Key == gfx.KeyEscape {
+		if event.Release {
+			return gfx.EventResult{Handled: true}, true
+		}
 		state.searchAssist.popover = searchPopoverNone
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}

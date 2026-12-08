@@ -311,6 +311,14 @@ func (state *model) paintOverlayDialog(canvas *gfx.Canvas, size gfx.Size) {
 	shell := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	canvas.Elevate(shell, 12, gfx.ShadowLG)
 	canvas.RoundedBorder(shell, 12, 1, surface.border, surface.canvas)
+	canvas.Block(shell)
+	if !saving && canvas.Clicked(overlayBackdrop) {
+		state.cancelOverlayDialog()
+		canvas.PopLayer()
+		canvas.PopLayer()
+		canvas.PopFocusScope()
+		return
+	}
 
 	state.settingsLabel(canvas, title, gfx.Rect{X: x + 20, Y: y + 14, Width: width - 72, Height: 26}, colors.text, 15.5, gfx.WeightSemibold)
 	if state.paintDialogHeaderClose(canvas, overlayHeaderCloseID, gfx.Rect{X: x + width - 44, Y: y + 13, Width: 26, Height: 26}, state.tr("Close", "关闭")) {

@@ -411,6 +411,9 @@ func (state *model) splitKey(event gfx.KeyEvent, width float32) gfx.EventResult 
 	default:
 		return gfx.EventResult{}
 	}
+	if event.Release {
+		return gfx.EventResult{Handled: true}
+	}
 	minimum := min(200, max(70, (width-8)/2))
 	state.splitRatio = min(max(position, minimum), width-minimum-8) / width
 	return gfx.EventResult{Handled: true, Repaint: true}

@@ -558,7 +558,14 @@ func (palette *commandPalette) refresh(tr func(english, chinese string) string) 
 
 func (state *model) paletteKey(event gfx.KeyEvent) gfx.EventResult {
 	result := gfx.EventResult{Handled: true, Repaint: true}
-	if event.Release || event.Modifiers != 0 {
+	if event.Modifiers != 0 {
+		return gfx.EventResult{}
+	}
+	if event.Release {
+		switch event.Key {
+		case gfx.KeyEscape, gfx.KeyUp, gfx.KeyDown, gfx.KeyEnter:
+			return gfx.EventResult{Handled: true}
+		}
 		return gfx.EventResult{}
 	}
 	palette := state.commandPalette
@@ -679,6 +686,7 @@ func (state *model) paintCommandPalette(canvas *gfx.Canvas, size gfx.Size) {
 	canvas.PushLayer(6)
 	canvas.Elevate(panel, 12, gfx.ShadowLG)
 	canvas.RoundedBorder(panel, 12, 1, surface.border, surface.card)
+	canvas.Block(panel)
 	canvas.HitWithOptions(palettePanelID, panel, title, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
 	state.interfaceLabel(canvas, title, gfx.Rect{X: x + 14, Y: y + 7, Width: width - 28, Height: 23}, colors.muted, 12)
 	theme := state.uiTheme()

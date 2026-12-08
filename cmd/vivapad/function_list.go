@@ -170,6 +170,12 @@ const functionRowIndexMask = 1<<31 - 1 // gfx.Index uses 31 bits for row identit
 
 func (state *model) functionListKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	switch event.Key {
+	case gfx.KeyDown, gfx.KeyUp, gfx.KeyEnter, gfx.KeyEscape:
+		if event.Release {
+			return gfx.EventResult{Handled: true}, true
+		}
+	}
+	switch event.Key {
 	case gfx.KeyDown:
 		if len(state.functionMatches) != 0 {
 			state.functionSelected = min(len(state.functionMatches)-1, state.functionSelected+1)

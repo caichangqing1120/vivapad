@@ -585,7 +585,10 @@ func (state *model) paintFolderToolbarAndFilter(canvas *gfx.Canvas, area gfx.Rec
 
 func (state *model) handleFolderCrudKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	if event.Target == folderFilterInputID {
-		if event.Key == gfx.KeyEscape && !event.Release {
+		if event.Key == gfx.KeyEscape {
+			if event.Release {
+				return gfx.EventResult{Handled: true}, true
+			}
 			if ed := state.folderOps.filterQuery; ed != nil && ed.String() != "" {
 				if n := ed.RuneCount(); n > 0 {
 					ed.ReplaceRange(text.Range{Start: 0, End: n}, "")
@@ -598,14 +601,17 @@ func (state *model) handleFolderCrudKey(event gfx.KeyEvent) (gfx.EventResult, bo
 		return gfx.EventResult{}, false
 	}
 	if state.folderOps.mode != folderOpNone && (event.Target == folderCrudInputID || state.folderOps.mode == folderOpDeleteConfirm) {
-		if event.Release {
-			return gfx.EventResult{}, false
-		}
 		switch event.Key {
 		case gfx.KeyEscape:
+			if event.Release {
+				return gfx.EventResult{Handled: true}, true
+			}
 			state.cancelFolderCrud()
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		case gfx.KeyEnter:
+			if event.Release {
+				return gfx.EventResult{Handled: true}, true
+			}
 			state.confirmFolderCrud()
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}

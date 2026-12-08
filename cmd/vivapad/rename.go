@@ -150,6 +150,7 @@ func (state *model) paintRenameDialog(canvas *gfx.Canvas, size gfx.Size) {
 		Title:         title,
 		Width:         width,
 		Height:        158,
+		TrapFocus:     true,
 		OnClose:       state.cancelRename,
 	})
 	if closed {

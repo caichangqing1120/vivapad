@@ -413,15 +413,15 @@ func (state *model) paintAutomaticUpdatePrompt(canvas *gfx.Canvas, size gfx.Size
 		cancelLabel = state.tr("Cancel", "取消")
 	}
 	canvas.SetEscapeTarget(cancelID)
+	canvas.PushFocusScope(autoPromptPanelID)
+	canvas.TrapFocus(autoPromptPanelID)
+	defer canvas.PopFocusScope()
 	canvas.PushLayer(5)
 	defer canvas.PopLayer()
 	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, gfx.RGBA(0, 0, 0, 0.30))
 	canvas.HitWithOptions(dialogBackdropID, gfx.Rect{Width: size.Width, Height: size.Height}, title, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
 	canvas.PushLayer(6)
 	defer canvas.PopLayer()
-	canvas.PushFocusScope(autoPromptPanelID)
-	canvas.TrapFocus(autoPromptPanelID)
-	defer canvas.PopFocusScope()
 
 	width := min(float32(476), size.Width-28)
 	baseHeight := float32(168)
@@ -432,7 +432,12 @@ func (state *model) paintAutomaticUpdatePrompt(canvas *gfx.Canvas, size gfx.Size
 	x, y := (size.Width-width)/2, (size.Height-height)/2
 	box := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	state.paintDialogSurface(canvas, box)
+	canvas.Block(box)
 	canvas.HitWithOptions(autoPromptPanelID, box, title, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
+	if canvas.Clicked(dialogBackdropID) {
+		panel.autoPrompt, panel.downgradePrompt = false, false
+		return
+	}
 
 	closeBtn := gfx.Rect{X: x + width - 40, Y: y + 12, Width: 26, Height: 26}
 	if state.paintDialogHeaderClose(canvas, autoHeaderCloseID, closeBtn, cancelLabel) {

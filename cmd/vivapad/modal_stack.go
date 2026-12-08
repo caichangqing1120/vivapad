@@ -117,8 +117,8 @@ func init() {
 			inputTarget:     func(s *model, target gfx.ID) bool { return s.nppImport.textInput(target) != nil },
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
 				s.refuseLargeModalKey(event)
-				if event.Key == gfx.KeyEscape && !event.Release {
-					if s.closeNPPImportDialog() {
+				if event.Key == gfx.KeyEscape {
+					if !event.Release && s.closeNPPImportDialog() {
 						return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
 					}
 					return gfx.EventResult{Handled: true}, true
@@ -140,8 +140,8 @@ func init() {
 			closeAction:     func(s *model) { s.closeBatchConvertDialog() },
 			inputTarget:     func(s *model, target gfx.ID) bool { return s.batchConvert.textInput(target) != nil },
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape && !event.Release {
-					if s.closeBatchConvertDialog() {
+				if event.Key == gfx.KeyEscape {
+					if !event.Release && s.closeBatchConvertDialog() {
 						return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
 					}
 					return gfx.EventResult{Handled: true}, true
@@ -163,9 +163,12 @@ func init() {
 			closeAction:     func(s *model) { s.closeM5Dialog() },
 			inputTarget:     func(s *model, target gfx.ID) bool { return s.m5TextInput(target) != nil },
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape && !event.Release {
-					s.closeM5Dialog()
-					return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
+				if event.Key == gfx.KeyEscape {
+					if !event.Release {
+						s.closeM5Dialog()
+						return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
+					}
+					return gfx.EventResult{Handled: true}, true
 				}
 				if event.Target == editorID || event.Target == rightEditorID {
 					return gfx.EventResult{Handled: true}, true
@@ -213,13 +216,16 @@ func init() {
 				return s.tr("Install or dismiss the update prompt before exiting", "请先处理更新提示后再退出")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape && !event.Release {
-					if s.updates.downgradePrompt {
-						s.updates.downgradePrompt = false
-					} else {
-						s.updates.autoPrompt = false
+				if event.Key == gfx.KeyEscape {
+					if !event.Release {
+						if s.updates.downgradePrompt {
+							s.updates.downgradePrompt = false
+						} else {
+							s.updates.autoPrompt = false
+						}
+						return gfx.EventResult{Handled: true, Repaint: true}, true
 					}
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+					return gfx.EventResult{Handled: true}, true
 				}
 				if event.Target == editorID || event.Target == rightEditorID {
 					return gfx.EventResult{Handled: true}, true
@@ -239,6 +245,9 @@ func init() {
 				return s.tr("Finish or cancel Save Session before closing", "请先完成或取消保存会话后再关闭")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
+				if event.Release {
+					return gfx.EventResult{Handled: true}, true
+				}
 				if event.Key == gfx.KeyEscape {
 					s.saveSessionOptionsOpen = false
 				} else if event.Key == gfx.KeyEnter {
@@ -261,12 +270,18 @@ func init() {
 			inputTarget: func(s *model, target gfx.ID) bool { return s.columnField(target) },
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
 				if event.Key == gfx.KeyEscape {
-					s.columnDialogOpen = false
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+					if !event.Release {
+						s.columnDialogOpen = false
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+					return gfx.EventResult{Handled: true}, true
 				}
 				if event.Key == gfx.KeyEnter && s.columnField(event.Target) {
-					s.applyColumnDialog()
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+					if !event.Release {
+						s.applyColumnDialog()
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+					return gfx.EventResult{Handled: true}, true
 				}
 				if s.columnField(event.Target) {
 					return gfx.EventResult{}, true
@@ -302,15 +317,24 @@ func init() {
 					return s.shortcutMapperKeyFor(s.prefMapper, event, false, true), true
 				}
 				if event.Key == gfx.KeyEscape {
-					s.escapePreferences()
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+					if !event.Release {
+						s.escapePreferences()
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+					return gfx.EventResult{Handled: true}, true
 				}
 				if event.Key == gfx.KeyEnter && s.adminSaveCacheField(event.Target) {
-					s.applyAdminSaveCacheDraft()
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+					if !event.Release {
+						s.applyAdminSaveCacheDraft()
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+					return gfx.EventResult{Handled: true}, true
 				}
 				if s.preferencesSearchField(event.Target) || s.adminSaveCacheField(event.Target) || s.printPreferenceField(event.Target) || (s.preferencesPage == preferencesShortcutsPage && event.Target == prefMapperSearchID) {
 					return gfx.EventResult{}, true
+				}
+				if event.Release {
+					return gfx.EventResult{Handled: true}, true
 				}
 				return gfx.EventResult{Handled: true, Repaint: true}, true
 			},
@@ -330,12 +354,18 @@ func init() {
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
 				switch event.Key {
 				case gfx.KeyEscape:
-					s.cancelRunDialog()
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+					if !event.Release {
+						s.cancelRunDialog()
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+					return gfx.EventResult{Handled: true}, true
 				case gfx.KeyEnter:
 					if event.Target == runDialogInputID || event.Target == runDialogNameID {
-						s.applyRunDialog()
-						return gfx.EventResult{Handled: true, Repaint: true}, true
+						if !event.Release {
+							s.applyRunDialog()
+							return gfx.EventResult{Handled: true, Repaint: true}, true
+						}
+						return gfx.EventResult{Handled: true}, true
 					}
 				}
 				if event.Target == runDialogInputID || event.Target == runDialogNameID {
@@ -462,13 +492,19 @@ func init() {
 			},
 			inputTarget: func(s *model, target gfx.ID) bool { return s.timeSliceField(target) != nil },
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape && !event.Release {
-					s.closeTimeSliceDialog()
-					return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
+				if event.Key == gfx.KeyEscape {
+					if !event.Release {
+						s.closeTimeSliceDialog()
+						return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
+					}
+					return gfx.EventResult{Handled: true}, true
 				}
-				if event.Key == gfx.KeyEnter && !event.Release && !s.timeSliceUI.running {
-					s.runTimeSliceExtract()
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+				if event.Key == gfx.KeyEnter {
+					if !event.Release && !s.timeSliceUI.running {
+						s.runTimeSliceExtract()
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+					return gfx.EventResult{Handled: true}, true
 				}
 				if s.timeSliceField(event.Target) != nil {
 					return gfx.EventResult{}, true
@@ -505,14 +541,17 @@ func init() {
 			},
 			inputTarget: func(s *model, target gfx.ID) bool { return s.snippetFieldTarget(target) != nil },
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape && !event.Release {
-					if s.snippetsUI.creating {
-						s.snippetsUI.creating = false
-					} else {
-						s.closeSnippetsDialog()
-						return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
+				if event.Key == gfx.KeyEscape {
+					if !event.Release {
+						if s.snippetsUI.creating {
+							s.snippetsUI.creating = false
+						} else {
+							s.closeSnippetsDialog()
+							return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
+						}
+						return gfx.EventResult{Handled: true, Repaint: true}, true
 					}
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+					return gfx.EventResult{Handled: true}, true
 				}
 				if s.snippetFieldTarget(event.Target) != nil {
 					return gfx.EventResult{}, true
@@ -533,8 +572,11 @@ func init() {
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
 				if event.Key == gfx.KeyEscape {
-					s.closeOnboardingDialog()
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+					if !event.Release {
+						s.closeOnboardingDialog()
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+					return gfx.EventResult{Handled: true}, true
 				}
 				if event.Target == editorID || event.Target == rightEditorID {
 					return gfx.EventResult{Handled: true}, true
@@ -555,8 +597,11 @@ func init() {
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
 				if event.Key == gfx.KeyEscape {
-					s.closeFeedbackDialog()
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+					if !event.Release {
+						s.closeFeedbackDialog()
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+					return gfx.EventResult{Handled: true}, true
 				}
 				if event.Target == editorID || event.Target == rightEditorID {
 					return gfx.EventResult{Handled: true}, true
@@ -577,8 +622,11 @@ func init() {
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
 				if event.Key == gfx.KeyEscape {
-					s.closeHelp()
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+					if !event.Release {
+						s.closeHelp()
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+					return gfx.EventResult{Handled: true}, true
 				}
 				if event.Target == editorID || event.Target == rightEditorID {
 					return gfx.EventResult{Handled: true}, true
@@ -601,11 +649,17 @@ func init() {
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
 				switch {
 				case event.Key == gfx.KeyEscape:
-					s.closeWebSearchSettings()
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+					if !event.Release {
+						s.closeWebSearchSettings()
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+					return gfx.EventResult{Handled: true}, true
 				case event.Key == gfx.KeyEnter && event.Target == webSearchTemplateID:
-					s.saveWebSearchSettings()
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+					if !event.Release {
+						s.saveWebSearchSettings()
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+					return gfx.EventResult{Handled: true}, true
 				case event.Target == editorID || event.Target == rightEditorID:
 					return gfx.EventResult{Handled: true}, true
 				default:
@@ -625,6 +679,9 @@ func init() {
 				return s.tr("Close Summary before exiting", "请先关闭文档摘要窗口后再退出")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
+				if event.Release {
+					return gfx.EventResult{Handled: true}, true
+				}
 				if event.Key == gfx.KeyEscape || event.Key == gfx.KeyEnter {
 					s.summaryOpen = false
 					return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
@@ -683,12 +740,18 @@ func init() {
 			inputTarget: func(_ *model, target gfx.ID) bool { return target == macroNameID || target == macroCountID },
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
 				if event.Key == gfx.KeyEscape {
-					s.closeMacroDialog()
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+					if !event.Release {
+						s.closeMacroDialog()
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+					return gfx.EventResult{Handled: true}, true
 				}
 				if event.Key == gfx.KeyEnter && (event.Target == macroNameID || event.Target == macroCountID) {
-					s.applyMacroDialog()
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+					if !event.Release {
+						s.applyMacroDialog()
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+					return gfx.EventResult{Handled: true}, true
 				}
 				if event.Target == macroNameID || event.Target == macroCountID {
 					return gfx.EventResult{}, true
@@ -710,8 +773,11 @@ func init() {
 			inputTarget: func(s *model, target gfx.ID) bool { return s.hashMode == hashFromText && target == hashInputID },
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
 				if event.Key == gfx.KeyEscape {
-					s.closeHashDialog()
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+					if !event.Release {
+						s.closeHashDialog()
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+					return gfx.EventResult{Handled: true}, true
 				}
 				if s.hashMode == hashFromText && event.Target == hashInputID {
 					return gfx.EventResult{}, true
@@ -733,12 +799,18 @@ func init() {
 			inputTarget: func(_ *model, target gfx.ID) bool { return target == dateTimeFieldID },
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
 				if event.Key == gfx.KeyEscape {
-					s.closeDateTimeDialog()
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+					if !event.Release {
+						s.closeDateTimeDialog()
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+					return gfx.EventResult{Handled: true}, true
 				}
 				if event.Key == gfx.KeyEnter && event.Target == dateTimeFieldID {
-					s.applyDateTimeSettings()
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+					if !event.Release {
+						s.applyDateTimeSettings()
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+					return gfx.EventResult{Handled: true}, true
 				}
 				if event.Target == dateTimeFieldID {
 					return gfx.EventResult{}, true
@@ -760,13 +832,19 @@ func init() {
 			inputTarget: func(s *model, target gfx.ID) bool { return s.renameDoc != nil && target == renameFieldID },
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
 				if event.Key == gfx.KeyEscape {
-					s.cancelRename()
-					return gfx.EventResult{Handled: true, Repaint: true}, true
+					if !event.Release {
+						s.cancelRename()
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+					return gfx.EventResult{Handled: true}, true
 				}
 				if s.renameDoc != nil {
 					if event.Key == gfx.KeyEnter && event.Target == renameFieldID {
-						s.applyUntitledRename()
-						return gfx.EventResult{Handled: true, Repaint: true}, true
+						if !event.Release {
+							s.applyUntitledRename()
+							return gfx.EventResult{Handled: true, Repaint: true}, true
+						}
+						return gfx.EventResult{Handled: true}, true
 					}
 					if event.Target == renameFieldID {
 						return gfx.EventResult{}, true
@@ -788,7 +866,7 @@ func init() {
 				return s.tr("Finish or cancel Move to Recycle Bin before closing", "请先完成或取消移到回收站确认后再关闭")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape {
+				if event.Key == gfx.KeyEscape && !event.Release {
 					s.dismissTrash()
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				}
@@ -807,7 +885,7 @@ func init() {
 				return s.tr("Finish or cancel Replace in Files before closing", "请先完成或取消多文件替换后再关闭")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape {
+				if event.Key == gfx.KeyEscape && !event.Release {
 					s.cancelReplacePreview()
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				}
@@ -826,7 +904,7 @@ func init() {
 				return s.tr("Finish or cancel large file replacement before closing", "请先完成或取消大文件替换后再关闭")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape {
+				if event.Key == gfx.KeyEscape && !event.Release {
 					s.cancelLargeReplace()
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				}
@@ -845,7 +923,7 @@ func init() {
 				return s.tr("Finish or cancel saving changes before closing", "请先完成或取消保存确认后再关闭")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape {
+				if event.Key == gfx.KeyEscape && !event.Release {
 					s.cancelClose()
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				}
@@ -864,7 +942,7 @@ func init() {
 				return s.tr("Finish or cancel Reload from Disk before closing", "请先完成或取消从磁盘重新加载后再关闭")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape {
+				if event.Key == gfx.KeyEscape && !event.Release {
 					s.cancelReload()
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				}
