@@ -53,20 +53,112 @@ func (state *model) restoreEditorCommandFocus(command string) {
 	state.requestEditorCommandFocus()
 }
 
+// focusSettlement encapsulates the two-frame focus handoff state machine used
+// across editor command focus, search-results focus, and incremental-search
+// focus restoration.
+//
+// Frame 1 (requested=true, armed=false): arms the request and schedules a
+// repaint so target layout and hit regions settle first.
+// Frame 2 (requested=true, armed=true): issues canvas.RequestFocus(target) and
+// resets both flags.
+// Immediate first-frame requests (such as native chooser return or restored
+// split sessions) start with requested=true, armed=true.
+type focusSettlement struct {
+	requested *bool
+	armed     *bool
+}
+
+func (f focusSettlement) active() bool {
+	return f.requested != nil && *f.requested
+}
+
+func (f focusSettlement) request(immediate bool, invalidate func()) {
+	if f.requested == nil || f.armed == nil {
+		return
+	}
+	*f.requested = true
+	*f.armed = immediate
+	if invalidate != nil {
+		invalidate()
+	}
+}
+
+func (f focusSettlement) clear() {
+	if f.requested != nil {
+		*f.requested = false
+	}
+	if f.armed != nil {
+		*f.armed = false
+	}
+}
+
+// settle advances the two-frame focus state machine by one paint frame.
+// It returns true if canvas.RequestFocus(target) was issued on this frame.
+func (f focusSettlement) settle(canvas *gfx.Canvas, target gfx.ID, blocked bool, invalidate func()) bool {
+	if !f.active() {
+		return false
+	}
+	if blocked {
+		f.clear()
+		return false
+	}
+	if f.armed != nil && *f.armed {
+		if canvas != nil {
+			canvas.RequestFocus(target)
+		}
+		f.clear()
+		return true
+	}
+	if f.armed != nil {
+		*f.armed = true
+	}
+	if invalidate != nil {
+		invalidate()
+	}
+	return false
+}
+
+func (state *model) editorCommandFocusSettlement() focusSettlement {
+	return focusSettlement{
+		requested: &state.focusViewRequested,
+		armed:     &state.focusViewArmed,
+	}
+}
+
+func (state *model) resultFocusSettlement() focusSettlement {
+	return focusSettlement{
+		requested: &state.resultFocusRequested,
+		armed:     &state.resultFocusArmed,
+	}
+}
+
+func (state *model) incrementReturnFocusSettlement() focusSettlement {
+	return focusSettlement{
+		requested: &state.incrementReturnFocusRequested,
+		armed:     &state.incrementReturnFocusArmed,
+	}
+}
+
+func (state *model) requestInitialViewFocus() {
+	state.editorCommandFocusSettlement().request(true, nil)
+}
+
+func (state *model) requestIncrementalReturnFocus() {
+	state.incrementReturnFocusSettlement().request(false, nil)
+}
+
 func (state *model) requestEditorCommandFocus() {
 	if state.editorCommandFocusBlocked() {
 		return
 	}
-	state.focusViewRequested, state.focusViewArmed = true, false
-	state.invalidator.Invalidate()
+	state.editorCommandFocusSettlement().request(false, state.invalidator.Invalidate)
 }
 
 func (state *model) requestNativeChooserFocus() {
 	if state.editorCommandFocusBlocked() {
 		return
 	}
-	state.focusViewRequested, state.focusViewArmed = true, true
-	state.invalidator.Invalidate()
+	state.editorCommandFocusSettlement().request(true, state.invalidator.Invalidate)
 }
 
 func (state *model) focusEditorOnTabClick(canvas *gfx.Canvas) {
@@ -74,7 +166,7 @@ func (state *model) focusEditorOnTabClick(canvas *gfx.Canvas) {
 		return
 	}
 	// Carry focus out of this click so native input does not wait for a redraw.
-	state.focusViewRequested, state.focusViewArmed = false, false
+	state.editorCommandFocusSettlement().clear()
 	canvas.RequestFocus(state.commandEditorFocusID())
 }
 
@@ -85,21 +177,27 @@ func (state *model) commandEditorFocusID() gfx.ID {
 	return editorID
 }
 
+func (state *model) paintPendingFocusSettlements(canvas *gfx.Canvas) {
+	if state.resultFocusSettlement().active() {
+		focus := resultsPaneID
+		if state.resultReturnToEditor {
+			focus = state.commandEditorFocusID()
+		}
+		if state.resultFocusSettlement().settle(canvas, focus, false, state.invalidator.Invalidate) {
+			state.resultReturnToEditor = false
+		}
+	}
+	state.incrementReturnFocusSettlement().settle(canvas, state.commandEditorFocusID(), false, state.invalidator.Invalidate)
+	state.paintEditorCommandFocus(canvas)
+}
+
 func (state *model) paintEditorCommandFocus(canvas *gfx.Canvas) {
-	if !state.focusViewRequested {
+	settlement := state.editorCommandFocusSettlement()
+	if !settlement.active() {
 		return
 	}
 	focus := state.commandEditorFocusID()
 	requested := canvas.FocusRequest()
-	if state.editorCommandFocusBlocked() || requested != (gfx.ID{}) && requested != focus {
-		state.focusViewRequested, state.focusViewArmed = false, false
-		return
-	}
-	if state.focusViewArmed {
-		canvas.RequestFocus(focus)
-		state.focusViewRequested, state.focusViewArmed = false, false
-	} else {
-		state.focusViewArmed = true
-		state.invalidator.Invalidate()
-	}
+	blocked := state.editorCommandFocusBlocked() || requested != (gfx.ID{}) && requested != focus
+	settlement.settle(canvas, focus, blocked, state.invalidator.Invalidate)
 }

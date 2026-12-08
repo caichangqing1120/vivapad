@@ -121,13 +121,9 @@ func (state *model) menuBarHeight() float32 {
 
 func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 	palette := state.palette()
-	state.consumeSystemDocuments()
-	state.consumeCSVStatsResult()
-	state.consumeWorkerPanicNotice()
 	if job := state.largeEnd; job != nil && (state.space.Current() != job.doc || state.activePane != job.pane) {
 		state.cancelLargeEnd()
 	}
-	state.syncExternalWatches()
 	window := gfx.Rect{Width: size.Width, Height: size.Height}
 	canvas.Fill(window, palette.editorBackground)
 	postIt := state.postIt.active
@@ -149,7 +145,7 @@ func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	if state.incrementOpen && state.space.Current().LargeFile() != nil {
 		state.closeIncrementalSearch()
-		state.incrementReturnFocusRequested, state.incrementReturnFocusArmed = true, false
+		state.requestIncrementalReturnFocus()
 		state.notice = "Incremental search is unavailable for large files; use Find"
 	}
 	if postIt {
@@ -169,7 +165,9 @@ func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 		}
 		canvas.HitWithOptions(postItRestoreID, bounds, state.tr("Exit Post-It", "退出便签模式"), gfx.HitOptions{Role: gfx.RoleButton, Hint: hint, Disabled: state.postIt.pending})
 		if !state.postIt.pending && canvas.Clicked(postItRestoreID) {
-			state.command(postItCommand)
+			state.deferActionOnce(canvas, "cmd:"+postItCommand, func() {
+				state.command(postItCommand)
+			})
 		}
 	} else if state.fullscreen {
 		bounds := gfx.Rect{X: size.Width - 30, Width: 30, Height: tabHeight}
@@ -181,7 +179,10 @@ func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 		}
 		canvas.HitWithOptions(fullscreenRestoreID, bounds, label, gfx.HitOptions{Role: gfx.RoleButton, Hint: state.tr("Restore window", "恢复窗口")})
 		if canvas.Clicked(fullscreenRestoreID) {
-			state.command(state.fullscreenExitCommand())
+			cmd := state.fullscreenExitCommand()
+			state.deferActionOnce(canvas, "cmd:"+cmd, func() {
+				state.command(cmd)
+			})
 		}
 	}
 
@@ -435,38 +436,7 @@ func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.paintEditorContextMenu(canvas, size)
 	state.paintTabContextMenu(canvas, size)
 	state.paintSearchAssistOverlay(canvas, size)
-	if state.resultFocusRequested {
-		if state.resultFocusArmed {
-			focus := resultsPaneID
-			if state.resultReturnToEditor {
-				focus = editorID
-				if state.splitEnabled && state.activePane == 1 {
-					focus = rightEditorID
-				}
-			}
-			canvas.RequestFocus(focus)
-			state.resultFocusRequested, state.resultFocusArmed, state.resultReturnToEditor = false, false, false
-		} else {
-			state.resultFocusArmed = true
-			state.invalidator.Invalidate()
-		}
-	}
-	if state.incrementReturnFocusRequested {
-		if state.incrementReturnFocusArmed {
-			focus := editorID
-			if state.splitEnabled && state.activePane == 1 {
-				focus = rightEditorID
-			}
-			canvas.RequestFocus(focus)
-			state.incrementReturnFocusRequested, state.incrementReturnFocusArmed = false, false
-		} else {
-			state.incrementReturnFocusArmed = true
-			state.invalidator.Invalidate()
-		}
-	}
-	state.paintEditorCommandFocus(canvas)
-	state.tickAutoSave()
-	state.snapshotRecovery()
+	state.paintPendingFocusSettlements(canvas)
 }
 
 func smallLabel(canvas *gfx.Canvas, value string, bounds gfx.Rect, color gfx.Color, size float32) {

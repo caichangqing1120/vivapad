@@ -46,9 +46,18 @@ func newConfig(state *model) app.Config {
 		// directly. Settle whole-document selection before painting the new owner.
 		state.leaveLargeDocument(state.paneDocument(state.activePane))
 		state.beginThemeFrame()
+		completed := false
+		state.beginPaintFrame()
+		defer func() {
+			if !completed {
+				state.abortPaintFrame()
+			}
+		}()
 		state.paint(canvas, size)
+		completed = true
 		// Tab hit handling can select the new owner during paint itself.
 		state.leaveLargeDocument(state.paneDocument(state.activePane))
+		state.endPaintFrame(canvas)
 	}
 	config.OnActivate = func() {
 		state.gitStatus.invalidate()
@@ -161,6 +170,7 @@ func (state *model) handleWake() {
 	state.consumeExternalChanges()
 	state.observeRecoveryError()
 	state.consumeUpdate()
+	state.runMaintenancePassFromWake()
 }
 
 func (state *model) handleClosed() {
@@ -233,4 +243,5 @@ func (state *model) handleClosed() {
 	if state.recoveryWriter != nil {
 		state.recoveryWriter.Wait()
 	}
+	state.releaseActionQueue()
 }

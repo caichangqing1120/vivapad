@@ -142,7 +142,7 @@ func newStartupModelMode(paths []string, sessionPath string, independent bool) *
 		state.resetPaneOwnership()
 		state.restoreRecovery(nil)
 		if state.splitEnabled {
-			state.focusViewRequested, state.focusViewArmed = true, true
+			state.requestInitialViewFocus()
 		}
 		return state
 	}
@@ -177,7 +177,7 @@ func newStartupModelMode(paths []string, sessionPath string, independent bool) *
 	state.restoreStartupDraftsOrRecovery(nil, stored.Paths)
 	if state.splitEnabled {
 		// The restored active view should accept input on the first frame.
-		state.focusViewRequested, state.focusViewArmed = true, true
+		state.requestInitialViewFocus()
 	}
 	return state
 }
