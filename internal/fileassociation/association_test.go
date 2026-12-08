@@ -1,41 +1,106 @@
 package fileassociation
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-func TestExtensionlessCandidateDoesNotTakeOverDefault(t *testing.T) {
-	entries := extensionlessEntries(`C:\Program Files\VivaPad\vivapad.exe`)
-	if len(entries) != 3 {
-		t.Fatalf("entries = %+v", entries)
+func TestRegistrationNeverWritesOpenWithProgidsOrHijacksDefaults(t *testing.T) {
+	exe := `C:\Program Files\VivaPad\vivapad.exe`
+	all := append(explorerContextEntries(exe), applicationEntries(exe)...)
+	if len(all) < 20 {
+		t.Fatalf("expected explorer context and supported types entries, got %d", len(all))
 	}
-	for _, entry := range entries {
-		if entry.Path == `Software\Classes\.` && entry.Name == "" {
-			t.Fatal("registration must not change the user's default for extensionless files")
+	for _, e := range all {
+		lowerPath := strings.ToLower(e.Path)
+		if strings.Contains(lowerPath, `openwithprogids`) {
+			t.Fatalf("runtime registration must not pollute OpenWithProgids: %+v", e)
 		}
-	}
-	if entries[0].Path != `Software\Classes\dev.vivapad.app.noext\shell\open\command` || entries[0].Value != `"C:\Program Files\VivaPad\vivapad.exe" "%1"` {
-		t.Fatalf("open command = %+v", entries[0])
-	}
-	if !strings.Contains(entries[1].Path, `\.\OpenWithProgids`) || entries[1].Name != "dev.vivapad.app.noext" {
-		t.Fatalf("extensionless candidate = %+v", entries[1])
+		if e.Name == "" && strings.HasPrefix(lowerPath, `software\classes\.`) {
+			t.Fatalf("runtime registration must not overwrite default association for %q", e.Path)
+		}
 	}
 }
 
-func TestExplorerContextAndDevExtensionsDoNotHijackDefaults(t *testing.T) {
+func TestApplicationEntriesExcludeExecutableScripts(t *testing.T) {
+	exe := `C:\Program Files\VivaPad\vivapad.exe`
+	entries := applicationEntries(exe)
+	if entries[0].Path != `Software\Classes\Applications\vivapad.exe` || entries[0].Name != "FriendlyAppName" {
+		t.Fatalf("unexpected FriendlyAppName entry: %+v", entries[0])
+	}
+	if entries[1].Path != `Software\Classes\Applications\vivapad.exe\shell\open\command` || entries[1].Value != `"`+exe+`" "%1"` {
+		t.Fatalf("unexpected open command entry: %+v", entries[1])
+	}
+	seenDot := false
+	for _, e := range entries[2:] {
+		if e.Name == "." {
+			seenDot = true
+		}
+		for _, forbidden := range []string{".bat", ".cmd", ".ps1", ".vbs", ".exe", ".com", ".msi", ".reg"} {
+			if strings.EqualFold(e.Name, forbidden) {
+				t.Fatalf("executable/script extension %q must not be registered: %+v", forbidden, e)
+			}
+		}
+	}
+	if !seenDot {
+		t.Fatal("expected extensionless '.' candidate under Applications\\vivapad.exe\\SupportedTypes")
+	}
+}
+
+func TestExplorerContextEntries(t *testing.T) {
 	exe := `C:\Program Files\VivaPad\vivapad.exe`
 	ctx := explorerContextEntries(exe)
 	if len(ctx) != 3 || ctx[0].Value != "Edit with VivaPad" || ctx[2].Value != `"`+exe+`" "%1"` {
 		t.Fatalf("explorerContextEntries = %+v", ctx)
 	}
-	devs := devExtensionEntries(exe)
-	if len(devs) < 20 {
-		t.Fatalf("expected expanded dev extensions, got %d entries", len(devs))
+}
+
+func TestLegacyCleanupCoversBatPs1AndLegacyProgIDs(t *testing.T) {
+	values := legacyCleanupValues()
+	want := map[string]bool{
+		`Software\Classes\.bat\OpenWithProgids|dev.vivapad.app.text`:                                       false,
+		`Software\Classes\.ps1\OpenWithProgids|dev.vivapad.app.text`:                                       false,
+		`Software\Classes\.\OpenWithProgids|dev.vivapad.app.noext`:                                         false,
+		`Software\Microsoft\Windows\CurrentVersion\ApplicationAssociationToasts|dev.vivapad.app.text_.bat`: false,
+		`Software\Microsoft\Windows\CurrentVersion\ApplicationAssociationToasts|dev.vivapad.app.noext_.`:   false,
+		`Software\Classes\Applications\vivapad.exe\SupportedTypes|.bat`:                                    false,
+		`Software\Classes\Applications\vivapad.exe\SupportedTypes|.ps1`:                                    false,
 	}
-	for _, entry := range devs {
-		if entry.Name == "" && strings.HasPrefix(entry.Path, `Software\Classes\.`) && !strings.Contains(entry.Path, `OpenWithProgids`) {
-			t.Fatalf("must not overwrite default association for %q", entry.Path)
+	for _, v := range values {
+		key := v.Path + "|" + v.Name
+		if _, ok := want[key]; ok {
+			want[key] = true
 		}
+	}
+	for k, found := range want {
+		if !found {
+			t.Errorf("legacyCleanupValues missing %q", k)
+		}
+	}
+}
+
+func TestIsInstalledExecutableDetectsUninstaller(t *testing.T) {
+	portableDir := t.TempDir()
+	portableExe := filepath.Join(portableDir, "vivapad.exe")
+	if err := os.WriteFile(portableExe, []byte("exe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if isInstalledExecutable(portableExe) {
+		t.Fatal("portable directory without Uninstall.exe must not be treated as installed")
+	}
+
+	installedDir := t.TempDir()
+	installedExe := filepath.Join(installedDir, "vivapad.exe")
+	uninstaller := filepath.Join(installedDir, "Uninstall.exe")
+	if err := os.WriteFile(installedExe, []byte("exe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(uninstaller, []byte("uninst"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !isInstalledExecutable(installedExe) {
+		t.Fatal("directory containing Uninstall.exe should be treated as installed")
 	}
 }
