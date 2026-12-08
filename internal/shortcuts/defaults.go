@@ -19,7 +19,7 @@ func Defaults() []Command {
 		{ID: "Close", Default: Chord{Primary, "W"}},
 		{ID: "Restore Recent Closed File", Default: Chord{Primary | Shift, "T"}},
 		{ID: "Undo", Default: Chord{Primary, "Z"}, Fixed: true},
-		{ID: "Redo", Default: Chord{Primary | Shift, "Z"}, Aliases: []Chord{{Primary, "Y"}}, Fixed: true},
+		{ID: "Redo", Default: Chord{Primary | Shift, "Z"}, OptionalAliases: []Chord{{Primary, "Y"}}, Fixed: true},
 		{ID: "Cut", Default: Chord{Primary, "X"}, Fixed: true},
 		{ID: "Copy", Default: Chord{Primary, "C"}, Fixed: true},
 		{ID: "Paste", Default: Chord{Primary, "V"}, Fixed: true},

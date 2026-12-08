@@ -105,6 +105,9 @@ func (state *model) handleKey(event gfx.KeyEvent) gfx.EventResult {
 		if event.Target == byteRangeStartID || event.Target == byteRangeEndID {
 			return gfx.EventResult{}
 		}
+		if isByteRangeTarget(event.Target) {
+			return gfx.EventResult{Handled: true}
+		}
 	}
 	if state.columnDialogOpen {
 		if event.Key == gfx.KeyEscape {
@@ -153,19 +156,30 @@ func (state *model) handleKey(event gfx.KeyEvent) gfx.EventResult {
 		}
 		return gfx.EventResult{Handled: true}
 	}
-	if state.sharePackUI.open {
-		if event.Key == gfx.KeyEscape {
-			state.closeSharePackDialog()
-			return gfx.EventResult{Handled: true, Repaint: true}
+	if state.extensions != nil && state.extensions.open {
+		if event.Key == gfx.KeyEscape && !event.Release {
+			if state.extensions.pending != nil {
+				state.denyExtensionConsent()
+				return gfx.EventResult{Handled: true, Repaint: true}
+			}
+			state.closeExtensionsDialog()
+			return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}
 		}
-		return gfx.EventResult{}
+		return gfx.EventResult{Handled: true}
+	}
+	if state.sharePackUI.open {
+		if event.Key == gfx.KeyEscape && !event.Release {
+			state.closeSharePackDialog()
+			return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}
+		}
+		return gfx.EventResult{Handled: true}
 	}
 	if state.logMergeUI != nil && state.logMergeUI.open {
-		if event.Key == gfx.KeyEscape {
+		if event.Key == gfx.KeyEscape && !event.Release {
 			state.closeLogMergeDialog()
-			return gfx.EventResult{Handled: true, Repaint: true}
+			return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}
 		}
-		return gfx.EventResult{}
+		return gfx.EventResult{Handled: true}
 	}
 	if state.onboarding.open {
 		if event.Key == gfx.KeyEscape {

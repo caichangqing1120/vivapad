@@ -106,7 +106,7 @@ func (state *model) handleFileDrop(event gfx.FileDropEvent) gfx.EventResult {
 	if state.hexView != nil || state.mapper != nil || state.m5 != nil || state.batchConvert != nil || state.nppImport != nil || state.commandPalette != nil {
 		return gfx.EventResult{}
 	}
-	if state.saveSessionOptionsOpen || state.columnDialogOpen || state.preferencesOpen || state.runDialogOpen || state.summaryOpen || state.helpMode != noHelp || state.feedback.open || state.onboarding.open || state.webSearchOpen || state.pendingClose >= 0 || state.pendingReload >= 0 || state.filesDialogOpen || state.replaceConfirmOpen || state.largeReplaceConfirmOpen || state.renameDoc != nil || state.renamePlan != nil || state.pendingTrash != nil || state.dateTimeDialogOpen || state.hashDialogOpen || state.windowsDialogOpen {
+	if state.saveSessionOptionsOpen || state.columnDialogOpen || state.preferencesOpen || state.runDialogOpen || state.summaryOpen || state.helpMode != noHelp || state.feedback.open || state.onboarding.open || state.sharePackUI.open || (state.logMergeUI != nil && state.logMergeUI.open) || (state.extensions != nil && state.extensions.open) || (state.snippetsUI != nil && state.snippetsUI.open) || (state.localHistoryUI != nil && state.localHistoryUI.open) || (state.draftTrashUI != nil && state.draftTrashUI.open) || (state.timeSliceUI != nil && state.timeSliceUI.open) || (state.clipboardRingUI != nil && state.clipboardRingUI.open) || state.byteRangeOpen || state.webSearchOpen || state.pendingClose >= 0 || state.pendingReload >= 0 || state.filesDialogOpen || state.replaceConfirmOpen || state.largeReplaceConfirmOpen || state.renameDoc != nil || state.renamePlan != nil || state.pendingTrash != nil || state.dateTimeDialogOpen || state.hashDialogOpen || state.windowsDialogOpen {
 		return gfx.EventResult{}
 	}
 	if event.Phase == gfx.FileDropDrop {
@@ -196,6 +196,21 @@ func (state *model) handleCloseRequest(allow func()) {
 	}
 	if state.snippetsUI != nil && state.snippetsUI.open {
 		state.notice = state.tr("Close Code Snippets before exiting", "请先关闭代码片段库后再退出")
+		state.invalidator.Invalidate()
+		return
+	}
+	if state.extensions != nil && state.extensions.open {
+		state.notice = state.tr("Close Extensions before exiting", "请先关闭扩展管理窗口后再退出")
+		state.invalidator.Invalidate()
+		return
+	}
+	if state.sharePackUI.open {
+		state.notice = state.tr("Close Share Pack & Sync before exiting", "请先关闭团队配置分享窗口后再退出")
+		state.invalidator.Invalidate()
+		return
+	}
+	if state.logMergeUI != nil && state.logMergeUI.open {
+		state.notice = state.tr("Close Merge Logs before exiting", "请先关闭多日志合并窗口后再退出")
 		state.invalidator.Invalidate()
 		return
 	}

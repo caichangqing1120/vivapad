@@ -82,6 +82,7 @@ type Command struct {
 	Name            string
 	Default         Chord
 	Aliases         []Chord
+	OptionalAliases []Chord
 	Fixed           bool
 	OptionalDefault bool
 }
@@ -144,6 +145,9 @@ func (registry *Registry) Conflict(id string, binding Chord) error {
 	}
 	for _, key := range physicalVariants(binding) {
 		if other := registry.Lookup(key); other != "" && other != id {
+			if registry.isOptionalAlias(other, key) {
+				continue
+			}
 			return &ConflictError{CommandID: other, Command: registry.commands[other].Name}
 		}
 	}
@@ -152,6 +156,22 @@ func (registry *Registry) Conflict(id string, binding Chord) error {
 
 // IsFixed reports whether id is a native editing chord that cannot be reassigned or cleared.
 func (registry *Registry) IsFixed(id string) bool { return registry.commands[id].Fixed }
+
+// isOptionalAlias reports whether binding matches an optional (yieldable) alias of id.
+func (registry *Registry) isOptionalAlias(id string, binding Chord) bool {
+	command, ok := registry.commands[id]
+	if !ok {
+		return false
+	}
+	for _, alias := range command.OptionalAliases {
+		for _, variant := range physicalVariants(alias) {
+			if variant == binding {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func physicalVariants(binding Chord) []Chord {
 	other := binding
@@ -187,13 +207,28 @@ func (registry *Registry) index(overrides map[string]Chord) (map[Chord]string, e
 		}
 	}
 	for id, command := range registry.commands {
-		if _, overridden := overrides[id]; !overridden && command.OptionalDefault && !command.Default.Empty() {
+		_, overridden := overrides[id]
+		if !overridden && command.OptionalDefault && !command.Default.Empty() {
 			available := true
 			for _, key := range physicalVariants(command.Default) {
 				available = available && keys[key] == ""
 			}
 			if available {
 				keys[command.Default] = id
+			}
+		}
+		if !overridden {
+			for _, alias := range command.OptionalAliases {
+				if alias.Empty() {
+					continue
+				}
+				available := true
+				for _, key := range physicalVariants(alias) {
+					available = available && keys[key] == ""
+				}
+				if available {
+					keys[alias] = id
+				}
 			}
 		}
 	}

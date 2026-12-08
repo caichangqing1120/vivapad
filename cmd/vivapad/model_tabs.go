@@ -59,6 +59,7 @@ func (state *model) releaseDocument(doc *document.Document) {
 		state.largeDrag, state.largeDragDoc = 0, nil
 	}
 	delete(state.largeViews, doc)
+	delete(state.largeOpenDuration, doc)
 	delete(state.csvTables, doc)
 	state.resetLargeTypingTracker(doc)
 	_ = doc.Close()
@@ -76,7 +77,15 @@ func (state *model) releaseDocument(doc *document.Document) {
 	delete(state.secondEditors, doc)
 	delete(state.paneOwner, doc)
 	delete(state.languages, doc)
+	delete(state.detectedLangs, doc)
+	delete(state.gbkProbeCache, doc)
+	delete(state.editorConfigs, doc)
+	delete(state.dismissedSmartPill, doc)
+	delete(state.legacyRecovery, doc)
 	delete(state.scratchTitleCache, doc)
+	if state.pipelineUI != nil && state.pipelineUI.lastDoc == doc {
+		state.pipelineUI.lastDoc = nil
+	}
 	delete(state.lineHighlighters, doc)
 	if async := state.asyncHighlighters[doc]; async != nil {
 		async.Close()
@@ -165,7 +174,6 @@ func (state *model) releaseDocument(doc *document.Document) {
 		state.markedDocument, state.markedValue, state.markedSpans = nil, "", nil
 		state.markedTracking = indicatorTracker{}
 	}
-	delete(state.styledMarks, doc)
 	if state.resultDocument == doc {
 		state.discardFileResults()
 	}

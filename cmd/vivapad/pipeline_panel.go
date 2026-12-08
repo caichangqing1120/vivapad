@@ -34,6 +34,17 @@ var pipelineRecipes = [...]struct {
 	{"Unescape JSON", "解转义美化", `unescape`},
 }
 
+type pipelineScopeKind uint8
+
+const (
+	pipelineScopeNone pipelineScopeKind = iota
+	pipelineScopeFull
+	pipelineScopeSelection
+	pipelineScopeViewport
+)
+
+const pipelineMaxFullBytes = 8 << 20
+
 type pipelineUIState struct {
 	open       bool
 	query      *text.Editor
@@ -46,6 +57,8 @@ type pipelineUIState struct {
 	lastSpec   string
 	lastSelA   int
 	lastSelB   int
+	scope      pipelineScopeKind
+	scopeLines int
 	result     pipeline.Result
 	errText    string
 	lines      []string
@@ -154,39 +167,80 @@ func (state *model) paintBottomDockSwitcher(canvas *gfx.Canvas, width, y float32
 	}
 }
 
-func (state *model) pipelineSource(doc *document.Document) (src string, selStart, selEnd int, hasSelection bool, ok bool) {
+func pipelineInputLineCount(src string) int {
+	if src == "" {
+		return 0
+	}
+	normalized := strings.ReplaceAll(strings.ReplaceAll(src, "\r\n", "\n"), "\r", "\n")
+	trimmed := strings.TrimSuffix(normalized, "\n")
+	if trimmed == "" {
+		return 1
+	}
+	return strings.Count(trimmed, "\n") + 1
+}
+
+func (state *model) pipelineScopeBadgeText() string {
+	ui := state.pipelineUI
+	if ui == nil {
+		return ""
+	}
+	switch ui.scope {
+	case pipelineScopeFull:
+		return state.tr("Scope: Full file", "范围：全文")
+	case pipelineScopeSelection:
+		return fmt.Sprintf(state.tr("Scope: Selection (%d lines)", "范围：选区（%d 行）"), ui.scopeLines)
+	case pipelineScopeViewport:
+		return fmt.Sprintf(state.tr("Scope: Visible viewport only (%d lines)", "范围：仅当前可见视口（%d 行，大文件）"), ui.scopeLines)
+	default:
+		return ""
+	}
+}
+
+func (state *model) pipelineSource(doc *document.Document) (src string, selStart, selEnd int, scope pipelineScopeKind, ok bool) {
 	if doc == nil {
-		return "", 0, 0, false, false
+		return "", 0, 0, pipelineScopeNone, false
 	}
 	if doc.LargeFile() != nil {
 		lv := state.largeView(doc, state.activePane)
 		if lv == nil {
-			return "", 0, 0, false, false
+			return "", 0, 0, pipelineScopeNone, false
 		}
 		if sel := lv.selectedText(); sel != "" {
-			return sel, 0, len(sel), true, true
+			return sel, 0, len(sel), pipelineScopeSelection, true
 		}
-		return lv.value, 0, len(lv.value), false, true
+		return lv.value, 0, len(lv.value), pipelineScopeViewport, true
 	}
 	if doc.Editor == nil {
-		return "", 0, 0, false, false
-	}
-	val := doc.Editor.String()
-	if len(val) > 8<<20 {
-		return "", 0, 0, false, false
+		return "", 0, 0, pipelineScopeNone, false
 	}
 	sel := doc.Editor.Selection()
-	b0, b1 := doc.Editor.ByteOffset(min(sel.Start, sel.End)), doc.Editor.ByteOffset(max(sel.Start, sel.End))
-	if b0 >= 0 && b1 <= len(val) && b0 < b1 {
-		return val[b0:b1], b0, b1, true, true
+	r0, r1 := min(sel.Start, sel.End), max(sel.Start, sel.End)
+	if r0 < r1 {
+		b0, b1 := doc.Editor.ByteOffset(r0), doc.Editor.ByteOffset(r1)
+		if b0 >= 0 && b0 < b1 {
+			if b1-b0 > pipelineMaxFullBytes {
+				return "", 0, 0, pipelineScopeNone, false
+			}
+			val := doc.Editor.String()
+			if b1 <= len(val) {
+				return val[b0:b1], b0, b1, pipelineScopeSelection, true
+			}
+		}
 	}
-	return val, 0, len(val), false, true
+	val := doc.Editor.String()
+	if len(val) > pipelineMaxFullBytes {
+		return "", 0, 0, pipelineScopeNone, false
+	}
+	return val, 0, len(val), pipelineScopeFull, true
 }
 
 func (state *model) syncPipelinePreview(doc *document.Document) {
 	ui := state.ensurePipelineUI()
-	src, selA, selB, _, ok := state.pipelineSource(doc)
+	src, selA, selB, scope, ok := state.pipelineSource(doc)
 	if !ok {
+		ui.scope = pipelineScopeNone
+		ui.scopeLines = 0
+		ui.lastDoc = nil
 		ui.errText = state.tr("Document is too large; select a region or use Large-File viewport", "文档过大，请先框选一段区域再执行流式管道")
 		ui.lines = nil
 		return
@@ -194,11 +248,13 @@ func (state *model) syncPipelinePreview(doc *document.Document) {
 	sigLen, sigH := contentSignature(src)
 	spec := ui.query.String()
 	if ui.lastDoc == doc && ui.lastSigLen == sigLen && ui.lastSigH == sigH &&
-		ui.lastSpec == spec && ui.lastSelA == selA && ui.lastSelB == selB {
+		ui.lastSpec == spec && ui.lastSelA == selA && ui.lastSelB == selB && ui.scope == scope {
 		return
 	}
 	ui.lastDoc, ui.lastSigLen, ui.lastSigH = doc, sigLen, sigH
 	ui.lastSpec, ui.lastSelA, ui.lastSelB = spec, selA, selB
+	ui.scope = scope
+	ui.scopeLines = pipelineInputLineCount(src)
 	ui.offset = 0
 
 	res, err := pipeline.Execute(src, spec)
@@ -394,18 +450,39 @@ func (state *model) paintPipelinePanel(canvas *gfx.Canvas, width, y, height floa
 		PlatformEditing: canvas.Focused() == pipelineQueryID,
 	})
 
-	// Sub-bar with 1-click recipe chips
+	// Sub-bar with 1-click recipe chips + explicit scope badge
 	chipBarY := y + barH + 1
 	chipBarH := float32(26)
 	canvas.Fill(gfx.Rect{Y: chipBarY, Width: width, Height: chipBarH}, palette.tabs)
 	canvas.Fill(gfx.Rect{Y: chipBarY + chipBarH - 1, Width: width, Height: 1}, surface.border)
+	chipMaxX := width - 12
+	if scopeText := state.pipelineScopeBadgeText(); scopeText != "" {
+		sw := canvas.TextWidthWeight(scopeText, 10.5, gfx.WeightMedium) + 16
+		maxBadgeW := max(120, width-84)
+		if sw > maxBadgeW {
+			sw = maxBadgeW
+		}
+		sb := gfx.Rect{X: width - 10 - sw, Y: chipBarY + 3, Width: sw, Height: 19}
+		sbg, sfg, sborder := surface.card, palette.muted, surface.border
+		switch ui.scope {
+		case pipelineScopeSelection:
+			sbg, sfg, sborder = surface.accentSoft, surface.accent, surface.accentBorder
+		case pipelineScopeViewport:
+			sbg, sfg, sborder = surface.card, palette.warning, palette.warning
+		}
+		canvas.RoundedBorder(sb, 9.5, 1, sborder, sbg)
+		canvas.LabelCenter(canvas.FitLine(scopeText, 10.5, gfx.WeightMedium, sw-10), sb, gfx.TextStyle{
+			Size: 10.5, Weight: gfx.WeightMedium, Color: sfg,
+		})
+		chipMaxX = sb.X - 8
+	}
 	cx := float32(10)
 	smallLabel(canvas, state.tr("Presets:", "快捷管道："), gfx.Rect{X: cx, Y: chipBarY + 2, Width: 60, Height: 22}, palette.muted, 10.5)
 	cx += 62
 	for rIdx, rec := range pipelineRecipes {
 		lbl := state.tr(rec.labelEn, rec.labelZh)
 		cw := canvas.TextWidth(lbl, 10.5) + 16
-		if cx+cw > width-12 {
+		if cx+cw > chipMaxX {
 			break
 		}
 		chip := gfx.Rect{X: cx, Y: chipBarY + 3, Width: cw, Height: 19}

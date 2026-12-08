@@ -2,6 +2,7 @@ package shortcuts
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 )
 
@@ -40,13 +41,13 @@ func Presets() []Preset {
 				MultiSelectAll:     {Primary | Shift, "L"},
 				"Duplicate Line":   {Alt | Shift, "Down"},
 				"Delete Line":      {Primary | Shift, "K"},
-				"Go to Line...":    {Control, "G"},
+				"Go to Line...":    {Primary, "G"},
 				"Format Document":  {Alt | Shift, "F"},
 				"Find in Files...": {Primary | Shift, "F"},
 				CommandPalette:     {Primary | Shift, "P"},
 				QuickSwitcher:      {Primary, "P"},
 				"Word Wrap":        {Alt, "Z"},
-				"Split View":       {Primary, "2"},
+				"Split View":       {Primary | Alt, "2"},
 			},
 		},
 		{
@@ -148,11 +149,23 @@ func (registry *Registry) ApplyPreset(presetID string) (applied int, cleared []s
 		if !exists || cmd.Fixed || !chord.Valid() {
 			continue
 		}
-		if owner := registry.Lookup(chord); owner != "" && owner != id {
-			if registry.IsFixed(owner) {
-				continue
+		blocked := false
+		for _, key := range physicalVariants(chord) {
+			if owner := registry.Lookup(key); owner != "" && owner != id {
+				if registry.isOptionalAlias(owner, key) {
+					continue
+				}
+				if registry.IsFixed(owner) {
+					blocked = true
+					break
+				}
+				if !slices.Contains(cleared, owner) {
+					cleared = append(cleared, owner)
+				}
 			}
-			cleared = append(cleared, owner)
+		}
+		if blocked {
+			continue
 		}
 		if rerr := registry.ReplaceConflict(id, chord); rerr != nil {
 			continue

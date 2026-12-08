@@ -90,6 +90,9 @@ func (registry *Registry) ReplaceConflict(id string, binding Chord) error {
 	maps.Copy(candidate, registry.overrides)
 	for _, key := range physicalVariants(binding) {
 		if other := registry.Lookup(key); other != "" && other != id {
+			if registry.isOptionalAlias(other, key) {
+				continue
+			}
 			if registry.commands[other].Fixed {
 				return fmt.Errorf("%s is handled by native text input", registry.commands[other].Name)
 			}

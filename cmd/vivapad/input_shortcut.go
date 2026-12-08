@@ -2,6 +2,19 @@ package main
 
 import "github.com/vivaui/viva/gfx"
 
+func isByteRangeTarget(target gfx.ID) bool {
+	return target == byteRangePanelID ||
+		target == byteRangeHeaderCloseID ||
+		target == byteRangeStartID ||
+		target == byteRangeEndID ||
+		target == byteRangeDownID ||
+		target == byteRangeUpID ||
+		target == byteRangeWrapID ||
+		target == byteRangeFindID ||
+		target == byteRangeCloseID ||
+		target.Scope() == byteRangeModeScope
+}
+
 func (state *model) handleShortcut(event gfx.KeyEvent) gfx.EventResult {
 	if result, handled := state.largeCompositionKey(event); handled {
 		return result
@@ -59,7 +72,10 @@ func (state *model) handleShortcut(event gfx.KeyEvent) gfx.EventResult {
 	if state.saveSessionOptionsOpen {
 		return gfx.EventResult{Handled: true}
 	}
-	if state.byteRangeOpen && event.Target == byteRangePanelID {
+	if state.byteRangeOpen && isByteRangeTarget(event.Target) {
+		if event.Target == byteRangeStartID || event.Target == byteRangeEndID {
+			return gfx.EventResult{}
+		}
 		return gfx.EventResult{Handled: true}
 	}
 	if state.columnDialogOpen {
@@ -95,7 +111,17 @@ func (state *model) handleShortcut(event gfx.KeyEvent) gfx.EventResult {
 		}
 		return gfx.EventResult{Handled: true}
 	}
-	if state.summaryOpen || state.helpMode != noHelp || state.feedback.open || state.onboarding.open || (state.localHistoryUI != nil && state.localHistoryUI.open) || (state.draftTrashUI != nil && state.draftTrashUI.open) {
+	if state.snippetsUI != nil && state.snippetsUI.open {
+		if state.snippetFieldTarget(event.Target) != nil {
+			return gfx.EventResult{}
+		}
+		return gfx.EventResult{Handled: true}
+	}
+	if state.summaryOpen || state.helpMode != noHelp || state.feedback.open || state.onboarding.open ||
+		state.sharePackUI.open || (state.logMergeUI != nil && state.logMergeUI.open) ||
+		(state.extensions != nil && state.extensions.open) ||
+		(state.localHistoryUI != nil && state.localHistoryUI.open) ||
+		(state.draftTrashUI != nil && state.draftTrashUI.open) {
 		return gfx.EventResult{Handled: true}
 	}
 	if state.webSearchOpen {
