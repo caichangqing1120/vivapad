@@ -25,13 +25,22 @@ type searchEngineCache struct {
 	large         bool
 	engine        string
 	err           error
-	previewBefore string
-	previewAfter  string
-	previewOK     bool
+	previewBefore    string
+	previewAfter     string
+	previewOK        bool
+	replaceCollapsed bool
+}
+
+func (state *model) searchReplaceCollapsed() bool {
+	return state.searchEngineCache.replaceCollapsed
+}
+
+func (state *model) setSearchReplaceCollapsed(collapsed bool) {
+	state.searchEngineCache.replaceCollapsed = collapsed
 }
 
 func (state *model) searchHasLiteralReplacePreview() bool {
-	if state.searchOptions.Regex || state.query.String() == "" || state.replacement.String() == "" {
+	if state.searchReplaceCollapsed() || state.searchOptions.Regex || state.query.String() == "" || state.replacement.String() == "" {
 		return false
 	}
 	doc := state.space.Current()
@@ -58,14 +67,20 @@ func (state *model) handleSearchFieldOptionChord(event gfx.KeyEvent) (gfx.EventR
 	return gfx.EventResult{}, false
 }
 
+const searchReplaceRowHeight float32 = 28
+
 func (state *model) searchPanelHeight() float32 {
+	base := searchHeight
+	if state.searchReplaceCollapsed() {
+		base -= searchReplaceRowHeight
+	}
 	if state.searchOptions.Regex || strings.HasPrefix(state.notice, "error parsing regexp:") || strings.HasPrefix(state.notice, "PCRE syntax is not supported") || state.notice == document.ErrPCREUnavailable.Error() {
-		return searchHeight + 56
+		return base + 56
 	}
 	if state.searchHasLiteralReplacePreview() {
-		return searchHeight + 28
+		return base + 28
 	}
-	return searchHeight
+	return base
 }
 
 // The editor's immutable text snapshot and LF revision form the document
@@ -103,6 +118,7 @@ func (state *model) refreshSearchEngineCache() {
 		query: query, replacement: repl, selStart: selStart, options: state.searchOptions,
 		light: light, large: large, engine: engine, err: err,
 		previewBefore: pBefore, previewAfter: pAfter, previewOK: pOK,
+		replaceCollapsed: previous.replaceCollapsed,
 	}
 }
 

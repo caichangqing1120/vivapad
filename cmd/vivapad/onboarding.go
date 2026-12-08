@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 	"strings"
 
@@ -18,6 +19,8 @@ var (
 	onboardingImportNppID   = tree.ID(page, "onboarding-import-npp")
 	onboardingInstallCLIID  = tree.ID(page, "onboarding-install-cli")
 	onboardingImportThemeID = tree.ID(page, "onboarding-import-theme")
+	onboardingTipOpenID     = tree.ID(page, "onboarding-tip-open")
+	onboardingTipDismissID  = tree.ID(page, "onboarding-tip-dismiss")
 	onboardingKeymapScope   = tree.Sub(page, tree.Name("onboarding-keymap"))
 	onboardingThemeScope    = tree.Sub(page, tree.Name("onboarding-theme"))
 )
@@ -26,6 +29,9 @@ type onboardingState struct {
 	open         bool
 	activeKeymap string
 	activeTheme  string
+	tipChecked   bool
+	tipEligible  bool
+	tipDismissed bool
 }
 
 func (state *model) openOnboardingDialog() {
@@ -35,8 +41,100 @@ func (state *model) openOnboardingDialog() {
 		km = "notepad++"
 	}
 	th := state.currentThemeDisplayName()
-	state.onboarding = onboardingState{open: true, activeKeymap: km, activeTheme: th}
+	state.onboarding.open = true
+	state.onboarding.activeKeymap = km
+	state.onboarding.activeTheme = th
+	state.onboarding.tipDismissed = true
 	state.invalidator.Invalidate()
+}
+
+func (state *model) dismissFirstRunOnboardingTip() {
+	state.onboarding.tipDismissed = true
+	if state.preferencesPath != "" {
+		_ = state.savePreferences()
+	}
+	state.invalidator.Invalidate()
+}
+
+func (state *model) shouldShowFirstRunOnboardingTip() bool {
+	if state.onboarding.open || state.onboarding.tipDismissed || state.distractionFree || state.postIt.active ||
+		state.editorCommandFocusBlocked() || state.searchOpen || state.goToOpen || state.incrementOpen ||
+		state.resultsOpen || state.crashBanner.visible || len(state.activeBottomDocks()) > 0 {
+		return false
+	}
+	if state.space.IsSoleBlankUntitled() {
+		return false
+	}
+	if !state.onboarding.tipChecked {
+		state.onboarding.tipChecked = true
+		if state.preferencesPath != "" {
+			if _, err := os.Stat(state.preferencesPath); os.IsNotExist(err) {
+				state.onboarding.tipEligible = true
+			}
+		}
+	}
+	return state.onboarding.tipEligible && !state.onboarding.tipDismissed
+}
+
+func (state *model) paintFirstRunOnboardingTip(canvas *gfx.Canvas, size gfx.Size) {
+	if !state.shouldShowFirstRunOnboardingTip() || size.Width < 360 || size.Height < 220 {
+		return
+	}
+	palette := state.palette()
+	surface := state.settingsColors()
+	msg := state.tr("New to VivaPad? Pick your keymap & theme in 30s.", "首次使用 VivaPad？30 秒挑选快捷键预设与配色主题。")
+	actionLabel := state.tr("Quick Setup", "快速上手")
+	dismissLabel := state.tr("Dismiss quick setup tip", "关闭快速上手提示")
+
+	msgSize := state.interfaceSize(11.5)
+	btnSize := state.interfaceSize(11)
+	actionW := max(72, canvas.TextWidthWeight(actionLabel, btnSize, gfx.WeightMedium)+18)
+	const closeW = float32(22)
+	const barH = float32(36)
+	const padX = float32(12)
+	maxBarW := min(float32(520), size.Width-24)
+	idealW := padX + 14 + canvas.TextWidth(msg, msgSize) + 12 + actionW + 6 + closeW + padX
+	barW := min(maxBarW, max(260, idealW))
+	x := max(12, size.Width-barW-14)
+	y := max(12, size.Height-statusHeight-barH-10)
+	bar := gfx.Rect{X: x, Y: y, Width: barW, Height: barH}
+
+	canvas.PushLayer(3)
+	defer canvas.PopLayer()
+	canvas.Elevate(bar, 10, gfx.ShadowSM)
+	canvas.RoundedBorder(bar, 10, 1, surface.accentBorder, surface.card)
+
+	dot := gfx.Rect{X: bar.X + padX, Y: bar.Y + (barH-8)/2, Width: 8, Height: 8}
+	canvas.Rounded(dot, 4, surface.accent)
+
+	closeRect := gfx.Rect{X: bar.X + bar.Width - padX - closeW, Y: bar.Y + (barH-closeW)/2, Width: closeW, Height: closeW}
+	actionRect := gfx.Rect{X: closeRect.X - 6 - actionW, Y: bar.Y + (barH-24)/2, Width: actionW, Height: 24}
+
+	textX := dot.X + dot.Width + 8
+	textW := max(40, actionRect.X-textX-8)
+	canvas.Label(canvas.FitLine(msg, msgSize, gfx.WeightRegular, textW),
+		gfx.Rect{X: textX, Y: bar.Y, Width: textW, Height: barH},
+		gfx.TextStyle{Size: msgSize, Color: palette.text})
+
+	actionBg := surface.primaryBg
+	if canvas.Hovered() == onboardingTipOpenID {
+		actionBg = surface.primaryHoverBg
+	}
+	canvas.Rounded(actionRect, 6, actionBg)
+	canvas.LabelCenter(actionLabel, actionRect, gfx.TextStyle{Size: btnSize, Weight: gfx.WeightMedium, Color: surface.primaryText})
+	canvas.HitWithOptions(onboardingTipOpenID, actionRect, actionLabel, gfx.HitOptions{Role: gfx.RoleButton, Cursor: gfx.PointerCursorHand, SkipFocus: true})
+
+	if canvas.Hovered() == onboardingTipDismissID {
+		canvas.Rounded(closeRect, 5, surface.btnHoverBg)
+	}
+	canvas.DrawIcon(closeIcon, centeredIconBounds(closeRect, 12), palette.muted)
+	canvas.HitWithOptions(onboardingTipDismissID, closeRect, dismissLabel, gfx.HitOptions{Role: gfx.RoleButton, Cursor: gfx.PointerCursorHand, SkipFocus: true})
+
+	if canvas.Clicked(onboardingTipOpenID) {
+		state.openOnboardingDialog()
+	} else if canvas.Clicked(onboardingTipDismissID) {
+		state.dismissFirstRunOnboardingTip()
+	}
 }
 
 func (state *model) closeOnboardingDialog() {

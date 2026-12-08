@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/vivaui/viva/app"
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
 	"vivapad/internal/document"
 	"vivapad/internal/largefile"
 	"vivapad/internal/shortcuts"
@@ -326,4 +328,80 @@ func TestLargeOverlayPrimarySaveAndFailure(t *testing.T) {
 		t.Fatalf("failed save lost draft/close gate: %s", state.notice)
 	}
 	checkOverlaySaved(t, doc.Path, "draft base\nexternal\n")
+}
+
+func TestLargeOverlayConciseSummaryCollapsibleDetailsAndButtonOrder(t *testing.T) {
+	state, driver := startDriver(t)
+	_ = openOverlayTab(t, state)
+	state.command(enableLargeEditCommand)
+	if state.overlayEnableDoc == nil {
+		t.Fatal("overlay confirmation dialog did not open")
+	}
+
+	for _, chinese := range []bool{false, true} {
+		state.chineseUI = chinese
+		state.setOverlayDetailsExpanded(false)
+		for _, sz := range []struct{ w, h int }{{1280, 800}, {640, 400}} {
+			if err := driver.Resize(sz.w, sz.h); err != nil {
+				t.Fatal(err)
+			}
+			state.invalidator.Invalidate()
+			if err := driver.Pump(); err != nil {
+				t.Fatal(err)
+			}
+			snap := driver.Snapshot()
+			if !snapshotHasHit(snap, overlayDetailsToggleID) {
+				t.Fatalf("zh=%t %dx%d: missing collapsible details toggle", chinese, sz.w, sz.h)
+			}
+			// Collapsed by default: technical 64 MiB bullet should be hidden.
+			if searchUIContains(driver, "64 MiB") {
+				t.Fatalf("zh=%t %dx%d: technical details should start collapsed", chinese, sz.w, sz.h)
+			}
+			// Secondary (Cancel) on LEFT, Primary (Enable Editing) on RIGHT.
+			var cancelRect, enableRect gfx.Rect
+			for _, hit := range snap.Hits {
+				switch hit.ID {
+				case overlayCancelID:
+					cancelRect = hit.Bounds
+				case overlayEnableID:
+					enableRect = hit.Bounds
+				}
+			}
+			if cancelRect.Width == 0 || enableRect.Width == 0 {
+				t.Fatalf("missing cancel/enable buttons: cancel=%+v enable=%+v", cancelRect, enableRect)
+			}
+			if !(cancelRect.X+cancelRect.Width < enableRect.X) {
+				t.Fatalf("expected Cancel on left of Enable Editing: cancel=%+v enable=%+v", cancelRect, enableRect)
+			}
+			if problems := headless.CheckLayout(snap); len(problems) != 0 {
+				t.Fatalf("collapsed large overlay layout zh=%t %dx%d: %+v", chinese, sz.w, sz.h, problems)
+			}
+		}
+
+		// Expand technical details and verify layout at both sizes.
+		clickID(t, driver, overlayDetailsToggleID)
+		if !state.overlayDetailsExpanded() {
+			t.Fatal("clicking details toggle did not expand technical details")
+		}
+		if !searchUIContains(driver, "64 MiB") {
+			t.Fatal("expanded technical details missing 64 MiB limit info")
+		}
+		for _, sz := range []struct{ w, h int }{{1280, 800}, {640, 400}} {
+			if err := driver.Resize(sz.w, sz.h); err != nil {
+				t.Fatal(err)
+			}
+			state.invalidator.Invalidate()
+			if err := driver.Pump(); err != nil {
+				t.Fatal(err)
+			}
+			if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
+				t.Fatalf("expanded large overlay layout zh=%t %dx%d: %+v", chinese, sz.w, sz.h, problems)
+			}
+		}
+	}
+
+	clickID(t, driver, overlayCancelID)
+	if state.overlayDetailsExpanded() {
+		t.Fatal("canceling overlay dialog did not reset details expanded state")
+	}
 }

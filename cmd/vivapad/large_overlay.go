@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"sync"
 	"vivapad/internal/crashguard"
 
 	"github.com/vivaui/viva/gfx"
@@ -13,12 +14,32 @@ import (
 const enableLargeEditCommand = "Enable Large File Editing"
 
 var (
-	overlayPanelID       = tree.ID(page, "large-overlay-panel")
-	overlayHeaderCloseID = tree.ID(page, "large-overlay-header-close")
-	overlayEnableID      = tree.ID(page, "large-overlay-enable")
-	overlayCancelID      = tree.ID(page, "large-overlay-cancel")
-	overlayBackdrop      = tree.ID(page, "large-overlay-backdrop")
+	overlayPanelID         = tree.ID(page, "large-overlay-panel")
+	overlayHeaderCloseID   = tree.ID(page, "large-overlay-header-close")
+	overlayDetailsToggleID = tree.ID(page, "large-overlay-details-toggle")
+	overlayEnableID        = tree.ID(page, "large-overlay-enable")
+	overlayCancelID        = tree.ID(page, "large-overlay-cancel")
+	overlayBackdrop        = tree.ID(page, "large-overlay-backdrop")
+
+	overlayDetailsMu    sync.Mutex
+	overlayDetailsState = map[*model]bool{}
 )
+
+func (state *model) overlayDetailsExpanded() bool {
+	overlayDetailsMu.Lock()
+	defer overlayDetailsMu.Unlock()
+	return overlayDetailsState[state]
+}
+
+func (state *model) setOverlayDetailsExpanded(expanded bool) {
+	overlayDetailsMu.Lock()
+	defer overlayDetailsMu.Unlock()
+	if expanded {
+		overlayDetailsState[state] = true
+	} else {
+		delete(overlayDetailsState, state)
+	}
+}
 
 type overlaySaveJob struct {
 	doc        *document.Document
@@ -60,6 +81,7 @@ func (state *model) requestOverlayEditIndexed(doc *document.Document, progress l
 		return
 	}
 	state.overlayEnableDoc = doc
+	state.setOverlayDetailsExpanded(false)
 	state.invalidator.Invalidate()
 }
 
@@ -73,6 +95,7 @@ func (state *model) confirmOverlayEdit() {
 func (state *model) confirmOverlayEditIndexed(progress largefile.Progress) {
 	doc := state.overlayEnableDoc
 	state.overlayEnableDoc = nil
+	state.setOverlayDetailsExpanded(false)
 	if state.documentIndex(doc) < 0 || !state.canEnableOverlay(doc) {
 		state.notice = document.ErrLargeFileReadOnly.Error()
 		return
@@ -157,6 +180,7 @@ func (state *model) cancelOverlayDialog() {
 		return
 	}
 	state.overlayEnableDoc = nil
+	state.setOverlayDetailsExpanded(false)
 	if job := state.largeSave; job != nil {
 		job.closeAfter, job.saveAll = false, false
 		job.cancel()
@@ -220,6 +244,7 @@ func (state *model) paintOverlayDialog(canvas *gfx.Canvas, size gfx.Size) {
 		return
 	}
 	if !state.overlayModal() {
+		state.setOverlayDetailsExpanded(false)
 		return
 	}
 	colors := state.palette()
@@ -231,30 +256,62 @@ func (state *model) paintOverlayDialog(canvas *gfx.Canvas, size gfx.Size) {
 	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, gfx.RGBA(0, 0, 0, .28))
 	canvas.HitWithOptions(overlayBackdrop, gfx.Rect{Width: size.Width, Height: size.Height}, state.tr("Large file operation", "大文件操作"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
 	canvas.PushLayer(10)
-	width, height := min(float32(600), size.Width-24), min(float32(356), size.Height-24)
-	if state.largeSave != nil {
-		height = min(float32(210), size.Height-24)
+
+	saving := state.largeSave != nil
+	expanded := !saving && state.overlayDetailsExpanded()
+	width := min(float32(540), size.Width-24)
+	summaryWidth := max(180, width-40)
+	title := state.tr("Enable Large File Editing", "启用大文件编辑")
+	var summaryLines []string
+	var detailItems []string
+	if job := state.largeSave; job != nil {
+		title = state.tr("Saving large file", "正在保存大文件")
+		summaryLines = []string{
+			job.doc.Name,
+			state.tr("Writing and verifying the whole file in the background...", "正在后台流式写入并校验整个文件…"),
+			state.tr("Cancel keeps your edits. A completed save cannot be undone.", "取消将保留修改；已经完成的保存无法撤销。"),
+		}
+	} else {
+		summaryLines = []string{
+			state.tr("Edit this large file directly without loading it all into memory. Unsaved edits stay protected by crash recovery.", "可直接编辑此大文件，无需全部载入内存；未保存的修改会安全暂存并支持异常恢复。"),
+			state.tr("Saving rewrites the file in the background and clears undo history. Cancel to stay in read-only mode.", "保存时会在后台流式重写文件并清空撤销历史；点击取消可继续以只读模式安全浏览。"),
+		}
+		detailItems = []string{
+			state.tr("• Up to 64 MiB of added edits/undo history and 256 MiB crash recovery journal.", "• 覆盖层支持最多 64 MiB 新增修改（含撤销历史），崩溃恢复日志上限 256 MiB。"),
+			state.tr("• Refuses to overwrite if the file changed externally on disk.", "• 若文件在磁盘上被外部程序修改，保存时将自动拦截以防数据丢失。"),
+			state.tr("• Save or discard overlay edits before running streaming Replace All or Save As.", "• 执行全文件流式替换或另存为前，请先保存或放弃当前覆盖层修改。"),
+			state.tr("• Supports direct typing, CJK/Unicode IME preedit, cut/paste, and atomic undo/redo.", "• 支持视口直接键入、多语种输入法预编辑、剪切粘贴及原子撤销重做。"),
+		}
 	}
+
+	summaryFont := state.interfaceSize(12)
+	wrappedSummary := make([]string, 0, 6)
+	for _, para := range summaryLines {
+		wrappedSummary = append(wrappedSummary, canvas.WrapLines(nil, para, summaryFont, gfx.WeightRegular, summaryWidth, 3)...)
+	}
+	const summaryLineH = float32(19)
+	const toggleRowH = float32(26)
+	const detailLineH = float32(17)
+	detailFont := state.interfaceSize(10.5)
+	wrappedDetails := make([]string, 0, 8)
+	if expanded {
+		for _, item := range detailItems {
+			wrappedDetails = append(wrappedDetails, canvas.WrapLines(nil, item, detailFont, gfx.WeightRegular, max(160, summaryWidth-20), 2)...)
+		}
+	}
+	contentH := float32(52) + float32(len(wrappedSummary))*summaryLineH + 10
+	if !saving {
+		contentH += toggleRowH
+		if expanded {
+			contentH += 14 + float32(len(wrappedDetails))*detailLineH
+		}
+	}
+	height := min(max(float32(196), contentH+52), size.Height-24)
 	x, y := (size.Width-width)/2, (size.Height-height)/2
 	shell := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	canvas.Elevate(shell, 12, gfx.ShadowLG)
 	canvas.RoundedBorder(shell, 12, 1, surface.border, surface.canvas)
-	title := state.tr("Enable Large File Editing", "启用大文件编辑")
-	lines := []string{
-		state.tr("• Supports direct viewport typing, CJK/Unicode IME preedit, paste, cut, and undo/redo.", "• 支持视口直接键入、中文/多语种输入法预编辑与候选框精准跟随、粘贴剪切及撤销重做。"),
-		state.tr("• The piece overlay holds up to 64 MiB of added data (including undo history).", "• 覆盖层最多容纳 64 MiB 新增数据（含撤销历史）。"),
-		state.tr("• Crash recovery journal up to 256 MiB protects committed edits across restarts.", "• 崩溃恢复日志上限 256 MiB，异常退出重启后可自动恢复已提交修改。"),
-		state.tr("• Saving streams and verifies the entire file in background, then clears undo history.", "• 保存将在后台流式重写并校验整个文件，完成后清空撤销历史。"),
-		state.tr("• External file modifications on disk refuse overwrite to prevent data loss.", "• 若文件在磁盘上被外部程序修改，将拒绝覆盖保存以防数据丢失。"),
-		state.tr("• Streaming Replace All and Save As require saving or discarding unsaved overlay edits first.", "• 执行全文件流式替换或另存为前，请先保存或放弃当前未保存的覆盖层修改。"),
-		state.tr("• Each committed keystroke or IME phrase is recorded as one atomic undo step.", "• 每次按键或输入法上屏词组均记录为一步独立原子撤销。"),
-	}
-	if job := state.largeSave; job != nil {
-		title = state.tr("Saving large file", "正在保存大文件")
-		lines = []string{job.doc.Name,
-			state.tr("Writing and verifying the whole file in the background...", "正在后台流式写入并校验整个文件…"),
-			state.tr("Cancel keeps your edits. A completed save cannot be undone.", "取消将保留修改；已经完成的保存无法撤销。")}
-	}
+
 	state.settingsLabel(canvas, title, gfx.Rect{X: x + 20, Y: y + 14, Width: width - 72, Height: 26}, colors.text, 15.5, gfx.WeightSemibold)
 	if state.paintDialogHeaderClose(canvas, overlayHeaderCloseID, gfx.Rect{X: x + width - 44, Y: y + 13, Width: 26, Height: 26}, state.tr("Close", "关闭")) {
 		state.cancelOverlayDialog()
@@ -263,18 +320,71 @@ func (state *model) paintOverlayDialog(canvas *gfx.Canvas, size gfx.Size) {
 		canvas.PopFocusScope()
 		return
 	}
-	rowStep := min(float32(31), max(22, (height-106)/float32(max(1, len(lines)))))
-	for i, line := range lines {
-		state.interfaceLabel(canvas, line, gfx.Rect{X: x + 20, Y: y + 50 + float32(i)*rowStep, Width: width - 40, Height: rowStep}, colors.muted, 11.5)
+
+	curY := y + 50
+	for _, line := range wrappedSummary {
+		if curY+summaryLineH > y+height-50 {
+			break
+		}
+		state.interfaceLabel(canvas, line, gfx.Rect{X: x + 20, Y: curY, Width: summaryWidth, Height: summaryLineH}, colors.text, 12)
+		curY += summaryLineH
 	}
+
+	if !saving {
+		curY += 6
+		toggleLabel := state.tr("Technical details", "查看技术细节")
+		toggleIcon := rightIcon
+		if expanded {
+			toggleLabel = state.tr("Hide technical details", "收起技术细节")
+			toggleIcon = downIcon
+		}
+		toggleW := min(summaryWidth, canvas.TextWidth(toggleLabel, state.interfaceSize(11))+28)
+		toggleRect := gfx.Rect{X: x + 20, Y: curY, Width: toggleW, Height: 22}
+		if canvas.Hovered() == overlayDetailsToggleID {
+			canvas.Rounded(toggleRect, 5, surface.btnHoverBg)
+		}
+		canvas.DrawIcon(toggleIcon, gfx.Rect{X: toggleRect.X + 4, Y: toggleRect.Y + 5, Width: 12, Height: 12}, colors.muted)
+		state.interfaceLabel(canvas, toggleLabel, gfx.Rect{X: toggleRect.X + 18, Y: toggleRect.Y, Width: toggleW - 20, Height: 22}, colors.muted, 11)
+		canvas.HitWithOptions(overlayDetailsToggleID, toggleRect, toggleLabel, gfx.HitOptions{Role: gfx.RoleButton, Expanded: expanded, Cursor: gfx.PointerCursorHand, SkipFocus: true})
+		if canvas.Clicked(overlayDetailsToggleID) {
+			state.setOverlayDetailsExpanded(!expanded)
+			state.invalidator.Invalidate()
+		}
+		curY += toggleRowH
+		if expanded && len(wrappedDetails) > 0 {
+			maxDetailBottom := y + height - 50
+			boxH := min(maxDetailBottom-curY, float32(len(wrappedDetails))*detailLineH+12)
+			if boxH >= detailLineH+8 {
+				detailBox := gfx.Rect{X: x + 20, Y: curY, Width: summaryWidth, Height: boxH}
+				canvas.RoundedBorder(detailBox, 8, 1, surface.border, surface.tile)
+				dy := detailBox.Y + 6
+				for _, line := range wrappedDetails {
+					if dy+detailLineH > detailBox.Y+detailBox.Height-4 {
+						break
+					}
+					state.interfaceLabel(canvas, line, gfx.Rect{X: detailBox.X + 10, Y: dy, Width: detailBox.Width - 20, Height: detailLineH}, colors.muted, 10.5)
+					dy += detailLineH
+				}
+			}
+		}
+	}
+
 	cancelLabel := state.tr("Cancel", "取消")
-	enableLabel := state.tr("Enable", "启用")
+	enableLabel := state.tr("Enable Editing", "启用编辑")
 	cancelW := state.settingsButtonWidth(canvas, cancelLabel)
 	enableW := state.settingsButtonWidth(canvas, enableLabel)
 	footerY := y + height - 42
-	cancelRect := gfx.Rect{X: x + width - 20 - cancelW, Y: footerY, Width: cancelW, Height: 28}
-	if state.largeSave == nil {
-		enableRect := gfx.Rect{X: cancelRect.X - 8 - enableW, Y: footerY, Width: enableW, Height: 28}
+	if !saving {
+		// Secondary (Cancel) on the left, Primary (Enable Editing) on the right.
+		enableRect := gfx.Rect{X: x + width - 20 - enableW, Y: footerY, Width: enableW, Height: 28}
+		cancelRect := gfx.Rect{X: enableRect.X - 8 - cancelW, Y: footerY, Width: cancelW, Height: 28}
+		if state.settingsButton(canvas, overlayCancelID, cancelRect, cancelLabel, false) {
+			state.cancelOverlayDialog()
+			canvas.PopLayer()
+			canvas.PopLayer()
+			canvas.PopFocusScope()
+			return
+		}
 		if state.settingsButton(canvas, overlayEnableID, enableRect, enableLabel, true) {
 			state.confirmOverlayEdit()
 			canvas.PopLayer()
@@ -282,13 +392,15 @@ func (state *model) paintOverlayDialog(canvas *gfx.Canvas, size gfx.Size) {
 			canvas.PopFocusScope()
 			return
 		}
-	}
-	if state.settingsButton(canvas, overlayCancelID, cancelRect, cancelLabel, false) {
-		state.cancelOverlayDialog()
-		canvas.PopLayer()
-		canvas.PopLayer()
-		canvas.PopFocusScope()
-		return
+	} else {
+		cancelRect := gfx.Rect{X: x + width - 20 - cancelW, Y: footerY, Width: cancelW, Height: 28}
+		if state.settingsButton(canvas, overlayCancelID, cancelRect, cancelLabel, false) {
+			state.cancelOverlayDialog()
+			canvas.PopLayer()
+			canvas.PopLayer()
+			canvas.PopFocusScope()
+			return
+		}
 	}
 	canvas.PopLayer()
 	canvas.PopLayer()

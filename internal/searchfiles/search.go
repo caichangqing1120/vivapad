@@ -15,6 +15,7 @@ import (
 
 	"github.com/vivaui/viva/text"
 	"vivapad/internal/document"
+	"vivapad/internal/largefile"
 	"vivapad/internal/regexengine"
 )
 
@@ -108,7 +109,7 @@ func find(ctx context.Context, root, query string, search document.SearchOptions
 	if query == "" {
 		return Result{}, fmt.Errorf("enter text to find")
 	}
-	if search.Regex && regexengine.RequiresPCRE(query) {
+	if search.Regex && regexengine.RequiresPCRE(query) && !largefile.IsLineScopedPCRE(query) {
 		return Result{}, regexengine.ErrRE2OnlySearch
 	}
 	if options.Encoding != document.UTF8 && !options.Encoding.IsLegacy() {

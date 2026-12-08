@@ -8,11 +8,15 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"vivapad/internal/document"
+	"vivapad/internal/largefile"
+	"vivapad/internal/regexengine"
 	"vivapad/internal/syntax"
 )
 
 var (
 	filesHeaderCloseID    = tree.ID(page, "files-header-close")
+	filesSheetID          = tree.ID(page, "files-sheet")
+	searchToggleReplaceID = tree.ID(page, "search-toggle-replace")
 	findNewlineBtnID      = tree.ID(page, "find-insert-newline")
 	replaceNewlineBtnID   = tree.ID(page, "replace-insert-newline")
 	replaceFileCheckScope = tree.Sub(page, tree.Name("replace-file-checks"))
@@ -41,23 +45,50 @@ func (state *model) paintSearch(canvas *gfx.Canvas, width, y float32) {
 	card := gfx.Rect{X: 8, Y: y + 4, Width: max(40, width-16), Height: max(32, panelH-8)}
 	canvas.Elevate(card, 9, gfx.ShadowXS)
 	canvas.RoundedBorder(card, 9, 1, surface.border, surface.card)
+	collapsed := state.searchReplaceCollapsed()
 	showNLBtn := width >= 780
 	extraBtnsW := float32(0)
 	if showNLBtn {
 		extraBtnsW = 24
 	}
-	fieldWidth := min(330, max(150, width-404-extraBtnsW))
+	fieldWidth := min(330, max(136, width-426-extraBtnsW))
 	fieldTheme := state.uiTheme()
 	fieldTheme.Metrics.ControlHeight, fieldTheme.Metrics.FontSizeM, fieldTheme.Metrics.RadiusControl = 26, 12, 6
 	fieldTheme.Border, fieldTheme.Ring = surface.btnBorder, palette.accent
 	fieldTheme.Background, fieldTheme.Foreground = palette.inputBackground, palette.text
+
+	toggleRect := gfx.Rect{X: 12, Y: y + 7, Width: 20, Height: 25}
+	toggleBg := surface.btnBg
+	if canvas.Hovered() == searchToggleReplaceID {
+		toggleBg = surface.btnHoverBg
+	}
+	canvas.RoundedBorder(toggleRect, 5, 1, surface.btnBorder, toggleBg)
+	toggleIcon := downIcon
+	toggleLabel := state.tr("Hide Replace", "收起替换行")
+	if collapsed {
+		toggleIcon = rightIcon
+		toggleLabel = state.tr("Show Replace", "展开替换行")
+	}
+	canvas.DrawIcon(toggleIcon, centeredIconBounds(toggleRect, 12), palette.muted)
+	canvas.HitWithOptions(searchToggleReplaceID, toggleRect, toggleLabel, gfx.HitOptions{
+		Role: gfx.RoleButton, Expanded: !collapsed, Hint: toggleLabel, SkipFocus: true,
+	})
+	if canvas.Clicked(searchToggleReplaceID) {
+		state.setSearchReplaceCollapsed(!collapsed)
+		collapsed = state.searchReplaceCollapsed()
+		if !collapsed && state.query.String() != "" {
+			canvas.RequestFocus(replacementID)
+		}
+	}
+
+	const labelX, labelW, inputX = float32(36), float32(56), float32(92)
 	paintField := func(id, histID, nlID gfx.ID, histKind searchPopoverKind, editor *text.Editor, row float32, label, histHint string) {
 		label = state.preferenceText(label)
-		state.interfaceLabel(canvas, label, gfx.Rect{X: 14, Y: y + row, Width: 56, Height: 26}, palette.text, 12)
-		components.PaintInput(canvas, fieldTheme, gfx.Rect{X: 70, Y: y + row, Width: fieldWidth, Height: 25}, components.InputSnapshot{
+		state.interfaceLabel(canvas, label, gfx.Rect{X: labelX, Y: y + row, Width: labelW, Height: 26}, palette.text, 12)
+		components.PaintInput(canvas, fieldTheme, gfx.Rect{X: inputX, Y: y + row, Width: fieldWidth, Height: 25}, components.InputSnapshot{
 			ID: id, Label: label, Value: editor.String(), PlatformEditing: canvas.Focused() == id,
 		})
-		hx := 72 + fieldWidth
+		hx := inputX + fieldWidth + 2
 		if showNLBtn {
 			nlRect := gfx.Rect{X: hx, Y: y + row, Width: 22, Height: 25}
 			bg := surface.btnBg
@@ -80,12 +111,15 @@ func (state *model) paintSearch(canvas *gfx.Canvas, width, y float32) {
 		state.paintSearchHistoryButton(canvas, histID, histKind, gfx.Rect{X: hx, Y: y + row, Width: 22, Height: 25}, histHint)
 	}
 	paintField(queryID, findHistoryBtnID, findNewlineBtnID, searchPopoverFindHistory, state.query, 7, "Find:", state.tr("Find History", "查找历史"))
-	paintField(replacementID, replaceHistoryBtnID, replaceNewlineBtnID, searchPopoverReplaceHistory, state.replacement, 35, "Replace:", state.tr("Replace History", "替换历史"))
+	if !collapsed {
+		paintField(replacementID, replaceHistoryBtnID, replaceNewlineBtnID, searchPopoverReplaceHistory, state.replacement, 35, "Replace:", state.tr("Replace History", "替换历史"))
+	}
 	if state.searchFocusPending {
 		canvas.RequestFocus(queryID)
 		state.searchFocusPending = false
 	}
-	x := 100 + fieldWidth + extraBtnsW
+	actionBaseX := inputX + fieldWidth + 30 + extraBtnsW
+	x := actionBaseX
 	searchAction := func(id gfx.ID, label string, top float32, buttonWidth float32, primary bool) bool {
 		label = state.preferenceText(label)
 		bounds := gfx.Rect{X: x, Y: y + top, Width: buttonWidth, Height: 25}
@@ -131,57 +165,65 @@ func (state *model) paintSearch(canvas *gfx.Canvas, width, y float32) {
 			canvas.LabelCenter(canvas.FitLine(countText, 11, gfx.WeightRegular, badgeWidth-8), badgeBounds, gfx.TextStyle{Size: 11, Color: countColor})
 		}
 	}
-	x = 100 + fieldWidth + extraBtnsW
-	if searchAction(replaceID, "Replace", 35, 70, false) {
-		state.recordFindHistory(state.query.String())
-		state.recordReplaceHistory(state.replacement.String())
-		doc := state.space.Current()
-		if doc.LargeFile() != nil {
-			state.prepareLargeReplace(true)
-		} else if state.isReadOnly(doc) {
-			state.notice = "Read-only document"
-		} else {
-			state.bookmarkLines(doc)
-			replaced, _, err := doc.ReplaceCurrentWithEdit(state.query.String(), state.replacement.String(), state.searchOptions)
-			state.bookmarkLines(doc)
-			if err != nil {
-				state.notice = err.Error()
-			} else if !replaced {
-				state.find(false)
+	if !collapsed {
+		x = actionBaseX
+		if searchAction(replaceID, "Replace", 35, 70, false) {
+			state.recordFindHistory(state.query.String())
+			state.recordReplaceHistory(state.replacement.String())
+			doc := state.space.Current()
+			if doc.LargeFile() != nil {
+				state.prepareLargeReplace(true)
+			} else if state.isReadOnly(doc) {
+				state.notice = "Read-only document"
+			} else {
+				state.bookmarkLines(doc)
+				replaced, _, err := doc.ReplaceCurrentWithEdit(state.query.String(), state.replacement.String(), state.searchOptions)
+				state.bookmarkLines(doc)
+				if err != nil {
+					state.notice = err.Error()
+				} else if !replaced {
+					state.find(false)
+				}
 			}
 		}
-	}
-	if searchAction(replaceAllID, "Replace All", 35, 87, false) {
-		state.recordFindHistory(state.query.String())
-		state.recordReplaceHistory(state.replacement.String())
-		doc := state.space.Current()
-		if doc.LargeFile() != nil {
-			if state.searchInSelection {
-				state.notice = "Selection replacement is not supported in large files"
+		if searchAction(replaceAllID, "Replace All", 35, 87, false) {
+			state.recordFindHistory(state.query.String())
+			state.recordReplaceHistory(state.replacement.String())
+			doc := state.space.Current()
+			if doc.LargeFile() != nil {
+				if state.searchInSelection {
+					state.notice = "Selection replacement is not supported in large files"
+				} else {
+					state.prepareLargeReplace(false)
+				}
+			} else if state.isReadOnly(doc) {
+				state.notice = "Read-only document"
 			} else {
-				state.prepareLargeReplace(false)
-			}
-		} else if state.isReadOnly(doc) {
-			state.notice = "Read-only document"
-		} else {
-			state.bookmarkLines(doc)
-			var count int
-			var err error
-			if state.searchInSelection {
-				count, err = doc.ReplaceAllInSelectionWith(state.query.String(), state.replacement.String(), state.searchOptions)
-			} else {
-				count, _, err = doc.ReplaceAllWithEdits(state.query.String(), state.replacement.String(), state.searchOptions)
-			}
-			state.bookmarkLines(doc)
-			if err != nil {
-				state.notice = err.Error()
-			} else {
-				state.notice = fmt.Sprintf("Replaced %d occurrence(s)", count)
+				state.bookmarkLines(doc)
+				var count int
+				var err error
+				if state.searchInSelection {
+					count, err = doc.ReplaceAllInSelectionWith(state.query.String(), state.replacement.String(), state.searchOptions)
+				} else {
+					count, _, err = doc.ReplaceAllWithEdits(state.query.String(), state.replacement.String(), state.searchOptions)
+				}
+				state.bookmarkLines(doc)
+				if err != nil {
+					state.notice = err.Error()
+				} else {
+					state.notice = fmt.Sprintf("Replaced %d occurrence(s)", count)
+				}
 			}
 		}
+		if searchAction(replaceOpenID, "Replace Open", 35, 88, false) {
+			state.replaceAllOpenDocuments()
+		}
 	}
-	if searchAction(replaceOpenID, "Replace Open", 35, 88, false) {
-		state.replaceAllOpenDocuments()
+	optionY := y + 63
+	guidanceY := y
+	if collapsed {
+		optionY -= searchReplaceRowHeight
+		guidanceY -= searchReplaceRowHeight
 	}
 	options := []struct {
 		id      gfx.ID
@@ -196,15 +238,15 @@ func (state *model) paintSearch(canvas *gfx.Canvas, width, y float32) {
 	}
 	for _, option := range options {
 		label := state.preferenceText(option.label)
-		box := gfx.Rect{X: option.x, Y: y + 67, Width: 14, Height: 14}
+		box := gfx.Rect{X: option.x, Y: optionY + 4, Width: 14, Height: 14}
 		state.paintModernCheckbox(canvas, palette, box, *option.checked)
-		state.interfaceLabel(canvas, label, gfx.Rect{X: option.x + 20, Y: y + 63, Width: option.span - 20, Height: 22}, palette.text, 11)
-		canvas.HitWithOptions(option.id, gfx.Rect{X: option.x, Y: y + 63, Width: option.span, Height: 22}, label, gfx.HitOptions{Role: gfx.RoleCheckbox, Checked: *option.checked})
+		state.interfaceLabel(canvas, label, gfx.Rect{X: option.x + 20, Y: optionY, Width: option.span - 20, Height: 22}, palette.text, 11)
+		canvas.HitWithOptions(option.id, gfx.Rect{X: option.x, Y: optionY, Width: option.span, Height: 22}, label, gfx.HitOptions{Role: gfx.RoleCheckbox, Checked: *option.checked})
 		if canvas.Clicked(option.id) {
 			*option.checked = !*option.checked
 		}
 	}
-	state.paintSearchGuidance(canvas, width, y)
+	state.paintSearchGuidance(canvas, width, guidanceY)
 	closeBounds := gfx.Rect{X: width - 29, Y: y + 6, Width: 22, Height: 22}
 	canvas.DrawIcon(closeIcon, controlIconBounds(closeBounds), palette.muted)
 	if hitButton(canvas, searchCloseID, closeBounds, state.preferenceText("Close search")) {
@@ -244,9 +286,8 @@ func (state *model) paintFilesDialog(canvas *gfx.Canvas, size gfx.Size) {
 	palette := state.palette()
 	surface := state.settingsColors()
 	canvas.SetEscapeTarget(filesCancelID)
-	canvas.PushLayer(5)
-	// Backdrop-free non-blocking sheet: keep live code editor fully visible without darkening!
-	canvas.HitWithOptions(filesBackdropID, gfx.Rect{Width: size.Width, Height: size.Height}, state.preferenceText("Find in Files dialog"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
+	// True modeless floating window: do not register a fullscreen backdrop so the
+	// user can continue clicking and scrolling the editor behind/around the dialog.
 	canvas.PushLayer(6)
 	width, height, shift := min(560, size.Width-32), float32(346), float32(0)
 	if size.Width >= 920 {
@@ -267,11 +308,11 @@ func (state *model) paintFilesDialog(canvas *gfx.Canvas, size gfx.Size) {
 	shell := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	canvas.Elevate(shell, 12, gfx.ShadowLG)
 	canvas.RoundedBorder(shell, 12, 1, surface.accentBorder, surface.canvas)
+	canvas.HitWithOptions(filesSheetID, shell, state.preferenceText(title), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
 	state.settingsLabel(canvas, state.preferenceText(title), gfx.Rect{X: x + 18, Y: y + 12, Width: width - 68, Height: 26}, palette.text, 15, gfx.WeightSemibold)
 	if state.paintDialogHeaderClose(canvas, filesHeaderCloseID, gfx.Rect{X: x + width - 42, Y: y + 12, Width: 26, Height: 26}, state.tr("Close", "关闭")) {
 		state.cancelFilesDialog()
 		canvas.RequestFocus(state.commandEditorFocusID())
-		canvas.PopLayer()
 		canvas.PopLayer()
 		return
 	}
@@ -344,10 +385,22 @@ func (state *model) paintFilesDialog(canvas *gfx.Canvas, size gfx.Size) {
 	checkbox(wholeWordID, "Whole word", &state.searchOptions.WholeWord, x+136, y+215+shift, 116)
 	checkbox(regexID, "Regular expression", &state.searchOptions.Regex, x+260, y+215+shift, 157)
 	if state.searchOptions.Regex && state.query.String() != "" {
+		q := state.query.String()
+		badgeText := "RE2"
+		badgeHint := state.tr("RE2 regex engine", "RE2 正则引擎")
+		if regexengine.RequiresPCRE(q) {
+			if largefile.IsLineScopedPCRE(q) {
+				badgeText = "PCRE"
+				badgeHint = state.tr("Line-scoped PCRE enabled", "已启用行级 PCRE 正则")
+			} else {
+				badgeText = "RE2 Only"
+				badgeHint = state.preferenceText("Directory search supports RE2 only")
+			}
+		}
 		bounds := gfx.Rect{X: x + width - 102, Y: y + 219 + shift, Width: 84, Height: 20}
 		canvas.Rounded(bounds, 10, surface.accentSoft)
-		canvas.LabelCenter("RE2 Only", bounds, gfx.TextStyle{Size: 10.5, Weight: gfx.WeightSemibold, Color: surface.accent})
-		canvas.HitWithOptions(searchEngineBadgeID, bounds, "RE2 Only", gfx.HitOptions{SkipFocus: true, Hint: state.preferenceText("Directory search supports RE2 only")})
+		canvas.LabelCenter(badgeText, bounds, gfx.TextStyle{Size: 10.5, Weight: gfx.WeightSemibold, Color: surface.accent})
+		canvas.HitWithOptions(searchEngineBadgeID, bounds, badgeText, gfx.HitOptions{SkipFocus: true, Hint: badgeHint})
 	}
 	if state.filesSearching {
 		state.interfaceLabel(canvas, state.preferenceText("Working..."), gfx.Rect{X: x + 18, Y: y + 304 + shift, Width: 160, Height: 26}, palette.muted, 12)
@@ -370,7 +423,6 @@ func (state *model) paintFilesDialog(canvas *gfx.Canvas, size gfx.Size) {
 		state.cancelFilesDialog()
 		canvas.RequestFocus(state.commandEditorFocusID())
 	}
-	canvas.PopLayer()
 	canvas.PopLayer()
 }
 

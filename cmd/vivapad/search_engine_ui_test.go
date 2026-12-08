@@ -229,10 +229,17 @@ func TestDirectoryPCREErrorReachesDialogInBothLanguages(t *testing.T) {
 			state.command("Find in Files...")
 			state.filesReplaceMode = replacing
 			state.filesRoot = text.NewEditor(".")
+			// Line-scoped PCRE displays "PCRE" badge in Find in Files dialog.
 			state.query = text.NewEditor(`(?=a)a`)
 			if err := driver.Resize(640, 400); err != nil {
 				t.Fatal(err)
 			}
+			pumpSearchUI(t, state, driver)
+			if !searchUIContains(driver, "PCRE") {
+				t.Fatal("dialog omitted PCRE badge for line-scoped PCRE query")
+			}
+			// Multiline PCRE displays "RE2 Only" badge and returns ErrRE2OnlySearch.
+			state.query = text.NewEditor(`(?s)(?=a)a`)
 			pumpSearchUI(t, state, driver)
 			if replacing {
 				clickID(t, driver, replacePreviewID)

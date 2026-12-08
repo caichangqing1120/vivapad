@@ -94,12 +94,23 @@ func (state *model) paintEmptyEditorWatermark(canvas *gfx.Canvas, bounds gfx.Rec
 	}
 	gridH := tileH*2 + tileGap
 	panelHeight := padY*2 + headerH + 8 + gridH + recentH
+	// Visually center the launchpad card inside the editor viewport.
+	// The 2-column action grid has a 10px center gutter so centering keeps the
+	// editor midpoint free of clickable tiles; only nudge if the full-width
+	// recent-files section would intersect the editor vertical midpoint.
 	startX := bounds.X + (bounds.Width-panelWidth)/2
 	startY := bounds.Y + max(20, (bounds.Height-panelHeight)/2)
 	if recentCount > 0 {
-		// Ensure entire card ends safely above editor center Y.
-		maxStart := bounds.Y + bounds.Height/2 - panelHeight - 18
-		startY = min(startY, max(bounds.Y+16, maxStart))
+		editorMidY := bounds.Y + bounds.Height/2
+		recentTopOffset := padY + headerH + 8 + gridH + 10
+		if startY+recentTopOffset <= editorMidY+4 && startY+panelHeight >= editorMidY-4 {
+			shiftedDown := editorMidY + 6 - recentTopOffset
+			if shiftedDown+panelHeight <= bounds.Y+bounds.Height-16 {
+				startY = shiftedDown
+			} else {
+				startY = max(bounds.Y+16, editorMidY-panelHeight-8)
+			}
+		}
 	}
 	if startY+panelHeight > bounds.Y+bounds.Height-16 {
 		return

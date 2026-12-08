@@ -9,6 +9,22 @@ import (
 	"vivapad/internal/syntax"
 )
 
+var (
+	csvTableIcon = gfx.Icon{ViewBox: 24, Stroke: 1.9, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(3, 5), gfx.LineTo(21, 5), gfx.LineTo(21, 19), gfx.LineTo(3, 19), gfx.ClosePath(),
+		gfx.MoveTo(3, 10), gfx.LineTo(21, 10),
+		gfx.MoveTo(3, 14.5), gfx.LineTo(21, 14.5),
+		gfx.MoveTo(9.5, 5), gfx.LineTo(9.5, 19),
+		gfx.MoveTo(15.5, 5), gfx.LineTo(15.5, 19),
+	}}
+	outlineTreeIcon = gfx.Icon{ViewBox: 24, Stroke: 1.9, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(4, 6), gfx.LineTo(20, 6),
+		gfx.MoveTo(6, 10), gfx.LineTo(6, 18),
+		gfx.MoveTo(6, 12), gfx.LineTo(9, 12), gfx.MoveTo(11.5, 12), gfx.LineTo(20, 12),
+		gfx.MoveTo(6, 18), gfx.LineTo(9, 18), gfx.MoveTo(11.5, 18), gfx.LineTo(17.5, 18),
+	}}
+)
+
 func (state *model) paintToolbar(canvas *gfx.Canvas, width float32) {
 	palette := state.palette()
 	y := state.toolbarTopY()
@@ -37,9 +53,9 @@ func (state *model) paintToolbar(canvas *gfx.Canvas, width float32) {
 		case lang == ".md" || ext == ".md" || ext == ".markdown":
 			ctxBtn = &toolbarToggleItem{toolbarContextModeID, eyeIcon, state.tr("Toggle Markdown Preview", "切换 Markdown 实时预览"), markdownPreviewCommand, state.markdownPreviewOpen}
 		case lang == ".csv" || ext == ".csv" || ext == ".tsv" || ext == ".jsonl" || ext == ".ndjson" || state.isCSVTableActive(curDoc):
-			ctxBtn = &toolbarToggleItem{toolbarContextModeID, codeIcon, state.tr("Toggle CSV Table View", "切换 CSV 表格视图"), csvTableCommand, state.isCSVTableActive(curDoc)}
+			ctxBtn = &toolbarToggleItem{toolbarContextModeID, csvTableIcon, state.tr("Toggle CSV Table View", "切换 CSV 表格视图"), csvTableCommand, state.isCSVTableActive(curDoc)}
 		case lang == ".json" || lang == ".json5" || lang == ".yaml" || lang == ".xml":
-			ctxBtn = &toolbarToggleItem{toolbarContextModeID, codeIcon, state.tr("Toggle Outline Panel", "切换结构大纲面板"), outlinePanelCommand, state.outlineVisible}
+			ctxBtn = &toolbarToggleItem{toolbarContextModeID, outlineTreeIcon, state.tr("Toggle Outline Panel", "切换结构大纲面板"), outlinePanelCommand, state.outlineVisible}
 		}
 	}
 	extraRight := 0
@@ -52,30 +68,35 @@ func (state *model) paintToolbar(canvas *gfx.Canvas, width float32) {
 	} else if quickX >= edge {
 		limit = quickX - edge
 	}
-	button := func(id gfx.ID, icon gfx.Icon, label string, enabled bool) bool {
+	button := func(id gfx.ID, icon gfx.Icon, english, chinese string, enabled bool) bool {
 		bounds := gfx.Rect{X: x, Y: btnY, Width: buttonWidth, Height: buttonWidth}
 		x += stride
 		if bounds.X+bounds.Width > limit {
 			return false
 		}
+		label := state.tr(english, chinese)
 		tint := palette.toolbarTint(enabled)
 		selected := id == searchID && state.searchOpen
 		if selected {
 			tint = palette.pin
 		}
-		return palette.toolbarButton(canvas, id, bounds, icon, label, tint, enabled, selected)
+		clicked := palette.toolbarButton(canvas, id, bounds, icon, label, tint, enabled, selected)
+		if canvas.Hovered() == id {
+			state.paintToolbarTooltip(canvas, bounds, label, width)
+		}
+		return clicked
 	}
-	if button(newID, newIcon, "New", true) {
+	if button(newID, newIcon, "New", "新建", true) {
 		state.cancelMacroForCommand()
 		state.showInActivePane(state.space.NewDocument())
 	}
-	if button(openID, openIcon, "Open", true) {
+	if button(openID, openIcon, "Open", "打开", true) {
 		canvas.AfterPaint(func() {
 			state.cancelMacroForCommand()
 			state.openFiles()
 		})
 	}
-	if button(saveID, saveIcon, "Save", true) {
+	if button(saveID, saveIcon, "Save", "保存", true) {
 		canvas.AfterPaint(func() {
 			state.cancelMacroForCommand()
 			state.save(state.space.Active, false)
@@ -97,24 +118,24 @@ func (state *model) paintToolbar(canvas *gfx.Canvas, width float32) {
 		canUndo, canRedo = doc.CanUndo(), doc.CanRedo()
 	}
 	separator()
-	if button(undoID, undoIcon, "Undo", editable && canUndo) {
+	if button(undoID, undoIcon, "Undo", "撤销", editable && canUndo) {
 		state.command("Undo")
 	}
-	if button(redoID, redoIcon, "Redo", editable && canRedo) {
+	if button(redoID, redoIcon, "Redo", "重做", editable && canRedo) {
 		state.command("Redo")
 	}
 	separator()
-	if button(cutID, cutIcon, "Cut", editable) {
+	if button(cutID, cutIcon, "Cut", "剪切", editable) {
 		state.command("Cut")
 	}
-	if button(copyID, copyIcon, "Copy", true) {
+	if button(copyID, copyIcon, "Copy", "复制", true) {
 		state.command("Copy")
 	}
-	if button(pasteID, pasteIcon, "Paste", editable) {
+	if button(pasteID, pasteIcon, "Paste", "粘贴", editable) {
 		state.command("Paste")
 	}
 	separator()
-	if button(searchID, searchIcon, "Find", true) {
+	if button(searchID, searchIcon, "Find", "查找", true) {
 		state.cancelMacroForCommand()
 		state.closeIncrementalSearch()
 		state.markDialogOpen = false
@@ -144,7 +165,7 @@ func (state *model) paintToolbar(canvas *gfx.Canvas, width float32) {
 				state.command(item.command)
 			}
 			if canvas.Hovered() == item.id {
-				state.paintToolbarTooltip(canvas, b, item.label)
+				state.paintToolbarTooltip(canvas, b, item.label, width)
 			}
 			rx += stride
 		}
@@ -185,7 +206,7 @@ func (state *model) paintToolbar(canvas *gfx.Canvas, width float32) {
 			state.command(command)
 		}
 		if canvas.Hovered() == toolbarThemeID {
-			state.paintToolbarTooltip(canvas, bounds, label)
+			state.paintToolbarTooltip(canvas, bounds, label, width)
 		}
 		bounds.X += stride
 		label = state.tr("Preferences", "偏好设置")
@@ -193,19 +214,28 @@ func (state *model) paintToolbar(canvas *gfx.Canvas, width float32) {
 			state.command("Preferences...")
 		}
 		if canvas.Hovered() == toolbarSettingsID {
-			state.paintToolbarTooltip(canvas, bounds, label)
+			state.paintToolbarTooltip(canvas, bounds, label, width)
 		}
 	}
 }
 
-func (state *model) paintToolbarTooltip(canvas *gfx.Canvas, bounds gfx.Rect, label string) {
+func (state *model) paintToolbarTooltip(canvas *gfx.Canvas, bounds gfx.Rect, label string, viewportWidth float32) {
 	if state.editorCommandFocusBlocked() || state.menuOverflowOpen || !state.statusPopup.kind.IsZero() || !canvas.Pressed().IsZero() {
 		return
 	}
 	palette := state.palette()
-	right := bounds.X + bounds.Width
-	width := min(right-8, canvas.TextWidth(label, state.interfaceSize(11))+16)
-	tooltip := gfx.Rect{X: right - width, Y: bounds.Y + bounds.Height + 5, Width: width, Height: 23}
+	tipW := canvas.TextWidth(label, state.interfaceSize(11)) + 16
+	if viewportWidth > 16 {
+		tipW = min(tipW, viewportWidth-16)
+	}
+	tipX := bounds.X + (bounds.Width-tipW)/2
+	if viewportWidth > 0 && tipX+tipW > viewportWidth-8 {
+		tipX = viewportWidth - tipW - 8
+	}
+	if tipX < 8 {
+		tipX = 8
+	}
+	tooltip := gfx.Rect{X: tipX, Y: bounds.Y + bounds.Height + 5, Width: tipW, Height: 23}
 	canvas.PushLayer(4)
 	canvas.RoundedBorder(tooltip, 4, 1, palette.border, palette.popup)
 	state.interfaceLabel(canvas, label, tooltip.Inset(gfx.Insets{Left: 8, Right: 8}), palette.text, 11)
@@ -414,7 +444,7 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 			state.focusEditorOnTabClick(canvas)
 		}
 		if canvas.Hovered() == tabNewID {
-			state.paintToolbarTooltip(canvas, plusRect, newTabLabel)
+			state.paintToolbarTooltip(canvas, plusRect, newTabLabel, width)
 		}
 	}
 	if overflow {
@@ -448,7 +478,7 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 			}
 		}
 		if canvas.Hovered() == tabPickerBtnID {
-			state.paintToolbarTooltip(canvas, pickerRect, pickerLabel)
+			state.paintToolbarTooltip(canvas, pickerRect, pickerLabel, width)
 		}
 	}
 }

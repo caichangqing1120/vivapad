@@ -8,6 +8,8 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
+	"github.com/vivaui/viva/text"
 	"vivapad/internal/document"
 	"vivapad/internal/preferences"
 )
@@ -97,4 +99,109 @@ func clickStatusOption(t *testing.T, driver *app.Driver, label string) {
 		}
 	}
 	t.Fatalf("missing status choice %q", label)
+}
+
+func TestStatusLanguagePopupKeywordFilterAndHooks(t *testing.T) {
+	state, driver := startDriver(t)
+	if err := driver.Resize(1280, 800); err != nil {
+		t.Fatal(err)
+	}
+	state.invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Open language popup from status bar.
+	clickID(t, driver, statusLanguageID)
+	snap := driver.Snapshot()
+	if !snapshotHasHit(snap, statusLanguageFilterID) {
+		t.Fatal("status language popup missing keyword filter input")
+	}
+	if state.statusLanguageTextInput(statusLanguageFilterID) == nil {
+		t.Fatal("statusLanguageTextInput returned nil for statusLanguageFilterID")
+	}
+	if state.statusLanguageTextInput(editorID) != nil {
+		t.Fatal("statusLanguageTextInput should return nil for unrelated IDs")
+	}
+	if !state.statusLanguageAllowShortcut(statusLanguageFilterID) || state.statusLanguageAllowShortcut(editorID) {
+		t.Fatal("statusLanguageAllowShortcut mismatch")
+	}
+
+	// Filter for "rust" and verify only matching languages remain.
+	state.ensureStatusLanguageFilter().Insert("rust")
+	for _, chinese := range []bool{false, true} {
+		state.chineseUI = chinese
+		for _, sz := range []struct{ w, h int }{{1280, 800}, {640, 400}} {
+			if err := driver.Resize(sz.w, sz.h); err != nil {
+				t.Fatal(err)
+			}
+			state.invalidator.Invalidate()
+			if err := driver.Pump(); err != nil {
+				t.Fatal(err)
+			}
+			if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
+				t.Fatalf("status language filter layout zh=%t %dx%d: %+v", chinese, sz.w, sz.h, problems)
+			}
+		}
+	}
+	state.chineseUI = false
+	if err := driver.Resize(1280, 800); err != nil {
+		t.Fatal(err)
+	}
+	state.invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	foundRust, foundPython := false, false
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.ID.Scope() == statusChoiceScope {
+			if hit.Label == "Rust" {
+				foundRust = true
+			}
+			if hit.Label == "Python" {
+				foundPython = true
+			}
+		}
+	}
+	if !foundRust || foundPython {
+		t.Fatalf("filtered status language choices: rust=%t python=%t", foundRust, foundPython)
+	}
+
+	// Non-matching keyword keeps popup open and renders empty state.
+	state.ensureStatusLanguageFilter().Insert("zzzz_none")
+	state.invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if state.statusPopup.kind != statusLanguageID {
+		t.Fatal("empty filter result unexpectedly closed status language popup")
+	}
+	if !searchUIContains(driver, "No matching languages") {
+		t.Fatal("empty filter result missing 'No matching languages' label")
+	}
+
+	// Reset filter to "rust" and click Rust to apply language.
+	state.statusPopup.filter = text.NewEditor("rust")
+	state.invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	clickStatusOption(t, driver, "Rust")
+	if got := state.languageLabel(state.space.Current()); got != "Rust" {
+		t.Fatalf("language after filtered pick = %q, want Rust", got)
+	}
+}
+
+func TestStatusReadOnlyNoticeLocalized(t *testing.T) {
+	state, driver := startDriver(t)
+	state.chineseUI = true
+	state.command("Read-Only on Current Document")
+	state.invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	clickID(t, driver, statusEOLID)
+	if state.notice != "当前文档为只读" {
+		t.Fatalf("Chinese read-only notice = %q, want 当前文档为只读", state.notice)
+	}
 }

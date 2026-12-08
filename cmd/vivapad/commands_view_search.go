@@ -146,9 +146,15 @@ func (state *model) handleViewAndSearchCommand(doc *document.Document, command s
 		state.zoom(command)
 	case "Synchronize Zoom Across Views":
 		state.toggleZoomSync()
-	case "Find...", "Replace...":
+	case "Find...":
 		state.closeIncrementalSearch()
 		state.markDialogOpen = false
+		state.setSearchReplaceCollapsed(true)
+		state.searchOpen, state.goToOpen = true, false
+	case "Replace...":
+		state.closeIncrementalSearch()
+		state.markDialogOpen = false
+		state.setSearchReplaceCollapsed(false)
 		state.searchOpen, state.goToOpen = true, false
 	case "Find characters in range...":
 		state.openByteRangeDialog()

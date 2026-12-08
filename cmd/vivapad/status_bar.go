@@ -87,18 +87,6 @@ func (state *model) paintStatus(canvas *gfx.Canvas, width, y float32) {
 			}
 		}
 	}
-	for _, hover := range []struct {
-		id    gfx.ID
-		label string
-	}{
-		{newID, "New"}, {openID, "Open"}, {saveID, "Save"}, {undoID, "Undo"},
-		{redoID, "Redo"}, {cutID, "Cut"}, {copyID, "Copy"}, {pasteID, "Paste"}, {searchID, "Find"},
-	} {
-		if canvas.Hovered() == hover.id {
-			message = hover.label
-			break
-		}
-	}
 	encoding := doc.EncodingLabel()
 	mode, modeWidth := "", float32(0)
 	if state.isReadOnly(doc) {
