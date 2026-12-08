@@ -50,7 +50,7 @@ func TestEmptyPluginsMenuIsHiddenWithoutBreakingWindowOrHelpMenu(t *testing.T) {
 	for _, tc := range []struct {
 		index int
 		label string
-	}{{11, "Window"}, {12, "?"}} {
+	}{{11, "Window"}, {12, "Help"}} {
 		clickID(t, driver, menuScope.At(tc.index))
 		if state.menuOpen != tc.index {
 			t.Fatalf("clicking %s (%d) opened menu %d", tc.label, tc.index, state.menuOpen)

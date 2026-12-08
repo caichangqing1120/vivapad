@@ -170,11 +170,13 @@ func TestEditMenuOpensColumnModeHelpWithoutChangingTheDocument(t *testing.T) {
 			if err := driver.Resize(layout.width, layout.height); err != nil {
 				t.Fatal(err)
 			}
-			index := editMenuIndex(t, "Column Mode Help")
-			clickID(t, driver, menuScope.At(1))
-			revealEditMenuItem(t, driver, index)
+			index := slices.Index(menuCommands[menuIndexSelection], "Column Mode Help")
+			if index < 0 {
+				t.Fatal("Selection menu does not offer Column Mode Help")
+			}
+			clickID(t, driver, menuScope.At(menuIndexSelection))
 			if _, opened := driver.LastOpenedURL(); opened {
-				t.Fatal("opening or scrolling the Edit menu launched a browser")
+				t.Fatal("opening the Selection menu launched a browser")
 			}
 			clickID(t, driver, menuItemScope.At(index))
 			if got, opened := driver.LastOpenedURL(); !opened || got != target {

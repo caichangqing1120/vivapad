@@ -1,6 +1,8 @@
 package main
 
 import (
+	"slices"
+
 	"github.com/vivaui/viva/app"
 	"vivapad/internal/crashguard"
 	"vivapad/internal/document"
@@ -16,22 +18,28 @@ func (state *model) command(command string) {
 	// Submenu-bridge entries switch active popup without canceling IME composition or macro focus.
 	switch command {
 	case encodingSubmenuCommand:
-		state.selectTopMenu(4)
+		state.selectTopMenu(menuIndexEncoding)
 		return
 	case languageSubmenuCommand:
-		state.selectTopMenu(5)
+		state.selectTopMenu(menuIndexLanguage)
 		return
 	case settingsSubmenuCommand:
-		state.selectTopMenu(6)
+		state.selectTopMenu(menuIndexSettings)
 		return
 	case macroSubmenuCommand:
-		state.selectTopMenu(8)
+		state.selectTopMenu(menuIndexMacro)
 		return
 	case runSubmenuCommand:
-		state.selectTopMenu(9)
+		state.selectTopMenu(menuIndexRun)
 		return
 	case windowSubmenuCommand:
-		state.selectTopMenu(11)
+		state.selectTopMenu(menuIndexWindow)
+		return
+	case hashToolsMenu:
+		state.selectTopMenu(menuIndexHash)
+		return
+	case ecosystemSubmenuCommand:
+		state.selectTopMenu(menuIndexEcosystem)
 		return
 	}
 	if doc := state.space.Current(); doc.LargeFile() != nil {
@@ -116,6 +124,9 @@ func (state *model) command(command string) {
 			state.notice = notice
 		}
 		state.restoreEditorCommandFocus(command)
+		if !state.editorCommandFocusBlocked() && slices.Contains(menuCommands[menuIndexSelection], command) {
+			state.requestEditorCommandFocus()
+		}
 	}()
 	state.menuOpen = -1
 	state.recentOpen, state.lineMenuOpen, state.caseMenuOpen, state.sessionMenuOpen, state.bookmarkMenuOpen, state.changeHistoryMenuOpen, state.closeMultipleMenuOpen, state.containingMenuOpen, state.autoMenuOpen, state.selectedSearchMenuOpen, state.blankMenuOpen, state.copyPathsMenuOpen, state.readOnlyMenuOpen, state.onSelectionMenuOpen, state.multiAllMenuOpen, state.multiNextMenuOpen = false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false
@@ -424,6 +435,22 @@ func (state *model) command(command string) {
 		state.printCurrent(false)
 	case "Restore Recent Closed File":
 		state.restoreClosed()
+	case "Multi-select All":
+		targetMenu := menuIndexSelection
+		if fromMenu == menuIndexEdit {
+			targetMenu = menuIndexEdit
+		}
+		state.menuOpen, state.multiAllMenuOpen = targetMenu, true
+	case "Multi-select Next":
+		targetMenu := menuIndexSelection
+		if fromMenu == menuIndexEdit {
+			targetMenu = menuIndexEdit
+		}
+		state.menuOpen, state.multiNextMenuOpen = targetMenu, true
+	case "MD5", "SHA-1", "SHA-256", "SHA-512":
+		state.hashAlgorithm = hashAlgorithmForName(command)
+		state.hashMenuIndex = int(state.hashAlgorithm) - 1
+		state.menuOpen, state.hashMenuOpen = menuIndexHash, true
 	default:
 		if state.handleEditAndLineCommand(doc, command) {
 			return

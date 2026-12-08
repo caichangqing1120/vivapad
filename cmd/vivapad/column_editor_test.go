@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -20,10 +21,10 @@ func TestColumnEditorTextMenuAndOneUndo(t *testing.T) {
 	if err := driver.Resize(640, 400); err != nil {
 		t.Fatal(err)
 	}
-	clickID(t, driver, menuScope.At(1))
-	clickID(t, driver, menuItemScope.At(22))
+	clickID(t, driver, menuScope.At(menuIndexSelection))
+	clickID(t, driver, menuItemScope.At(slices.Index(menuCommands[menuIndexSelection], "Column Editor...")))
 	if !state.columnDialogOpen {
-		t.Fatal("Edit > Column Editor did not open")
+		t.Fatal("Selection > Column Editor did not open")
 	}
 	clickID(t, driver, columnTextID)
 	if err := driver.Type("X"); err != nil {

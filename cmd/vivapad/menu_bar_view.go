@@ -2,11 +2,80 @@ package main
 
 import (
 	"slices"
+	"strconv"
+	"strings"
 
+	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	"vivapad/internal/document"
 	"vivapad/internal/syntax"
 )
+
+var menuBackID = tree.ID(page, "menu-submenu-back")
+
+const submenuBackRowHeight float32 = 26
+
+func (state *model) paintSubmenuBackRow(canvas *gfx.Canvas, rect gfx.Rect, parentMenu int) bool {
+	palette := state.palette()
+	hot := canvas.Hovered() == menuBackID || canvas.FocusVisible() == menuBackID
+	if hot {
+		canvas.Rounded(rect, 5, palette.hover)
+	}
+	backLabel := state.tr("← Back", "← 返回")
+	parentTitle := ""
+	if parentMenu >= 0 && parentMenu < len(menuLabels) {
+		parentTitle = state.preferenceText(menuLabels[parentMenu])
+	}
+	fontSize := state.interfaceSize(11)
+	parentWidth := float32(0)
+	if parentTitle != "" {
+		parentWidth = canvas.TextWidth(parentTitle, fontSize) + 10
+		smallLabel(canvas, parentTitle, gfx.Rect{X: rect.X + rect.Width - parentWidth - 4, Y: rect.Y, Width: parentWidth, Height: rect.Height - 1}, palette.muted, fontSize)
+	}
+	smallLabel(canvas, backLabel, gfx.Rect{X: rect.X + 8, Y: rect.Y, Width: max(20, rect.Width-parentWidth-16), Height: rect.Height - 1}, palette.accent, fontSize)
+	canvas.Fill(gfx.Rect{X: rect.X + 6, Y: rect.Y + rect.Height - 1, Width: max(0, rect.Width-12), Height: 1}, palette.chromeLine)
+	hint := state.tr("Back to parent menu", "返回上一级菜单")
+	if parentTitle != "" {
+		hint = state.tr("Back to "+parentTitle, "返回"+parentTitle)
+	}
+	canvas.HitWithOptions(menuBackID, rect, backLabel, gfx.HitOptions{Role: gfx.RoleMenuItem, Hint: hint})
+	return canvas.Clicked(menuBackID)
+}
+
+func (state *model) submenuBackKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if event.Release || event.Modifiers != 0 {
+		return gfx.EventResult{}, false
+	}
+	if event.Key != gfx.KeyLeft && event.Key != gfx.KeyBackspace {
+		return gfx.EventResult{}, false
+	}
+	parent := submenuParentMenu(state.menuOpen)
+	if parent < 0 {
+		return gfx.EventResult{}, false
+	}
+	if state.menuOpen == menuIndexLanguage && event.Target == languageFilterID {
+		return gfx.EventResult{}, false
+	}
+	if state.hashMenuOpen {
+		state.hashMenuOpen = false
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
+	if state.charsetMenuOpen {
+		state.charsetMenuOpen = false
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
+	if state.savedMacroMenuOpen {
+		state.savedMacroMenuOpen = false
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
+	if state.windowSortMenuOpen {
+		state.windowSortMenuOpen = false
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
+	state.selectTopMenu(parent)
+	return gfx.EventResult{Handled: true, Repaint: true}, true
+}
 
 func (state *model) closeAllMenuSubmenus() {
 	state.pasteSpecialOpen = false
@@ -56,20 +125,22 @@ func menuDividerBefore(menu, index int) bool {
 	}
 	cmd := menuCommands[menu][index]
 	switch menu {
-	case 0:
+	case menuIndexFile:
 		return cmd == "Save" || cmd == "Reload from Disk" || cmd == "Close All" || cmd == "Open Folder as Workspace..." || cmd == "Print..." || cmd == "Exit"
-	case 1:
-		return cmd == "Cut" || cmd == "Duplicate Line" || cmd == "Line Operations" || cmd == "Comment/Uncomment" || cmd == "Multi-select All"
-	case 2:
+	case menuIndexEdit:
+		return cmd == "Cut" || cmd == "Duplicate Line" || cmd == "Line Operations" || cmd == readOnlyCurrentCommand || cmd == "Comment/Uncomment" || cmd == "On Selection"
+	case menuIndexSearch:
 		return cmd == "Replace..." || cmd == "Go to Line..." || cmd == "Mark..." || cmd == "Bookmark"
-	case 3:
+	case menuIndexView:
 		return cmd == "Zoom In" || cmd == "Split View" || cmd == "Folder as Workspace" || cmd == "Fold All" || cmd == "Document Map" || cmd == "Monitoring (tail -f)" || cmd == compareMenu
-	case 4:
+	case menuIndexEncoding:
 		return cmd == "UTF-8" || cmd == batchConvertCommand
-	case 6:
+	case menuIndexSettings:
 		return cmd == "Tab Width: 2" || cmd == "Auto Indent" || cmd == nppImportCommand
-	case 7:
-		return cmd == structuredToolsMenu || cmd == formatDocumentCommand || cmd == enableLargeEditCommand
+	case menuIndexTools:
+		return cmd == structuredToolsMenu || cmd == filterLinesCommand || cmd == snippetsCommand || cmd == ecosystemSubmenuCommand
+	case menuIndexSelection:
+		return cmd == "Multi-select All" || cmd == "Column Editor..."
 	}
 	return false
 }
@@ -80,7 +151,7 @@ func menuHidden(index int) bool {
 
 func toolsCommandHasSubmenu(command string) bool {
 	switch command {
-	case "MD5", "SHA-1", "SHA-256", "SHA-512", structuredToolsMenu, encodingToolsMenu, compareMenu, macroSubmenuCommand, runSubmenuCommand, settingsSubmenuCommand:
+	case hashToolsMenu, ecosystemSubmenuCommand, "MD5", "SHA-1", "SHA-256", "SHA-512", structuredToolsMenu, encodingToolsMenu, compareMenu, macroSubmenuCommand, runSubmenuCommand, settingsSubmenuCommand:
 		return true
 	}
 	return false
@@ -194,15 +265,7 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 		return
 	}
 	canvas.PopLayer()
-	anchorIndex := state.menuOpen
-	switch state.menuOpen {
-	case 4:
-		anchorIndex = 0 // Encoding anchored under File
-	case 5, 11:
-		anchorIndex = 3 // Language & Window anchored under View
-	case 6, 8, 9:
-		anchorIndex = 7 // Settings, Macro, Run anchored under Tools
-	}
+	anchorIndex := menuBarAnchorIndex(state.menuOpen)
 	leading, _ := state.titlebarInsets(canvas)
 	x := 8 + leading
 	for _, index := range topMenuBarOrder {
@@ -214,20 +277,20 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 		}
 		x += canvas.TextWidth(state.preferenceText(menuLabels[index]), state.interfaceSize(11)) + 19
 	}
-	if state.menuOpen == 11 {
-		state.paintWindowMenu(canvas, size, x)
+	if state.menuOpen == menuIndexWindow {
+		state.paintWindowSubmenu(canvas, size, x)
 		return
 	}
-	if state.menuOpen == 5 {
-		state.paintLanguageMenu(canvas, size, x)
+	if state.menuOpen == menuIndexLanguage {
+		state.paintLanguageSubmenu(canvas, size, x)
 		return
 	}
-	if state.menuOpen == 3 {
+	if state.menuOpen == menuIndexView {
 		state.paintViewMenu(canvas, size, x)
 		return
 	}
-	if state.menuOpen == 9 {
-		state.paintRunMenu(canvas, size, x)
+	if state.menuOpen == menuIndexRun {
+		state.paintRunSubmenu(canvas, size, x)
 		return
 	}
 	commands := menuCommands[state.menuOpen]
@@ -237,74 +300,88 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 			count++
 		}
 	}
+	parentMenu := submenuParentMenu(state.menuOpen)
+	backOffset := float32(0)
+	if parentMenu >= 0 {
+		backOffset = submenuBackRowHeight
+	}
 	width := float32(218)
-	if state.menuOpen == 0 {
+	if state.menuOpen == menuIndexFile {
 		width = min(310, size.Width-12)
-	} else if state.menuOpen == 1 {
+	} else if state.menuOpen == menuIndexEdit {
 		width = min(260, size.Width-8)
-	} else if state.menuOpen == 2 {
+	} else if state.menuOpen == menuIndexSearch {
 		width = 270
+	} else if state.menuOpen == menuIndexSelection {
+		width = min(280, size.Width-8)
+	} else if state.menuOpen == menuIndexEcosystem {
+		width = min(260, size.Width-8)
 	}
 	if x+width > size.Width {
 		x = max(2, size.Width-width-2)
 	}
 	rowHeight := float32(27)
 	visible, controls := count, float32(0)
-	if state.menuOpen == 0 {
+	if state.menuOpen == menuIndexFile {
 		rowHeight = fileMenuRowHeight
 	}
-	available := size.Height - menuHeight - statusHeight - 8
-	if state.menuOpen == 6 || state.menuOpen == 7 {
+	available := size.Height - menuHeight - statusHeight - 8 - backOffset
+	if state.menuOpen == menuIndexSettings || state.menuOpen == menuIndexTools {
 		rowHeight = min(rowHeight, (available-8)/float32(count))
 	}
-	if state.menuOpen == 0 && float32(count)*rowHeight+8 > available {
+	if state.menuOpen == menuIndexFile && float32(count)*rowHeight+8 > available {
 		rowHeight, controls = 20, 44
 		visible = min(count, max(1, int((available-controls-8)/rowHeight)))
 	}
-	if (state.menuOpen == 1 || state.menuOpen == 2) && float32(count)*rowHeight+8 > available {
+	if (state.menuOpen == menuIndexEdit || state.menuOpen == menuIndexSearch) && float32(count)*rowHeight+8 > available {
 		rowHeight, controls = 24, 44
 		visible = min(count, max(1, int((available-controls-8)/rowHeight)))
 	}
-	if state.menuOpen == 1 {
+	if state.menuOpen == menuIndexEdit {
 		state.editMenuVisible = visible
 		state.editMenuOffset = min(max(0, state.editMenuOffset), count-visible)
 	}
-	if state.menuOpen == 0 {
+	if state.menuOpen == menuIndexFile {
 		state.fileMenuVisible = visible
 		state.fileMenuOffset = min(max(0, state.fileMenuOffset), count-visible)
 	}
-	if state.menuOpen == 2 {
+	if state.menuOpen == menuIndexSearch {
 		state.searchMenuVisible = visible
 		state.revealSearchSubmenuParent()
 		state.searchMenuOffset = min(max(0, state.searchMenuOffset), count-visible)
 	}
-	if state.menuOpen != 0 && state.menuOpen != 1 && state.menuOpen != 2 && float32(count)*20 > available {
-		available = size.Height - menuHeight - 8
+	if state.menuOpen != menuIndexFile && state.menuOpen != menuIndexEdit && state.menuOpen != menuIndexSearch && float32(count)*20 > available {
+		available = size.Height - menuHeight - 8 - backOffset
 	}
-	if state.menuOpen != 0 && state.menuOpen != 1 && state.menuOpen != 2 && state.menuOpen != 6 && state.menuOpen != 7 && float32(count)*rowHeight > available {
+	if state.menuOpen != menuIndexFile && state.menuOpen != menuIndexEdit && state.menuOpen != menuIndexSearch && state.menuOpen != menuIndexSettings && state.menuOpen != menuIndexTools && float32(count)*rowHeight > available {
 		minimum := float32(20)
-		if state.menuOpen == 2 {
+		if state.menuOpen == menuIndexSearch {
 			minimum = 16
 		}
 		rowHeight = max(minimum, available/float32(count))
 	}
 	canvas.PushLayer(2)
 	canvas.PushOverlayClip(gfx.Rect{Width: size.Width, Height: size.Height})
-	height := float32(visible)*rowHeight + controls + 8
+	height := float32(visible)*rowHeight + controls + backOffset + 8
 	panel := gfx.Rect{X: x, Y: menuHeight, Width: width, Height: height}
 	state.paintElevatedSurface(canvas, panel, 8)
-	if state.menuOpen == 0 {
+	if state.menuOpen == menuIndexFile {
 		canvas.HitWithOptions(fileMenuPanelID, panel, "File menu", gfx.HitOptions{Role: gfx.RoleMenu})
-	} else if state.menuOpen == 1 {
+	} else if state.menuOpen == menuIndexEdit {
 		canvas.HitWithOptions(editMenuPanelID, panel, "Edit menu", gfx.HitOptions{Role: gfx.RoleMenu})
-	} else if state.menuOpen == 2 {
+	} else if state.menuOpen == menuIndexSearch {
 		canvas.HitWithOptions(searchMenuPanelID, panel, "Search menu", gfx.HitOptions{Role: gfx.RoleMenu})
+	}
+	backClicked := false
+	if backOffset > 0 {
+		backRect := gfx.Rect{X: x + 4, Y: menuHeight + 4, Width: width - 8, Height: submenuBackRowHeight - 2}
+		backClicked = state.paintSubmenuBackRow(canvas, backRect, parentMenu)
 	}
 	if controls > 0 {
 		previousID, nextID, noun := editMenuPreviousID, editMenuNextID, "Edit"
-		if state.menuOpen == 0 {
+		if state.menuOpen == menuIndexFile {
 			previousID, nextID, noun = fileMenuPreviousID, fileMenuNextID, "File"
-		} else if state.menuOpen == 2 {
+		} else if state.menuOpen == menuIndexSearch {
 			previousID, nextID, noun = searchMenuPreviousID, searchMenuNextID, "Search"
 		}
 		for _, control := range []struct {
@@ -314,15 +391,15 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 			y     float32
 			step  int
 		}{
-			{previousID, upIcon, "Previous " + noun + " commands", menuHeight + 4, -1},
+			{previousID, upIcon, "Previous " + noun + " commands", menuHeight + 4 + backOffset, -1},
 			{nextID, downIcon, "Next " + noun + " commands", menuHeight + height - 26, 1},
 		} {
 			bounds := gfx.Rect{X: x + 4, Y: control.y, Width: width - 8, Height: 22}
 			canvas.DrawIcon(control.icon, gfx.Rect{X: bounds.X + bounds.Width/2 - 8, Y: bounds.Y + 3, Width: 16, Height: 16}, palette.muted)
 			if hitButton(canvas, control.id, bounds, control.label) {
-				if state.menuOpen == 0 {
+				if state.menuOpen == menuIndexFile {
 					state.fileMenuOffset = min(max(0, state.fileMenuOffset+control.step), count-visible)
-				} else if state.menuOpen == 2 {
+				} else if state.menuOpen == menuIndexSearch {
 					state.searchMenuOffset = min(max(0, state.searchMenuOffset+control.step), count-visible)
 					state.closeSearchSubmenus()
 				} else {
@@ -331,7 +408,7 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 			}
 		}
 	}
-	rows := gfx.Rect{X: x + 4, Y: menuHeight + 4 + controls/2, Width: width - 8, Height: float32(visible) * rowHeight}
+	rows := gfx.Rect{X: x + 4, Y: menuHeight + 4 + backOffset + controls/2, Width: width - 8, Height: float32(visible) * rowHeight}
 	if controls > 0 {
 		canvas.Clip(rows)
 	}
@@ -377,7 +454,7 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 		} else if icon, ok := menuCommandIcon(command); ok {
 			canvas.DrawIcon(icon, gfx.Rect{X: item.X + 6, Y: iconY, Width: iconSize, Height: iconSize}, menuIconColor(palette, command, menuHot == id, disabled))
 		}
-		hasSubmenu := (state.menuOpen == 7 && toolsCommandHasSubmenu(command)) || command == encodingSubmenuCommand || command == languageSubmenuCommand || command == windowSubmenuCommand || command == "Recent Files" || command == "Line Operations" || command == "Insert" || command == "Convert Case" || command == "Comment/Uncomment" || command == "EOL Conversion" || command == "Show Symbol" || command == "Tab" || command == "Fold Level" || command == "Unfold Level" || command == "Sort By" || command == "Blank Operations" || command == "Copy to Clipboard" || command == "On Selection" || command == "Multi-select All" || command == "Multi-select Next" || command == "Read-Only in Notepad++" || command == "Auto-Completion" || command == "Sessions" || command == "Bookmark" || command == "Change History" || command == "Jump Up" || command == "Jump Down" || command == "Style All Occurrences of Token" || command == "Style One Token" || command == "Clear Style" || command == "Copy Styled Text" || command == "Close Multiple Documents" || command == "Open Containing Folder" || command == "Selected Text Search" || command == "Character sets" || command == "Open as Encoding..." || command == "Saved Macros" || command == pasteSpecialCommand
+		hasSubmenu := ((state.menuOpen == menuIndexTools || state.menuOpen == menuIndexHash) && toolsCommandHasSubmenu(command)) || command == encodingSubmenuCommand || command == languageSubmenuCommand || command == windowSubmenuCommand || command == "Recent Files" || command == "Line Operations" || command == "Insert" || command == "Convert Case" || command == "Comment/Uncomment" || command == "EOL Conversion" || command == "Show Symbol" || command == "Tab" || command == "Fold Level" || command == "Unfold Level" || command == "Sort By" || command == "Blank Operations" || command == "Copy to Clipboard" || command == "On Selection" || command == "Multi-select All" || command == "Multi-select Next" || command == "Auto-Completion" || command == "Sessions" || command == "Bookmark" || command == "Change History" || command == "Jump Up" || command == "Jump Down" || command == "Style All Occurrences of Token" || command == "Style One Token" || command == "Clear Style" || command == "Copy Styled Text" || command == "Close Multiple Documents" || command == "Open Containing Folder" || command == "Selected Text Search" || command == "Character sets" || command == "Open as Encoding..." || command == "Saved Macros" || command == pasteSpecialCommand
 		if hasSubmenu {
 			canvas.DrawIcon(rightIcon, gfx.Rect{X: item.X + item.Width - 21, Y: iconY, Width: iconSize, Height: iconSize}, palette.muted)
 		}
@@ -412,7 +489,12 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 	if controls > 0 {
 		canvas.Unclip()
 	}
-	if selected != "" {
+	if backClicked && parentMenu >= 0 {
+		parent := parentMenu
+		canvas.AfterPaint(func() {
+			state.selectTopMenu(parent)
+		})
+	} else if selected != "" {
 		command := selected
 		canvas.AfterPaint(func() {
 			state.command(command)
@@ -437,7 +519,7 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 	if state.insertDateOpen && state.menuOpen == 1 {
 		state.paintInsertDateMenu(canvas, size, x+width)
 	}
-	if state.hashMenuOpen && state.menuOpen == 7 {
+	if state.hashMenuOpen && (state.menuOpen == menuIndexTools || state.menuOpen == menuIndexHash) {
 		state.paintHashMenu(canvas, size, x, x+width, rows.Y+float32(state.hashMenuIndex)*rowHeight)
 	}
 	if state.productivityMenu != "" && state.menuOpen == 7 {
@@ -661,4 +743,388 @@ func (state *model) languageLabel(doc *document.Document) string {
 		return modern
 	}
 	return "Normal text file"
+}
+
+func (state *model) paintWindowSubmenu(canvas *gfx.Canvas, size gfx.Size, origin float32) {
+	palette := state.palette()
+	tabs := state.activeViewTabs()
+	count := min(40, len(tabs))
+	width := min(float32(300), size.Width-8)
+	x := min(origin, size.Width-width-2)
+	backOffset := submenuBackRowHeight
+	available := size.Height - menuHeight - statusHeight - 8 - backOffset
+	fixed := float32(2*25 + 20 + 8)
+	visible := count
+	controls := float32(0)
+	if fixed+float32(count)*23 > available {
+		controls = 44
+		visible = max(1, int((available-fixed-controls)/23))
+	}
+	state.windowRecentVisible = visible
+	state.windowRecentOffset = min(max(0, state.windowRecentOffset), max(0, count-visible))
+	height := fixed + controls + backOffset + float32(visible)*23
+	y := menuHeight
+	canvas.PushLayer(2)
+	canvas.PushOverlayClip(gfx.Rect{Width: size.Width, Height: size.Height})
+	state.paintElevatedSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: height}, 8)
+	parentMenu := submenuParentMenu(menuIndexWindow)
+	backClicked := state.paintSubmenuBackRow(canvas, gfx.Rect{X: x + 4, Y: y + 4, Width: width - 8, Height: submenuBackRowHeight - 2}, parentMenu)
+	contentTop := y + 4 + backOffset
+	selectedCommand, selectedIndex := "", -1
+	for index, command := range []string{"Sort By", "Windows..."} {
+		item := gfx.Rect{X: x + 4, Y: contentTop + float32(index)*25, Width: width - 8, Height: 25}
+		id := menuItemScope.At(index)
+		if canvas.Hovered() == id || index == 0 && state.windowSortMenuOpen {
+			canvas.Rounded(item, 5, palette.hover)
+		}
+		if icon, ok := menuCommandIcon(command); ok {
+			canvas.DrawIcon(icon, gfx.Rect{X: item.X + 6, Y: item.Y + 5, Width: 14, Height: 14}, menuIconColor(palette, command, canvas.Hovered() == id || index == 0 && state.windowSortMenuOpen, false))
+		}
+		if index == 0 {
+			canvas.DrawIcon(rightIcon, gfx.Rect{X: item.X + item.Width - 21, Y: item.Y + 5, Width: 16, Height: 16}, palette.muted)
+		}
+		display := state.preferenceText(command)
+		smallLabel(canvas, display, gfx.Rect{X: item.X + 26, Y: item.Y, Width: item.Width - 48, Height: item.Height}, palette.text, 12)
+		canvas.HitWithOptions(id, item, command, gfx.HitOptions{Role: gfx.RoleMenuItem, Hint: display})
+		if canvas.Clicked(id) {
+			selectedCommand = command
+		}
+	}
+	heading := gfx.Rect{X: x + 4, Y: contentTop + 50, Width: width - 8, Height: 20}
+	canvas.Fill(gfx.Rect{X: heading.X, Y: heading.Y, Width: heading.Width, Height: 1}, palette.border)
+	smallLabel(canvas, state.preferenceText("Recent Window"), gfx.Rect{X: heading.X + 9, Y: heading.Y + 1, Width: heading.Width - 18, Height: 19}, palette.muted, 10)
+	if controls != 0 {
+		for _, control := range []struct {
+			id    gfx.ID
+			icon  gfx.Icon
+			label string
+			y     float32
+			step  int
+		}{
+			{windowRecentPreviousID, upIcon, "Previous windows", contentTop + 70, -1},
+			{windowRecentNextID, downIcon, "Next windows", y + height - 26, 1},
+		} {
+			bounds := gfx.Rect{X: x + 4, Y: control.y, Width: width - 8, Height: 22}
+			canvas.DrawIcon(control.icon, gfx.Rect{X: bounds.X + bounds.Width/2 - 8, Y: bounds.Y + 3, Width: 16, Height: 16}, palette.muted)
+			canvas.HitWithOptions(control.id, bounds, control.label, gfx.HitOptions{Role: gfx.RoleMenuItem})
+			if canvas.Clicked(control.id) {
+				state.windowRecentOffset = min(max(0, state.windowRecentOffset+control.step), count-visible)
+			}
+		}
+	}
+	rows := gfx.Rect{X: x + 4, Y: contentTop + 70 + controls/2, Width: width - 8, Height: float32(visible) * 23}
+	canvas.HitWithOptions(windowRecentPanelID, rows, "Recent windows", gfx.HitOptions{Role: gfx.RoleMenu})
+	current := state.paneDocument(state.activePane)
+	for row := range visible {
+		index := state.windowRecentOffset + row
+		if index >= count {
+			break
+		}
+		doc := tabs[index]
+		item := gfx.Rect{X: rows.X, Y: rows.Y + float32(row)*23, Width: rows.Width, Height: 23}
+		id := windowRecentScope.At(index)
+		if canvas.Hovered() == id {
+			canvas.Rounded(item, 5, palette.hover)
+		}
+		checked := doc == current
+		if checked {
+			canvas.DrawIcon(checkIcon, gfx.Rect{X: item.X + 5, Y: item.Y + 4, Width: 14, Height: 14}, palette.accent)
+		} else {
+			canvas.DrawIcon(fileIcon, gfx.Rect{X: item.X + 5, Y: item.Y + 4, Width: 14, Height: 14}, menuIconColor(palette, "", canvas.Hovered() == id, false))
+		}
+		label := strconv.Itoa(index+1) + "  " + doc.Name
+		if doc.Dirty() {
+			label += "*"
+		}
+		fit := canvas.FitLine(label, 11, gfx.WeightRegular, item.Width-40)
+		smallLabel(canvas, fit, gfx.Rect{X: item.X + 26, Y: item.Y, Width: item.Width - 34, Height: item.Height}, palette.text, 11)
+		canvas.HitWithOptions(id, item, label, gfx.HitOptions{Role: gfx.RoleMenuItem, Checked: checked, Hint: doc.Path})
+		if canvas.Clicked(id) {
+			selectedIndex = index
+		}
+	}
+	canvas.PopOverlayClip()
+	canvas.PopLayer()
+	if backClicked && parentMenu >= 0 {
+		state.selectTopMenu(parentMenu)
+		return
+	}
+	if selectedCommand != "" {
+		state.command(selectedCommand)
+	}
+	if selectedIndex >= 0 {
+		chosen := tabs[selectedIndex]
+		state.cancelMacroForCommand()
+		state.menuOpen, state.windowSortMenuOpen = -1, false
+		state.paneDocs[state.activePane] = chosen
+		state.space.Select(state.documentIndex(chosen))
+		state.focusEditorOnTabClick(canvas)
+	}
+	if state.windowSortMenuOpen && state.menuOpen == menuIndexWindow {
+		state.paintWindowSortMenu(canvas, size, x+width)
+	}
+}
+
+func (state *model) paintLanguageSubmenu(canvas *gfx.Canvas, size gfx.Size, origin float32) {
+	palette := state.palette()
+	allCommands := state.availableLanguageCommands()
+	filterEd := state.ensureLanguageFilter()
+	query := strings.ToLower(strings.TrimSpace(filterEd.String()))
+	type indexedLang struct {
+		origIndex  int
+		spec       syntax.Language
+		moreToggle bool
+	}
+	commands := make([]indexedLang, 0, len(allCommands)+1)
+	obscureCount := 0
+	for i, spec := range allCommands {
+		if query != "" {
+			disp := strings.ToLower(state.displayLanguageLabel(spec.Label))
+			if !strings.Contains(strings.ToLower(spec.Label), query) &&
+				!strings.Contains(disp, query) &&
+				!strings.Contains(strings.ToLower(spec.Mode), query) {
+				continue
+			}
+			commands = append(commands, indexedLang{origIndex: i, spec: spec})
+			continue
+		}
+		if syntax.IsObscureLanguageMode(spec.Mode) && !state.menuSelected(spec.Label) {
+			obscureCount++
+			if !state.showMoreLanguages {
+				continue
+			}
+		}
+		commands = append(commands, indexedLang{origIndex: i, spec: spec})
+	}
+	if query == "" && obscureCount > 0 {
+		toggleLabel := state.tr("More Languages…", "更多语言…")
+		if state.showMoreLanguages {
+			toggleLabel = state.tr("Hide Niche Languages", "收起冷门语言")
+		}
+		commands = append(commands, indexedLang{
+			origIndex:  -1,
+			spec:       syntax.Language{Label: toggleLabel},
+			moreToggle: true,
+		})
+	}
+	width := min(float32(256), size.Width-8)
+	x := min(origin, size.Width-width-4)
+	backOffset := submenuBackRowHeight
+	const filterH = float32(28)
+	available := size.Height - menuHeight - statusHeight - 30 - filterH - backOffset
+	rowHeight := float32(22)
+	scrolling := float32(len(commands))*rowHeight+8 > available
+	visible := len(commands)
+	controls := float32(0)
+	if scrolling {
+		controls = 44
+		visible = max(1, int((available-controls-8)/rowHeight))
+	}
+	state.languageVisible = visible
+	if len(commands) == 0 {
+		state.languageOffset = 0
+	} else {
+		state.languageOffset = min(max(0, state.languageOffset), max(0, len(commands)-visible))
+	}
+	rowsShown := visible
+	if len(commands) == 0 {
+		rowsShown = 1
+	}
+	height := float32(rowsShown+1)*rowHeight + controls + filterH + backOffset + 8
+	y := menuHeight
+	canvas.PushLayer(2)
+	canvas.PushOverlayClip(gfx.Rect{Width: size.Width, Height: size.Height})
+	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
+	state.paintElevatedSurface(canvas, panel, 8)
+	canvas.HitWithOptions(languagePanelID, panel, state.preferenceText("Languages"), gfx.HitOptions{Role: gfx.RoleMenu})
+
+	parentMenu := submenuParentMenu(menuIndexLanguage)
+	backClicked := state.paintSubmenuBackRow(canvas, gfx.Rect{X: x + 4, Y: y + 4, Width: width - 8, Height: submenuBackRowHeight - 2}, parentMenu)
+	contentTop := y + 4 + backOffset
+
+	inputTheme := state.uiTheme()
+	inputTheme.Metrics.ControlHeight, inputTheme.Metrics.FontSizeM, inputTheme.Metrics.RadiusControl = 24, 11, 5
+	inputTheme.Border, inputTheme.Ring = palette.border, palette.accent
+	components.PaintInput(canvas, inputTheme, gfx.Rect{X: x + 6, Y: contentTop, Width: width - 12, Height: 24}, components.InputSnapshot{
+		ID: languageFilterID, Label: state.tr("Filter languages", "筛选语言"), Placeholder: state.tr("Search language...", "搜索语言…"), Value: filterEd.String(), PlatformEditing: canvas.Focused() == languageFilterID,
+	})
+
+	manager := gfx.Rect{X: x + 4, Y: contentTop + filterH, Width: width - 8, Height: rowHeight}
+	if canvas.Hovered() == udlManagerID {
+		canvas.Rounded(manager, 5, palette.hover)
+	}
+	managerLabel := state.tr(udlManagerCommand, "用户自定义语言…")
+	smallLabel(canvas, managerLabel, manager.Inset(gfx.Insets{Left: 9}), palette.text, 11)
+	canvas.HitWithOptions(udlManagerID, manager, managerLabel, gfx.HitOptions{Role: gfx.RoleMenuItem})
+	udlClicked := canvas.Clicked(udlManagerID)
+	if scrolling {
+		for _, control := range []struct {
+			id    gfx.ID
+			icon  gfx.Icon
+			label string
+			y     float32
+			step  int
+		}{
+			{languagePrevID, upIcon, state.preferenceText("Previous languages"), contentTop + filterH + rowHeight, -1},
+			{languageNextID, downIcon, state.preferenceText("Next languages"), y + height - 26, 1},
+		} {
+			bounds := gfx.Rect{X: x + 4, Y: control.y, Width: width - 8, Height: 22}
+			if canvas.Hovered() == control.id {
+				canvas.Fill(bounds, palette.hover)
+			}
+			canvas.DrawIcon(control.icon, gfx.Rect{X: bounds.X + bounds.Width/2 - 8, Y: bounds.Y + 3, Width: 16, Height: 16}, palette.muted)
+			canvas.HitWithOptions(control.id, bounds, control.label, gfx.HitOptions{Role: gfx.RoleMenuItem})
+			if canvas.Clicked(control.id) {
+				state.languageOffset = min(max(0, state.languageOffset+control.step), max(0, len(commands)-visible))
+			}
+		}
+	}
+	selected := -1
+	if len(commands) == 0 {
+		emptyItem := gfx.Rect{X: x + 4, Y: contentTop + filterH + rowHeight, Width: width - 8, Height: rowHeight}
+		smallLabel(canvas, state.tr("No matching languages", "无匹配语言"), emptyItem.Inset(gfx.Insets{Left: 9}), palette.muted, 11)
+	} else {
+		for row := range visible {
+			entry := commands[state.languageOffset+row]
+			spec := entry.spec
+			item := gfx.Rect{X: x + 4, Y: contentTop + filterH + controls/2 + float32(row+1)*rowHeight, Width: width - 8, Height: rowHeight}
+			if entry.moreToggle {
+				if canvas.Hovered() == languageMoreToggleID {
+					canvas.Rounded(item, 5, palette.hover)
+				}
+				smallLabel(canvas, spec.Label, gfx.Rect{X: item.X + 26, Y: item.Y, Width: item.Width - 32, Height: item.Height}, palette.muted, 11)
+				canvas.HitWithOptions(languageMoreToggleID, item, spec.Label, gfx.HitOptions{Role: gfx.RoleMenuItem})
+				if canvas.Clicked(languageMoreToggleID) {
+					state.showMoreLanguages = !state.showMoreLanguages
+					state.invalidator.Invalidate()
+				}
+				continue
+			}
+			id := menuItemScope.At(entry.origIndex)
+			if canvas.Hovered() == id {
+				canvas.Rounded(item, 5, palette.hover)
+			}
+			checked := state.menuSelected(spec.Label)
+			if checked {
+				canvas.DrawIcon(checkIcon, gfx.Rect{X: item.X + 5, Y: item.Y + 4, Width: 14, Height: 14}, palette.accent)
+			}
+			display := state.displayLanguageLabel(spec.Label)
+			label := canvas.FitLine(display, 11, gfx.WeightRegular, item.Width-36)
+			smallLabel(canvas, label, gfx.Rect{X: item.X + 26, Y: item.Y, Width: item.Width - 32, Height: item.Height}, palette.text, 11)
+			canvas.HitWithOptions(id, item, spec.Label, gfx.HitOptions{Role: gfx.RoleMenuItem, Checked: checked, Hint: display})
+			if canvas.Clicked(id) {
+				selected = entry.origIndex
+			}
+		}
+	}
+	canvas.PopOverlayClip()
+	canvas.PopLayer()
+	if backClicked && parentMenu >= 0 {
+		state.selectTopMenu(parentMenu)
+		return
+	}
+	if udlClicked {
+		state.command(udlManagerCommand)
+		return
+	}
+	if selected >= 0 {
+		if state.languageFilter != nil {
+			state.languageFilter = text.NewEditor("")
+		}
+		state.command(allCommands[selected].Label)
+	}
+}
+
+func (state *model) paintRunSubmenu(canvas *gfx.Canvas, size gfx.Size, origin float32) {
+	palette := state.palette()
+	count := len(state.namedRuns) + 2
+	width := min(float32(290), size.Width-8)
+	x := min(origin, size.Width-width-2)
+	backOffset := submenuBackRowHeight
+	available := size.Height - menuHeight - statusHeight - 8 - backOffset
+	rowHeight, controls, visible := float32(24), float32(0), count
+	if float32(count)*rowHeight+8 > available {
+		controls = 44
+		visible = max(1, int((available-controls-8)/rowHeight))
+	}
+	state.runMenuVisible = visible
+	state.runMenuOffset = min(max(0, state.runMenuOffset), max(0, count-visible))
+	height := float32(visible)*rowHeight + controls + backOffset + 8
+	y := menuHeight
+	canvas.PushLayer(2)
+	canvas.PushOverlayClip(gfx.Rect{Width: size.Width, Height: size.Height})
+	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
+	state.paintElevatedSurface(canvas, panel, 8)
+	canvas.HitWithOptions(runMenuPanelID, panel, "Run menu", gfx.HitOptions{Role: gfx.RoleMenu})
+	parentMenu := submenuParentMenu(menuIndexRun)
+	backClicked := state.paintSubmenuBackRow(canvas, gfx.Rect{X: x + 4, Y: y + 4, Width: width - 8, Height: submenuBackRowHeight - 2}, parentMenu)
+	contentTop := y + 4 + backOffset
+	if controls > 0 {
+		for _, control := range []struct {
+			id    gfx.ID
+			icon  gfx.Icon
+			label string
+			y     float32
+			step  int
+		}{
+			{runMenuPreviousID, upIcon, "Previous Run commands", contentTop, -1},
+			{runMenuNextID, downIcon, "Next Run commands", y + height - 26, 1},
+		} {
+			bounds := gfx.Rect{X: x + 4, Y: control.y, Width: width - 8, Height: 22}
+			canvas.DrawIcon(control.icon, gfx.Rect{X: bounds.X + bounds.Width/2 - 8, Y: bounds.Y + 3, Width: 16, Height: 16}, palette.muted)
+			if hitButton(canvas, control.id, bounds, control.label) {
+				state.runMenuOffset = min(max(0, state.runMenuOffset+control.step), count-visible)
+			}
+		}
+	}
+	rows := gfx.Rect{X: x + 4, Y: contentTop + controls/2, Width: width - 8, Height: float32(visible) * rowHeight}
+	canvas.Clip(rows)
+	chosen := -1
+	for row := 0; row < visible; row++ {
+		index := state.runMenuOffset + row
+		item := gfx.Rect{X: rows.X, Y: rows.Y + float32(row)*rowHeight, Width: rows.Width, Height: rowHeight}
+		id, label, disabled := runOpenID, "Run...", false
+		switch {
+		case index == count-1:
+			id, label, disabled = runNamedScope.At(index-1), "Validate shortcuts.xml", true
+		case index > 0:
+			id, label = runNamedScope.At(index-1), state.namedRuns[index-1].Name
+		}
+		color := palette.text
+		if disabled {
+			color = palette.muted
+		} else if canvas.Hovered() == id {
+			canvas.Rounded(item, 5, palette.hover)
+		}
+		icon := terminalIcon
+		if index > 0 && !disabled {
+			icon = playIcon
+		}
+		canvas.DrawIcon(icon, gfx.Rect{X: item.X + 6, Y: item.Y + (rowHeight-14)/2, Width: 14, Height: 14}, menuIconColor(palette, label, canvas.Hovered() == id, disabled))
+		display := label
+		if index == 0 || index == count-1 {
+			display = state.preferenceText(label)
+		}
+		smallLabel(canvas, canvas.FitLine(display, 11, gfx.WeightRegular, item.Width-34), gfx.Rect{X: item.X + 27, Y: item.Y, Width: item.Width - 34, Height: item.Height}, color, 11)
+		canvas.HitWithOptions(id, item, label, gfx.HitOptions{Role: gfx.RoleMenuItem, Disabled: disabled, Hint: display})
+		if !disabled && canvas.Clicked(id) {
+			chosen = index
+		}
+	}
+	canvas.Unclip()
+	canvas.PopOverlayClip()
+	canvas.PopLayer()
+	if backClicked && parentMenu >= 0 {
+		state.selectTopMenu(parentMenu)
+		return
+	}
+	if chosen == 0 {
+		state.command("Run...")
+	} else if chosen > 0 {
+		state.menuOpen = -1
+		if err := state.launchRunTemplate(state.namedRuns[chosen-1].Template); err != nil {
+			state.notice = "Run failed: " + err.Error()
+		}
+		state.requestEditorCommandFocus()
+	}
 }

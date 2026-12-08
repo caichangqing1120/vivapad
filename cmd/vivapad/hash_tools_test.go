@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -39,7 +40,8 @@ func TestHashToolsMenuCoversFourAlgorithmsAndSelectionClipboard(t *testing.T) {
 			"2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"},
 	} {
 		doc.Editor.SetSelection(text.Range{Start: 0, End: 3})
-		clickID(t, driver, menuScope.At(7))
+		clickID(t, driver, menuScope.At(menuIndexTools))
+		clickID(t, driver, menuItemScope.At(slices.Index(menuCommands[menuIndexTools], hashToolsMenu)))
 		clickID(t, driver, menuItemScope.At(index))
 		if state.hashAlgorithm != test.algorithm || !state.hashMenuOpen {
 			t.Fatalf("Tools algorithm %d did not open", index)
@@ -86,7 +88,8 @@ func TestHashToolsMenuCoversFourAlgorithmsAndSelectionClipboard(t *testing.T) {
 
 func TestHashTextDialogUpdatesPerLineAndCopiesWithoutEditing(t *testing.T) {
 	state, driver := startDriver(t)
-	clickID(t, driver, menuScope.At(7))
+	clickID(t, driver, menuScope.At(menuIndexTools))
+	clickID(t, driver, menuItemScope.At(slices.Index(menuCommands[menuIndexTools], hashToolsMenu)))
 	clickID(t, driver, menuItemScope.At(0))
 	clickID(t, driver, hashScope.At(0))
 	if !state.hashDialogOpen || state.hashMode != hashFromText {
@@ -170,7 +173,8 @@ func TestHashFilesDialogCancelAndBinaryReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	state, driver := startDriver(t)
-	clickID(t, driver, menuScope.At(7))
+	clickID(t, driver, menuScope.At(menuIndexTools))
+	clickID(t, driver, menuItemScope.At(slices.Index(menuCommands[menuIndexTools], hashToolsMenu)))
 	clickID(t, driver, menuItemScope.At(2))
 	clickID(t, driver, hashScope.At(1))
 	if !state.hashDialogOpen || state.hashMode != hashFromFiles {
@@ -348,7 +352,8 @@ func TestHashFileResultsScrollWithoutMovingDocument(t *testing.T) {
 	if err := driver.Resize(640, 400); err != nil {
 		t.Fatal(err)
 	}
-	clickID(t, driver, menuScope.At(7))
+	clickID(t, driver, menuScope.At(menuIndexTools))
+	clickID(t, driver, menuItemScope.At(slices.Index(menuCommands[menuIndexTools], hashToolsMenu)))
 	clickID(t, driver, menuItemScope.At(2))
 	clickID(t, driver, hashScope.At(1))
 	if err := driver.QueueOpenFiles(paths, nil); err != nil {

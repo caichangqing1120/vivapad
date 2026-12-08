@@ -179,22 +179,11 @@ func TestReadOnlySubmenuFitsCompactViewportAndTogglesCurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 	clickID(t, driver, menuScope.At(1))
-	clickID(t, driver, menuItemScope.At(16))
-	for index := range readOnlyCommands {
-		found := false
-		for _, hit := range driver.Snapshot().Hits {
-			if hit.ID == readOnlyScope.At(index) {
-				found = true
-				if hit.Bounds.Y+hit.Bounds.Height > 400-statusHeight {
-					t.Fatalf("read-only row %d clipped: %+v", index, hit.Bounds)
-				}
-			}
-		}
-		if !found {
-			t.Fatalf("read-only row %d missing", index)
-		}
+	bounds := revealEditMenuItem(t, driver, 16)
+	if bounds.Y+bounds.Height > 400-statusHeight {
+		t.Fatalf("read-only row clipped: %+v", bounds)
 	}
-	clickID(t, driver, readOnlyScope.At(0))
+	clickID(t, driver, menuItemScope.At(16))
 	if !state.isReadOnly(state.space.Current()) || state.readOnlyMenuOpen {
 		t.Fatal("menu did not toggle current document")
 	}

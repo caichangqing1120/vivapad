@@ -2,7 +2,6 @@ package main
 
 import (
 	"runtime"
-	"slices"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -10,61 +9,24 @@ import (
 
 var toolbarContextModeID = tree.ID(page, "toolbar-context-mode")
 
-var menuLabels = [...]string{"File", "Edit", "Search", "View", "Encoding", "Language", "Settings", "Tools", "Macro", "Run", "Plugins", "Window", "?", "Selection"}
+var menuLabels = defaultMenuLabels()
 
 // topMenuBarOrder defines the streamlined 7 top-level menus shown in the menu bar:
 // File / Edit / Selection / Search / View / Tools / Help.
-// Encoding (4), Language (5), Settings (6), Macro (8), Run (9), and Window (11)
-// remain accessible as nested submenus under File, View, and Tools while preserving
-// every existing command ID and user keybinding.
-var topMenuBarOrder = [...]int{0, 1, 13, 2, 3, 7, 12}
-
-const (
-	encodingSubmenuCommand = "Encoding"
-	languageSubmenuCommand = "Language"
-	windowSubmenuCommand   = "Window & Tabs"
-	settingsSubmenuCommand = "Settings"
-	macroSubmenuCommand    = "Macro"
-	runSubmenuCommand      = "Run"
-	fontLigaturesCommand   = "Font Ligatures"
-	smoothWheelCommand     = "Smooth Wheel Scrolling"
-)
-
-var menuCommands = [...][]string{
-	{"New", "Open...", "Save", "Save As...", "Save a Copy As...", "Save All", "Close", "Open as GB18030...", "Open as Windows-1252...", "Reload from Disk", "Recent Files", "Close All", "Close Other Tabs", "Sessions", "Rename...", "Close Multiple Documents", "Open Folder as Workspace...", "Open in Default Viewer", "Open Containing Folder", "Open as Encoding...", "Move to Recycle Bin", "Print...", "Print Now", localHistoryCommand, newWindowCommand, moveTabNewWindowCommand, "Exit", encodingSubmenuCommand},
-	{"Undo", "Redo", "Cut", "Copy", "Paste", "Select All", "Duplicate Line", "Delete Line", "Indent Lines", "Unindent Lines", "Line Operations", "Convert Case", "Blank Operations", "Copy to Clipboard", "Delete", "Begin/End Select", "Read-Only in Notepad++", fileReadOnlyLabel(), "Auto-Completion", "Comment/Uncomment", "Insert", "EOL Conversion", "Column Editor...", "Begin/End Select in Column Mode", columnModeHelpCommand, "On Selection", "Multi-select All", "Multi-select Next", "Undo Latest Multi-Select", "Skip Current Multi-Select", pasteSpecialCommand, characterPanelCommand},
-	{
-		"Find...", "Find in Files...", "Find Next", "Find Previous", "Selected Text Search",
-		"Replace...", "Incremental Search", "Search Results Window", "Next Search Result", "Previous Search Result",
-		"Go to Line...", "Go to Matching Brace", "Select All In-between {} [] or ()", "Mark...", "Change History",
-		"Style All Occurrences of Token", "Style One Token", "Clear Style", "Jump Up", "Jump Down", "Copy Styled Text",
-		"Bookmark", "Find characters in range...",
-		"Replace in Files...", "Find All in Current Document", "Find All in Open Documents", "Replace All in Open Documents",
-		"Clear Marks", "Next Change", "Previous Change", "Clear Change History",
-	},
-	{"Show Line Numbers", "Word Wrap", "Zoom In", "Zoom Out", "Restore Default Zoom", "Split View", "Move to Other View", "Clone to Other View", "Folder as Workspace", "Show Symbol", "Tab", "Fold All", "Unfold All", "Fold Current Level", "Unfold Current Level", "Fold Level", "Unfold Level", "Document Map", "Function List", "Document List", "Synchronize Vertical Scrolling", "Synchronize Horizontal Scrolling", compareMenu, outlinePanelCommand, markdownPreviewCommand, hexViewCommand, stickyScrollCommand, projectPanelCommand, "Monitoring (tail -f)", "Synchronize Zoom Across Views", "Focus on Another View", "Hide Lines", textDirectionRTL, textDirectionLTR, "Summary...", "Always on Top", "Toggle Full Screen Mode", distractionFreeCommand, namedBrowserMenuCommand, postItCommand, splitHorizontallyCommand, languageSubmenuCommand, windowSubmenuCommand, archiveExplorerCommand, themeMenuCommand},
-	{"Unix (LF)", "Windows (CR LF)", "UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE", "GB18030", "Windows-1252", "Character sets", batchConvertCommand},
-	{"Normal Text", "Go", "JavaScript", "TypeScript", "Python", "JSON", "HTML", "CSS", "Markdown", "SQL"},
-	{"Preferences...", "Tab Width: 2", "Tab Width: 4", "Tab Width: 8", "Indent: Language Default", "Indent: Tabs", "Indent: Spaces", "Auto Indent", "Pair Brackets", "Date Time Format...", "Change History: Margin", "Change History: Indicator", "Change History: Both", "Change History: Off", shortcutMapperCommand, styleConfiguratorCommand, nppImportCommand, installCLICommand, fontLigaturesCommand, smoothWheelCommand},
-	{"MD5", "SHA-1", "SHA-256", "SHA-512", structuredToolsMenu, encodingToolsMenu, compareMenu, formatDocumentCommand, filterLinesCommand, mergeLogsCommand, extractRegexMatchesCommand, extensionsCommand, sharePackCommand, enableLargeEditCommand, csvTableCommand, snippetsCommand, closedDraftsCommand, timeSliceCommand, clipboardRingCommand, textPipelineCommand, macroSubmenuCommand, runSubmenuCommand, settingsSubmenuCommand, "Preferences..."},
-	{"Record Macro", "Stop Recording", "Playback Macro", "Save Current Recorded Macro...", "Run a Macro Multiple Times...", "Playback 5 Times", "Clear Macro", "Saved Macros"},
-	{"Run..."},
-	{},
-	{"Sort By", "Windows...", "Recent Window"},
-	{aboutHelpCommand, debugHelpCommand, feedbackHelpCommand, onboardingCommand, projectPageHelpCommand, userGuideHelpCommand, commandLineHelpCommand, checkUpdatesCommand},
-	{"Select All", "Multi-select All", "Multi-select Next", "Undo Latest Multi-Select", "Skip Current Multi-Select", "Column Editor...", "Begin/End Select", "Begin/End Select in Column Mode", "Select All In-between {} [] or ()"},
+// Encoding (4), Language (5), Settings (6), Macro (8), Run (9), Window (11),
+// Hash (14), and Extensions & Ecosystem (15) remain accessible as nested submenus
+// under File, View, and Tools while preserving every existing command ID and user keybinding.
+var topMenuBarOrder = [...]int{
+	menuIndexFile,
+	menuIndexEdit,
+	menuIndexSelection,
+	menuIndexSearch,
+	menuIndexView,
+	menuIndexTools,
+	menuIndexHelp,
 }
 
-func init() {
-	if runtime.GOOS == "windows" {
-		commands := menuCommands[0]
-		if exitIdx := slices.Index(commands, "Exit"); exitIdx >= 0 {
-			menuCommands[0] = slices.Insert(commands, exitIdx, administratorWindowCommand)
-		} else {
-			menuCommands[0] = slices.Insert(commands, len(commands)-1, administratorWindowCommand)
-		}
-	}
-}
+var menuCommands = defaultMenuCommands(runtime.GOOS)
 
 func fileMenuCount() int {
 	for index, command := range menuCommands[0] {

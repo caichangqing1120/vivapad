@@ -185,7 +185,7 @@ func menuCommandIcon(command string) (gfx.Icon, bool) {
 		return selectAllIcon, true
 	case "Duplicate Line":
 		return duplicateIcon, true
-	case "Read-Only in Notepad++":
+	case readOnlyCurrentCommand, "Read-Only in Notepad++":
 		return lockIcon, true
 	case "Comment/Uncomment", formatDocumentCommand, structuredToolsMenu, encodingToolsMenu, csvTableCommand, snippetsCommand:
 		return codeIcon, true
@@ -234,7 +234,7 @@ func menuCommandIcon(command string) (gfx.Icon, bool) {
 
 	case batchConvertCommand:
 		return replaceIcon, true
-	case "Preferences...", "Date Time Format...", extensionsCommand:
+	case "Preferences...", "Date Time Format...", extensionsCommand, ecosystemSubmenuCommand:
 		return settingsIcon, true
 	case shortcutMapperCommand:
 		return keyboardIcon, true
@@ -244,7 +244,7 @@ func menuCommandIcon(command string) (gfx.Icon, bool) {
 		return searchIcon, true
 	case nppImportCommand:
 		return openIcon, true
-	case "MD5", "SHA-1", "SHA-256", "SHA-512":
+	case hashToolsMenu, "MD5", "SHA-1", "SHA-256", "SHA-512":
 		return hashIcon, true
 
 	case "Record Macro":

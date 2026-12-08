@@ -61,7 +61,8 @@ var preferenceChinese = map[string]string{
 	// Top menu bar
 	"File": "文件", "Edit": "编辑", "Selection": "选择", "Search": "搜索", "View": "视图", "Encoding": "编码",
 	"Language": "语言", "Settings": "设置", "Tools": "工具", "Macro": "宏", "Run": "运行",
-	"Plugins": "插件", "Window": "窗口", "Window & Tabs": "窗口与标签", "?": "帮助",
+	"Plugins": "插件", "Window": "窗口", "Window & Tabs": "窗口与标签", "Help": "帮助", "?": "帮助",
+	hashToolsMenu: "哈希计算", ecosystemSubmenuCommand: "扩展与生态",
 
 	// File menu
 	"New": "新建", "Open": "打开", "Open...": "打开…", "Save": "保存", "Save As...": "另存为…",

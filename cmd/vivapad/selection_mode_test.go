@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/vivaui/viva/gfx"
@@ -46,18 +47,22 @@ func TestBeginEndSelectShortcutAndCompactMenu(t *testing.T) {
 	if handled, err := driver.ShortcutChord(primary()|gfx.ModifierShift, 'b'); err != nil || !handled {
 		t.Fatalf("start shortcut handled=%v err=%v", handled, err)
 	}
-	clickID(t, driver, menuScope.At(1))
-	bounds := revealEditMenuItem(t, driver, 15)
-	if bounds.Y+bounds.Height > 400-statusHeight {
-		t.Fatalf("selection menu bounds = %+v", bounds)
-	}
+	clickID(t, driver, menuScope.At(menuIndexSelection))
+	idx := slices.Index(menuCommands[menuIndexSelection], "Begin/End Select")
+	var bounds gfx.Rect
 	for _, hit := range driver.Snapshot().Hits {
-		if hit.ID == menuItemScope.At(15) && !hit.Checked {
-			t.Fatalf("selection menu is unchecked: %+v", hit)
+		if hit.ID == menuItemScope.At(idx) {
+			bounds = hit.Bounds
+			if !hit.Checked {
+				t.Fatalf("selection menu is unchecked: %+v", hit)
+			}
 		}
 	}
+	if bounds.Height == 0 || bounds.Y+bounds.Height > 400-statusHeight {
+		t.Fatalf("selection menu bounds = %+v", bounds)
+	}
 	doc.Editor.MoveTo(4, false)
-	clickID(t, driver, menuItemScope.At(15))
+	clickID(t, driver, menuItemScope.At(idx))
 	if doc.Editor.Selection() != (text.Range{Start: 1, End: 4}) || state.menuSelected("Begin/End Select") {
 		t.Fatalf("menu did not finish shortcut selection: %+v", doc.Editor.Selection())
 	}

@@ -40,6 +40,9 @@ func (state *model) openProductivityMenu(command string, from int) bool {
 }
 
 func (state *model) productivityMenuKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if result, handled := state.submenuBackKey(event); handled {
+		return result, true
+	}
 	if state.menuOpen != 3 && state.menuOpen != 7 || event.Modifiers != 0 {
 		return gfx.EventResult{}, false
 	}

@@ -42,6 +42,8 @@ var preferenceChineseExtra = map[string]string{
 	"Activate editor view":     "激活编辑视图",
 	"Save changes dialog":      "保存更改对话框",
 	"Close menu":               "关闭菜单",
+	"← Back":                   "← 返回",
+	"Back to parent menu":      "返回上一级菜单",
 	"Apply Diff Hunk":          "应用此差异块",
 	"Enable Editing":           "启用大文件编辑",
 

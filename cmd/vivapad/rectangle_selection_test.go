@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -365,9 +366,13 @@ func TestColumnSelectionMenuScrollsToLastCommandAtCompactSize(t *testing.T) {
 	if state.editMenuOffset != 1 {
 		t.Fatalf("Edit scroll offset = %d", state.editMenuOffset)
 	}
-	clickID(t, driver, menuItemScope.At(23))
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	clickID(t, driver, menuScope.At(menuIndexSelection))
+	clickID(t, driver, menuItemScope.At(slices.Index(menuCommands[menuIndexSelection], "Begin/End Select in Column Mode")))
 	if !state.menuSelected("Begin/End Select in Column Mode") || state.menuOpen != -1 {
-		t.Fatal("last Edit command was not reachable")
+		t.Fatal("Begin/End Select in Column Mode command was not reachable")
 	}
 }
 

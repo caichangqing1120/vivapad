@@ -446,14 +446,16 @@ func TestChineseSubmenusAndEntrypointDiscoverability(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Edit -> Read-Only submenu renders Chinese labels in Chinese UI mode.
+	// 1. Edit -> Read-Only on Current Document renders Chinese label in Chinese UI mode.
 	clickID(t, driver, menuScope.At(1))
-	clickID(t, driver, menuItemScope.At(slices.Index(menuCommands[1], "Read-Only in Notepad++")))
+	revealEditMenuItem(t, driver, slices.Index(menuCommands[1], readOnlyCurrentCommand))
 	if !slices.ContainsFunc(driver.Snapshot().Texts, func(label gfx.Text) bool { return strings.Contains(label.Value, "当前文档只读") }) {
-		t.Fatal("Read-Only submenu did not render Chinese label")
+		t.Fatal("Read-Only menu item did not render Chinese label")
 	}
-	if slices.ContainsFunc(driver.Snapshot().Texts, func(label gfx.Text) bool { return strings.Contains(label.Value, "Read-Only on Current Document") }) {
-		t.Fatal("Read-Only submenu leaked raw English label in Chinese mode")
+	if slices.ContainsFunc(driver.Snapshot().Texts, func(label gfx.Text) bool {
+		return strings.Contains(label.Value, "Read-Only on Current Document") || strings.Contains(label.Value, "Read-Only in Notepad++")
+	}) {
+		t.Fatal("Read-Only menu item leaked raw English label in Chinese mode")
 	}
 	clickID(t, driver, menuScope.At(1))
 
