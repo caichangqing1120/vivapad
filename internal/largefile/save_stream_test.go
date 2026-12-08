@@ -500,3 +500,140 @@ func TestOverlaySaveAsWritesNewFileAndChecksDiskSpace(t *testing.T) {
 		t.Fatalf("low-space target should not exist: %v", err)
 	}
 }
+
+func TestOverlaySaveReadAmplificationReduced(t *testing.T) {
+	const fileSize = int64(4 << 20)
+	line := strings.Repeat("log-entry-0123456789abcdef-", 4) + "\n"
+	source := bytes.Repeat([]byte(line), int(fileSize)/len(line)+1)[:fileSize]
+	o, path := openOverlay(t, source)
+	if err := o.Insert(128, []byte("EDITED\n")); err != nil {
+		t.Fatal(err)
+	}
+	want := overlayBytes(t, o)
+
+	var totalRead int64
+	oldHook := saveReadHook
+	saveReadHook = func(n int64) { totalRead += n }
+	t.Cleanup(func() { saveReadHook = oldHook })
+
+	if err := o.Save(context.Background()); err != nil {
+		t.Fatalf("Save failed: %v", err)
+	}
+	next, err := o.OpenSaved(path)
+	if err != nil {
+		t.Fatalf("OpenSaved failed: %v", err)
+	}
+	defer next.Close()
+	if !next.Progress().Done {
+		t.Fatal("OpenSaved did not reuse streaming index; background full-file reindex would run")
+	}
+	if err := o.Rebase(next); err != nil {
+		t.Fatalf("Rebase failed: %v", err)
+	}
+	// Expect ~1x base read plus at most 2 bounded baseline samples (2 * 128 KiB),
+	// dramatically below the legacy 5x read amplification.
+	maxAllowed := fileSize + 4*baselineSampleBytes
+	ratio := float64(totalRead) / float64(fileSize)
+	t.Logf("Save+OpenSaved+Rebase read %d bytes for %d-byte file (%.3fx)", totalRead, fileSize, ratio)
+	if totalRead > maxAllowed {
+		t.Fatalf("read amplification too high: read %d bytes (%.3fx), want <= %d", totalRead, ratio, maxAllowed)
+	}
+	if !bytes.Equal(readSaved(t, path), want) {
+		t.Fatal("saved bytes mismatch")
+	}
+	assertOverlay(t, o, want)
+}
+
+func TestOverlayOpenSavedMatchesFullIndex(t *testing.T) {
+	cases := []struct {
+		name string
+		data []byte
+	}{
+		{name: "empty", data: nil},
+		{name: "trailing CR", data: []byte("one\r\ntwo\rthree\nfour\r")},
+		{
+			name: "split CRLF across chunk boundary and long line",
+			data: bytes.Join([][]byte{
+				bytes.Repeat([]byte("a"), pageSize-1),
+				[]byte("\r\n"),
+				bytes.Repeat([]byte("b"), pageSize+17),
+				[]byte("\n"),
+				bytes.Repeat([]byte("line\n"), lineStride+50),
+				[]byte("tail\r"),
+			}, nil),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			o, path := openOverlay(t, []byte("seed"))
+			if err := o.Replace(0, o.Len(), tc.data); err != nil {
+				t.Fatal(err)
+			}
+			if err := o.Save(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			fast, err := o.OpenSaved(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer fast.Close()
+			if !fast.Progress().Done {
+				t.Fatal("OpenSaved did not deliver completed index")
+			}
+			full, err := Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer full.Close()
+			fullProg := indexed(t, full)
+			fastProg := fast.Progress()
+			if fastProg.Size != fullProg.Size || fastProg.IndexedBytes != fullProg.IndexedBytes || fastProg.Lines != fullProg.Lines {
+				t.Fatalf("progress mismatch: fast=%+v full=%+v", fastProg, fullProg)
+			}
+			fast.mu.RLock()
+			fastCP, fastLineStart, fastTrailingCR := append([]checkpoint(nil), fast.checkpoints...), fast.lineStart, fast.trailingCR
+			fast.mu.RUnlock()
+			full.mu.RLock()
+			fullCP, fullLineStart, fullTrailingCR := append([]checkpoint(nil), full.checkpoints...), full.lineStart, full.trailingCR
+			full.mu.RUnlock()
+			if fastLineStart != fullLineStart || fastTrailingCR != fullTrailingCR || len(fastCP) != len(fullCP) {
+				t.Fatalf("index metadata mismatch: fast=(lineStart=%d trailingCR=%v cp=%d) full=(lineStart=%d trailingCR=%v cp=%d)",
+					fastLineStart, fastTrailingCR, len(fastCP), fullLineStart, fullTrailingCR, len(fullCP))
+			}
+			for i := range fastCP {
+				if fastCP[i] != fullCP[i] {
+					t.Fatalf("checkpoint[%d]: fast=%+v full=%+v", i, fastCP[i], fullCP[i])
+				}
+			}
+		})
+	}
+}
+
+func TestOverlayRebaseDetectsTamperingAfterSave(t *testing.T) {
+	o, path := openOverlay(t, []byte("alpha\nbeta\n"))
+	if err := o.Insert(0, []byte("edit-")); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.Save(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := bytes.Repeat([]byte("X"), int(info.Size()))
+	if err := os.WriteFile(path, tampered, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	next, err := o.OpenSaved(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+	if err := o.Rebase(next); !errors.Is(err, ErrChanged) {
+		t.Fatalf("tampered post-save file accepted by Rebase: %v", err)
+	}
+}

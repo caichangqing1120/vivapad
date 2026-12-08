@@ -1,12 +1,14 @@
 package largefile
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -324,5 +326,130 @@ func TestLongLiteralUnicodeFallbackAndCancellation(t *testing.T) {
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("ASCII fast scan ignored cancellation: %v", err)
+	}
+}
+
+func TestFindStartsDirectlyFromBoundaryWithoutRescanningPrefix(t *testing.T) {
+	const lineLen = 128
+	const fileSize = int64(8 << 20)
+	line := bytes.Repeat([]byte{'a'}, lineLen)
+	line[lineLen-1] = '\n'
+	data := bytes.Repeat(line, int(fileSize)/lineLen)
+
+	earlyLine := 8000 // ~1 MiB
+	earlyOff := int64(earlyLine)*lineLen + 10
+	copy(data[earlyOff:], "NEEDLE_TOKEN")
+
+	lateLine := 48000 // ~6 MiB
+	lateOff := int64(lateLine)*lineLen + 20
+	copy(data[lateOff:], "NEEDLE_TOKEN")
+
+	path := fixture(t, string(data))
+	file, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	indexed(t, file)
+
+	var readBytes atomic.Int64
+	oldHook := findReadHook
+	findReadHook = func(n int64) { readBytes.Add(n) }
+	t.Cleanup(func() { findReadHook = oldHook })
+
+	// Forward from 5 MiB must find the 6 MiB hit without reading the first 5 MiB.
+	hit, found, err := file.Find(context.Background(), "NEEDLE_TOKEN", SearchOptions{MatchCase: true}, 5<<20, false)
+	if err != nil || !found || hit.Offset != lateOff || hit.Line != lateLine+1 || hit.Column != 21 {
+		t.Fatalf("forward from 5 MiB: hit=%+v found=%v err=%v", hit, found, err)
+	}
+	fwdRead := readBytes.Load()
+	t.Logf("forward Find from 5 MiB read %.2f MiB of 8 MiB file", float64(fwdRead)/(1<<20))
+	if fwdRead >= 4<<20 {
+		t.Fatalf("forward Find rescanned too much of the file: read %d bytes", fwdRead)
+	}
+
+	// Backward from 2 MiB must find the 1 MiB hit without reading the trailing 6 MiB.
+	readBytes.Store(0)
+	hit, found, err = file.Find(context.Background(), "NEEDLE_TOKEN", SearchOptions{MatchCase: true}, 2<<20, true)
+	if err != nil || !found || hit.Offset != earlyOff || hit.Line != earlyLine+1 || hit.Column != 11 {
+		t.Fatalf("backward from 2 MiB: hit=%+v found=%v err=%v", hit, found, err)
+	}
+	bwdRead := readBytes.Load()
+	t.Logf("backward Find from 2 MiB read %.2f MiB of 8 MiB file", float64(bwdRead)/(1<<20))
+	if bwdRead >= 4<<20 {
+		t.Fatalf("backward Find rescanned too much of the file: read %d bytes", bwdRead)
+	}
+}
+
+func TestFindParallelChunkBoundariesAndRegexPrefilter(t *testing.T) {
+	// Build a ~5 MiB file spanning multiple 1 MiB parallel chunks with mixed
+	// CRLF/CR/LF endings and markers near chunk edges.
+	var sb strings.Builder
+	filler := strings.Repeat("0123456789abcdef", 8) + "\r\n" // 130 bytes
+	type marker struct {
+		line int
+		off  int64
+		col  int
+		text string
+	}
+	var markers []marker
+	curLine := 1
+	for sb.Len() < 5<<20 {
+		if len(markers) == 0 && sb.Len() >= (1<<20)-40 {
+			off := int64(sb.Len() + 4)
+			sb.WriteString("pre ERROR-1001 post\r\n")
+			markers = append(markers, marker{line: curLine, off: off, col: 5, text: "ERROR-1001"})
+			curLine++
+			continue
+		}
+		if len(markers) == 1 && sb.Len() >= (3<<20)-20 {
+			off := int64(sb.Len() + 4)
+			sb.WriteString("mid ERROR-2002 café\r")
+			markers = append(markers, marker{line: curLine, off: off, col: 5, text: "ERROR-2002"})
+			curLine++
+			continue
+		}
+		if len(markers) == 2 && sb.Len() >= (4<<20)+100 {
+			off := int64(sb.Len() + 4)
+			sb.WriteString("end ERROR-3003 tail\n")
+			markers = append(markers, marker{line: curLine, off: off, col: 5, text: "ERROR-3003"})
+			curLine++
+			continue
+		}
+		sb.WriteString(filler)
+		curLine++
+	}
+	file, err := Open(fixture(t, sb.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	indexed(t, file)
+
+	opts := SearchOptions{Regex: true, MatchCase: true}
+	// Forward from 0 -> marker 0 -> marker 1 -> marker 2 -> wrap to marker 0.
+	boundary := int64(0)
+	for i := 0; i < 4; i++ {
+		want := markers[i%len(markers)]
+		hit, found, err := file.Find(context.Background(), `ERROR-\d{4}`, opts, boundary, false)
+		if err != nil || !found || hit.Offset != want.off || hit.Line != want.line || hit.Column != want.col {
+			t.Fatalf("forward step %d from %d: got %+v found=%v err=%v, want %+v", i, boundary, hit, found, err, want)
+		}
+		boundary = hit.End
+	}
+	// Backward from EOF -> marker 2 -> marker 1 -> marker 0 -> wrap to marker 2.
+	boundary = int64(sb.Len())
+	for i := 0; i < 4; i++ {
+		want := markers[(len(markers)-1-(i%len(markers)))%len(markers)]
+		hit, found, err := file.Find(context.Background(), `ERROR-\d{4}`, opts, boundary, true)
+		if err != nil || !found || hit.Offset != want.off || hit.Line != want.line || hit.Column != want.col {
+			t.Fatalf("backward step %d from %d: got %+v found=%v err=%v, want %+v", i, boundary, hit, found, err, want)
+		}
+		boundary = hit.Offset
+	}
+	// Case-insensitive literal across parallel chunks.
+	hit, found, err := file.Find(context.Background(), "error-2002", SearchOptions{WholeWord: true}, markers[0].off+int64(len(markers[0].text)), false)
+	if err != nil || !found || hit.Offset != markers[1].off || hit.Line != markers[1].line || hit.Column != markers[1].col {
+		t.Fatalf("case-insensitive whole-word parallel hit: %+v found=%v err=%v", hit, found, err)
 	}
 }

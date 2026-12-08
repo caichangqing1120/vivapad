@@ -31,9 +31,13 @@ type Document struct {
 	// the draft and keep close/reload gates armed until Rebase succeeds.
 	overlayRebasePending bool
 
-	saved         string
-	savedDisk     []byte
-	savedDigest   string
+	saved            string
+	savedTextLen     int
+	savedTextDigest  [sha256.Size]byte
+	savedHasTextHash bool
+	savedDisk        []byte
+	savedDiskLen     int64
+	savedDigest      string
 	savedNewline  string
 	savedEncoding Encoding
 	savedEOL      string
@@ -83,6 +87,11 @@ const (
 	CRLF
 	CR
 )
+
+// SavedSnapshotByteLimit is the size threshold at or above which Document stops
+// retaining full heap copies of saved text and saved disk bytes, using SHA-256
+// digests and byte lengths instead to avoid 3-4x resident memory inflation.
+const SavedSnapshotByteLimit int64 = 4 << 20
 
 func New(name string) *Document {
 	doc := newDocument(name, text.NewEditor(""))
@@ -160,9 +169,7 @@ func open(path string, selected *Encoding, maxBytes int64) (*Document, error) {
 	doc.Editor.MoveTo(0, false)
 	doc.Editor.SetSavePoint()
 	doc.Editor.TrackLineEdits()
-	doc.saved = value
-	doc.savedDisk = file.data
-	doc.savedDigest = digest(file.data)
+	doc.setSavedSnapshot(value, file.data)
 	doc.savedNewline, doc.savedEncoding = newline, file.encoding
 	// Bind only after the editor is final and before the first undoable edit.
 	if !doc.lightweight {
@@ -221,7 +228,7 @@ func (doc *Document) Dirty() bool {
 		return doc.recovered || doc.overlayRebasePending || doc.overlay != nil && doc.overlay.Dirty()
 	}
 	history := doc.syncFormatHistory()
-	if doc.Path == "" && doc.saved == "" && !doc.recovered && doc.newline == doc.savedNewline && doc.encoding == doc.savedEncoding && doc.Editor.RuneCount() == 0 && !doc.Editor.CompositionActive() {
+	if doc.Path == "" && doc.savedTextLen == 0 && !doc.recovered && doc.newline == doc.savedNewline && doc.encoding == doc.savedEncoding && doc.Editor.RuneCount() == 0 && !doc.Editor.CompositionActive() {
 		return false
 	}
 	return doc.recovered || doc.uniformEOL || !doc.Editor.AtSavePoint() || !doc.matchesSaved() || doc.newline != doc.savedNewline || doc.encoding != doc.savedEncoding || history != nil && doc.EOLSequence() != doc.savedEOL
@@ -237,6 +244,44 @@ func (doc *Document) DiskDigest() string {
 func digest(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+func digestString(value string) [sha256.Size]byte {
+	hasher := sha256.New()
+	var buf [32 << 10]byte
+	for len(value) > 0 {
+		n := copy(buf[:], value)
+		_, _ = hasher.Write(buf[:n])
+		value = value[n:]
+	}
+	var sum [sha256.Size]byte
+	hasher.Sum(sum[:0])
+	return sum
+}
+
+func (doc *Document) setSavedSnapshot(value string, data []byte) {
+	doc.savedMatchValid = false
+	doc.savedTextLen = len(value)
+	doc.savedDiskLen = int64(len(data))
+	doc.savedDigest = digest(data)
+	if int64(len(data)) >= SavedSnapshotByteLimit || int64(len(value)) >= SavedSnapshotByteLimit {
+		doc.saved = ""
+		doc.savedDisk = nil
+		doc.savedTextDigest = digestString(value)
+		doc.savedHasTextHash = true
+		return
+	}
+	doc.saved = value
+	doc.savedDisk = data
+	doc.savedTextDigest = [sha256.Size]byte{}
+	doc.savedHasTextHash = false
+}
+
+func (doc *Document) savedDiskSize() int64 {
+	if doc.savedDisk != nil {
+		return int64(len(doc.savedDisk))
+	}
+	return doc.savedDiskLen
 }
 
 func (doc *Document) SetLineEnding(ending LineEnding) {
@@ -332,7 +377,7 @@ func (doc *Document) saveWithPermission(path string, write func(string, []byte) 
 		sameSource = sourceErr == nil && targetErr == nil && os.SameFile(source, target)
 	}
 	if sameSource {
-		matches, err := diskBytesMatch(absolute, doc.savedDisk)
+		matches, err := doc.diskMatchesSaved(absolute)
 		if err != nil {
 			return err
 		}
@@ -353,14 +398,23 @@ func (doc *Document) saveWithPermission(path string, write func(string, []byte) 
 		if statErr != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0222 == 0 {
 			return err
 		}
-		if err := authorize(absolute, doc.savedDisk, data); err != nil {
+		original := doc.savedDisk
+		if original == nil && doc.savedDigest != "" {
+			var readErr error
+			original, readErr = os.ReadFile(absolute)
+			if readErr != nil {
+				return readErr
+			}
+			if int64(len(original)) != doc.savedDiskLen || digest(original) != doc.savedDigest {
+				return fmt.Errorf("%s changed on disk; use Save As", doc.Name)
+			}
+		}
+		if err := authorize(absolute, original, data); err != nil {
 			return err
 		}
 	}
-	doc.Path, doc.Name, doc.saved = absolute, filepath.Base(absolute), value
-	doc.savedMatchValid = false
-	doc.savedDisk = data
-	doc.savedDigest = digest(data)
+	doc.Path, doc.Name = absolute, filepath.Base(absolute)
+	doc.setSavedSnapshot(value, data)
 	doc.savedNewline, doc.savedEncoding = doc.newline, doc.encoding
 	doc.savedEOL = doc.EOLSequence()
 	doc.uniformEOL = false
@@ -401,7 +455,69 @@ func (doc *Document) DiskMatchesSaved() (bool, error) {
 	if doc.large != nil {
 		return false, ErrLargeFileReadOnly
 	}
-	return diskBytesMatch(doc.Path, doc.savedDisk)
+	return doc.diskMatchesSaved(doc.Path)
+}
+
+func (doc *Document) diskMatchesSaved(path string) (bool, error) {
+	if doc.savedDisk != nil {
+		return diskBytesMatch(path, doc.savedDisk)
+	}
+	if doc.savedDigest != "" {
+		return diskDigestMatch(path, doc.savedDiskLen, doc.savedDigest)
+	}
+	return diskBytesMatch(path, nil)
+}
+
+func (doc *Document) fileMatchesSaved(file io.Reader, size int64) (bool, error) {
+	if doc.savedDisk != nil {
+		return fileBytesMatch(file, size, doc.savedDisk)
+	}
+	if doc.savedDigest != "" {
+		return fileDigestMatch(file, size, doc.savedDiskLen, doc.savedDigest)
+	}
+	return fileBytesMatch(file, size, nil)
+}
+
+func diskDigestMatch(path string, expectedLen int64, expectedDigest string) (bool, error) {
+	file, err := openDocumentFile(path)
+	if err != nil {
+		return false, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, nil
+	}
+	return fileDigestMatch(file, info.Size(), expectedLen, expectedDigest)
+}
+
+func fileDigestMatch(file io.Reader, size, expectedLen int64, expectedDigest string) (bool, error) {
+	if size != expectedLen {
+		return false, nil
+	}
+	hasher := sha256.New()
+	var buffer [32 << 10]byte
+	remaining := expectedLen
+	for remaining > 0 {
+		chunk := buffer[:min(remaining, int64(len(buffer)))]
+		if _, err := io.ReadFull(file, chunk); err != nil {
+			if err == io.EOF || err == io.ErrUnexpectedEOF {
+				return false, nil
+			}
+			return false, err
+		}
+		_, _ = hasher.Write(chunk)
+		remaining -= int64(len(chunk))
+	}
+	// Check for growth after Stat as well as changes within the saved length.
+	_, err := io.ReadFull(file, buffer[:1])
+	if err == io.EOF {
+		return hex.EncodeToString(hasher.Sum(nil)) == expectedDigest, nil
+	}
+	return false, err
 }
 
 func diskBytesMatch(path string, expected []byte) (bool, error) {
@@ -498,14 +614,20 @@ func (doc *Document) ValidateEncoding() error {
 	return err
 }
 
-// SaveDiffersFromSnapshot compares save output with the captured disk bytes
+// SaveDiffersFromSnapshot compares save output with the captured disk snapshot
 // without reading or writing the current file.
 func (doc *Document) SaveDiffersFromSnapshot() (bool, error) {
 	data, err := doc.encodeForSave(doc.Editor.String())
 	if err != nil {
 		return false, err
 	}
-	return !bytes.Equal(data, doc.savedDisk), nil
+	if doc.savedDisk != nil {
+		return !bytes.Equal(data, doc.savedDisk), nil
+	}
+	if doc.savedDigest != "" {
+		return int64(len(data)) != doc.savedDiskLen || digest(data) != doc.savedDigest, nil
+	}
+	return len(data) != 0, nil
 }
 
 func (doc *Document) encodeForSave(value string) ([]byte, error) {
@@ -566,13 +688,19 @@ func (doc *Document) ReplaceAll(query, replacement string) int {
 
 func (doc *Document) matchesSaved() bool {
 	if doc.Editor == nil {
-		return doc.saved == ""
+		return doc.savedTextLen == 0
 	}
 	rev := doc.Editor.TrackEdits()
 	if doc.savedMatchValid && doc.savedMatchEditor == doc.Editor && doc.savedMatchRev == rev {
 		return doc.savedMatches
 	}
-	matches := doc.Editor.String() == doc.saved
+	var matches bool
+	if doc.savedHasTextHash {
+		value := doc.Editor.String()
+		matches = len(value) == doc.savedTextLen && digestString(value) == doc.savedTextDigest
+	} else {
+		matches = doc.Editor.String() == doc.saved
+	}
 	doc.savedMatchValid = true
 	doc.savedMatchEditor = doc.Editor
 	doc.savedMatchRev = rev

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/app"
@@ -479,5 +481,70 @@ func TestPublicCompositionNetEqualSeparatedEditsMoveAnchor(t *testing.T) {
 	}
 	if anchor := state.selectAnchors[0]; doc.Editor.String() != "aaaa" || anchor.index != 1 || anchor.value != "aaaa" {
 		t.Fatalf("net-equal separated edits lost anchor identity: text=%q anchor=%+v", doc.Editor.String(), anchor)
+	}
+}
+
+func TestCompositionReplacementStartMatchesEditorWithoutAlloc(t *testing.T) {
+	base := "alpha 中😀beta\n" + strings.Repeat("x", 1024)
+	ed := text.NewEditor(base)
+	events := []app.TextEvent{
+		{HasReplacement: true, Replacement: app.TextRange{Start: 0, End: 2}},
+		{HasReplacement: true, Replacement: app.TextRange{Start: 8, End: 5}},
+		{HasReplacement: true, Replacement: app.TextRange{Start: -3, End: 2}},
+		{HasReplacement: true, Replacement: app.TextRange{Start: 99999, End: 99999}},
+		{HasReplacementUTF16: true, ReplacementUTF16: text.UTF16Range{Start: 0, Length: 1}},
+		{HasReplacementUTF16: true, ReplacementUTF16: text.UTF16Range{Start: 7, Length: 2}},  // start of 😀
+		{HasReplacementUTF16: true, ReplacementUTF16: text.UTF16Range{Start: 8, Length: 1}},  // inside surrogate pair
+		{HasReplacementUTF16: true, ReplacementUTF16: text.UTF16Range{Start: 9, Length: 1}},  // after 😀
+		{HasReplacementUTF16: true, ReplacementUTF16: text.UTF16Range{Start: -1, Length: 1}}, // negative
+		{HasReplacementUTF16: true, ReplacementUTF16: text.UTF16Range{Start: 99999, Length: 1}},
+	}
+	for i, ev := range events {
+		want := compositionReplacementStartEditor(ed, ev)
+		got := compositionReplacementStart(base, ev)
+		if got != want {
+			t.Fatalf("case %d (%+v): string=%d editor=%d", i, ev, got, want)
+		}
+		if allocs := testing.AllocsPerRun(50, func() { _ = compositionReplacementStart(base, ev) }); allocs != 0 {
+			t.Fatalf("case %d: compositionReplacementStart allocated %.1f times", i, allocs)
+		}
+		if allocs := testing.AllocsPerRun(50, func() { _ = compositionReplacementStartEditor(ed, ev) }); allocs != 0 {
+			t.Fatalf("case %d: compositionReplacementStartEditor allocated %.1f times", i, allocs)
+		}
+	}
+}
+
+func TestCompositionHotPathAvoidsFullDocumentRuneAndEditorAllocations(t *testing.T) {
+	state := newModel()
+	doc := state.space.Current()
+	payload := strings.Repeat("sample line 0123456789\n", 45_000) // ~1 MiB
+	doc.Editor.Insert(payload)
+	doc.Editor.ClearHistory()
+	doc.Editor.MoveTo(doc.Editor.RuneCount(), false)
+	if !doc.Editor.EnableTentativeComposition() {
+		t.Fatal("published Viva rejected the document composition capability")
+	}
+	input := state.macroTextInput(doc)
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	for _, preedit := range []string{"z", "zh", "zho", "zhon", "zhong"} {
+		if _, err := input.OnEvent(app.TextEvent{Kind: app.TextSetMarked, CompositionPhase: text.CompositionUpdate, Text: preedit}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := input.OnEvent(app.TextEvent{Kind: app.TextInsert, CompositionPhase: text.CompositionResult, Text: "中"}); err != nil {
+		t.Fatal(err)
+	}
+	runtime.ReadMemStats(&after)
+	allocated := after.TotalAlloc - before.TotalAlloc
+	t.Logf("5 CJK updates + commit on ~1 MiB doc allocated %.2f MiB total", float64(allocated)/(1<<20))
+	if !strings.HasSuffix(doc.Editor.String(), "中") || state.provisional.doc != nil {
+		t.Fatalf("unexpected final state: suffix=%q provisional=%+v", doc.Editor.String()[len(doc.Editor.String())-16:], state.provisional)
+	}
+	// Each event produces one TextState.Value (~1 MiB) from Viva's TextStateOf;
+	// previously the hot path allocated >40 MiB (full []rune + text.NewEditor + extra String copies).
+	if allocated >= 20<<20 {
+		t.Fatalf("CJK composition hot path allocated %.2f MiB (want < 20 MiB)", float64(allocated)/(1<<20))
 	}
 }

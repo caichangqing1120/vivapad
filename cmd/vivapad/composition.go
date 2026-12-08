@@ -21,16 +21,22 @@ type compositionOwner struct {
 	target gfx.ID
 }
 
-// provisionalComposition captures the preedit's rollback base and the selection
-// anchor that existed before the first update. Bookmark and select-anchor
-// tracking is applied once, from this frame, when the composition terminates.
+// provisionalComposition captures the preedit's rollback metadata and the
+// selection anchor that existed before the first update. Full-document string
+// snapshots are captured only when select-anchor tracking or macro recording
+// needs exact text diffs, keeping normal CJK preedit updates free of redundant
+// whole-document copies.
 type provisionalComposition struct {
-	doc           *document.Document
-	base          string
-	ordinaryBase  string
-	anchor        int
-	ordinaryStart int
-	recoveryTab   *recovery.Tab
+	doc             *document.Document
+	base            string
+	ordinaryBase    string
+	hasBase         bool
+	ordinaryChanged bool
+	baseRuneCount   int
+	baseRev         uint64
+	anchor          int
+	ordinaryStart   int
+	recoveryTab     *recovery.Tab
 }
 
 // documentTextInput resolves one of VivaPad's two document editor surfaces. It
@@ -410,13 +416,19 @@ func (state *model) cancelLegacyDocumentPreedit(doc *document.Document) {
 		return
 	}
 	if mark, composing := doc.Editor.Composition(); composing {
-		before := doc.Editor.String()
+		hasAnchor := state.hasSelectAnchor(doc)
+		before := ""
+		if hasAnchor {
+			before = doc.Editor.String()
+		}
 		canceled := false
 		state.editWithBookmarkAnchor(doc, func() { canceled = doc.Editor.CancelComposition() })
 		if !canceled {
 			return
 		}
-		state.relocateSelectAnchors(doc, before, doc.Editor.String(), mark.Start)
+		if hasAnchor {
+			state.relocateSelectAnchors(doc, before, doc.Editor.String(), mark.Start)
+		}
 		for index := range state.rectangles {
 			if selection := &state.rectangles[index]; selection.doc == doc {
 				selection.composing = false
@@ -551,6 +563,19 @@ func (state *model) applyDocumentComposition(doc *document.Document, event app.T
 	return next
 }
 
+func (state *model) hasSelectAnchor(doc *document.Document) bool {
+	for pane := range state.selectAnchors {
+		if state.selectAnchors[pane].doc == doc {
+			return true
+		}
+	}
+	return false
+}
+
+func (state *model) needsCompositionSnapshot(doc *document.Document) bool {
+	return state.macroRecording || state.hasSelectAnchor(doc)
+}
+
 func (state *model) applyDocumentCompositionEvent(doc *document.Document, event app.TextEvent) (app.TextState, bool) {
 	if doc == nil || doc.Editor == nil {
 		return app.TextState{}, false
@@ -573,13 +598,32 @@ func (state *model) applyDocumentCompositionEvent(doc *document.Document, event 
 		return app.TextStateOf(doc.Editor), false
 	}
 
-	before := app.TextStateOf(doc.Editor)
-	base := doc.Editor.String()
-	anchor := doc.Editor.Selection().Start
-	var recoveryTab *recovery.Tab
-	if event.CompositionPhase == text.CompositionUpdate && state.provisional.doc != doc && !doc.Lightweight() && doc.Dirty() {
-		tab := state.recoveryTab(doc)
-		recoveryTab = &tab
+	isFirstUpdate := event.CompositionPhase == text.CompositionUpdate && state.provisional.doc != doc
+	var (
+		base            string
+		hasBase         bool
+		anchor          int
+		ordinaryStart   int
+		beforeRuneCount int
+		beforeRev       uint64
+		recoveryTab     *recovery.Tab
+	)
+	if isFirstUpdate {
+		anchor = doc.Editor.Selection().Start
+		beforeRuneCount = doc.Editor.RuneCount()
+		beforeRev = doc.Editor.TrackEdits()
+		ordinaryStart = anchor
+		if event.HasReplacement || event.HasReplacementUTF16 {
+			ordinaryStart = compositionReplacementStartEditor(doc.Editor, event)
+		}
+		if !doc.Lightweight() && doc.Dirty() {
+			tab := state.recoveryTab(doc)
+			recoveryTab = &tab
+		}
+		if state.needsCompositionSnapshot(doc) {
+			base = doc.Editor.String()
+			hasBase = true
+		}
 	}
 	handled := doc.Editor.ApplyComposition(text.CompositionEvent{
 		Phase:               event.CompositionPhase,
@@ -591,54 +635,85 @@ func (state *model) applyDocumentCompositionEvent(doc *document.Document, event 
 		HasReplacementUTF16: event.HasReplacementUTF16,
 	})
 	if !handled {
-		return before, false
+		return app.TextStateOf(doc.Editor), false
 	}
+	next := app.TextStateOf(doc.Editor)
 	if event.CompositionPhase == text.CompositionUpdate {
 		if marked, active := doc.Editor.Composition(); active {
-			if state.provisional.doc != doc {
-				ordinaryStart := anchor
-				if event.HasReplacement || event.HasReplacementUTF16 {
-					ordinaryStart = compositionReplacementStart(base, event)
-				}
+			if isFirstUpdate {
+				afterRuneCount := doc.Editor.RuneCount()
+				markedRunes := max(0, marked.End-marked.Start)
+				ordinaryChanged := afterRuneCount-markedRunes != beforeRuneCount
 				ordinaryBase := base
-				value := []rune(doc.Editor.String())
-				if marked.Start >= 0 && marked.Start <= marked.End && marked.End <= len(value) {
-					ordinaryBase = string(value[:marked.Start]) + string(value[marked.End:])
+				if hasBase && ordinaryChanged && marked.Start >= 0 && marked.Start <= marked.End && marked.End <= afterRuneCount {
+					startByte := doc.Editor.ByteOffset(marked.Start)
+					endByte := doc.Editor.ByteOffset(marked.End)
+					if startByte >= 0 && startByte <= endByte && endByte <= len(next.Value) {
+						ordinaryBase = next.Value[:startByte] + next.Value[endByte:]
+					}
 				}
-				state.provisional = provisionalComposition{doc: doc, base: base, ordinaryBase: ordinaryBase, anchor: anchor, ordinaryStart: ordinaryStart, recoveryTab: recoveryTab}
+				state.provisional = provisionalComposition{
+					doc:             doc,
+					base:            base,
+					ordinaryBase:    ordinaryBase,
+					hasBase:         hasBase,
+					ordinaryChanged: ordinaryChanged,
+					baseRuneCount:   beforeRuneCount,
+					baseRev:         beforeRev,
+					anchor:          anchor,
+					ordinaryStart:   ordinaryStart,
+					recoveryTab:     recoveryTab,
+				}
 			}
-			return app.TextStateOf(doc.Editor), true
+			return next, true
 		}
 	}
 	if state.provisional.doc == doc {
 		state.provisional = provisionalComposition{}
 	}
-	return app.TextStateOf(doc.Editor), true
+	return next, true
 }
 
-func (state *model) compositionFrame(doc *document.Document) (string, int, string, int) {
-	if state.provisional.doc == doc {
-		frame := state.provisional
-		return frame.base, frame.anchor, frame.ordinaryBase, frame.ordinaryStart
-	}
-	if doc == nil || doc.Editor == nil {
-		return "", 0, "", 0
-	}
-	value, start := doc.Editor.String(), doc.Editor.Selection().Start
-	return value, start, value, start
-}
-
-func compositionReplacementStart(base string, event app.TextEvent) int {
-	source := text.NewEditor(base)
+func compositionReplacementStartEditor(editor *text.Editor, event app.TextEvent) int {
 	if event.HasReplacementUTF16 {
 		units := event.ReplacementUTF16.Start
-		index := source.UTF16ToRuneIndex(units)
-		if units < 0 || source.RuneIndexToUTF16(index) != units {
-			return source.RuneCount()
+		index := editor.UTF16ToRuneIndex(units)
+		if units < 0 || editor.RuneIndexToUTF16(index) != units {
+			return editor.RuneCount()
 		}
 		return index
 	}
-	return min(max(min(event.Replacement.Start, event.Replacement.End), 0), source.RuneCount())
+	return min(max(min(event.Replacement.Start, event.Replacement.End), 0), editor.RuneCount())
+}
+
+func compositionReplacementStart(base string, event app.TextEvent) int {
+	if event.HasReplacementUTF16 {
+		units := event.ReplacementUTF16.Start
+		if units < 0 {
+			return utf8.RuneCountInString(base)
+		}
+		consumed, index := 0, 0
+		for _, r := range base {
+			if consumed == units {
+				return index
+			}
+			width := 1
+			if r > 0xFFFF {
+				width = 2
+			}
+			if consumed+width > units {
+				return utf8.RuneCountInString(base)
+			}
+			consumed += width
+			index++
+		}
+		return index
+	}
+	start := min(event.Replacement.Start, event.Replacement.End)
+	if start <= 0 {
+		return 0
+	}
+	return min(start, utf8.RuneCountInString(base))
 }
 
 // compositionTerminalRejected reports whether a terminal tagged event must be
@@ -681,39 +756,74 @@ func (state *model) applyMacroComposition(doc *document.Document, event app.Text
 		state.cancelDocumentComposition(doc)
 		return app.TextStateOf(doc.Editor), false
 	}
-	base, anchor, ordinaryBase, ordinaryStart := state.compositionFrame(doc)
-	before := app.TextStateOf(doc.Editor)
-	selectedDirect := state.provisional.doc != doc && before.Selection.Start != before.Selection.End
-	composition, wasComposing := doc.Editor.Composition()
+	hasProvisional := state.provisional.doc == doc
+	sel := doc.Editor.Selection()
+	selectedDirect := !hasProvisional && sel.Start != sel.End
+	needsSnap := state.needsCompositionSnapshot(doc)
+	var frame provisionalComposition
+	if hasProvisional {
+		frame = state.provisional
+		if needsSnap && !frame.hasBase {
+			frame.base = doc.Editor.CommittedString()
+			frame.ordinaryBase = frame.base
+			frame.hasBase = true
+		}
+	} else {
+		frame = provisionalComposition{
+			anchor:        sel.Start,
+			ordinaryStart: sel.Start,
+			baseRuneCount: doc.Editor.RuneCount(),
+			baseRev:       doc.Editor.TrackEdits(),
+		}
+		if needsSnap && event.CompositionPhase != text.CompositionUpdate {
+			frame.base = doc.Editor.String()
+			frame.ordinaryBase = frame.base
+			frame.hasBase = true
+		}
+	}
 	committed := ""
-	switch event.CompositionPhase {
-	case text.CompositionResult:
-		committed = event.Text
-	case text.CompositionCommit:
-		runes := []rune(before.Value)
-		if wasComposing && composition.Start >= 0 && composition.End <= len(runes) && composition.Start <= composition.End {
-			committed = string(runes[composition.Start:composition.End])
+	if state.macroRecording {
+		switch event.CompositionPhase {
+		case text.CompositionResult:
+			committed = event.Text
+		case text.CompositionCommit:
+			if composition, wasComposing := doc.Editor.Composition(); wasComposing && composition.Start >= 0 && composition.Start < composition.End && composition.End <= doc.Editor.RuneCount() {
+				startByte := doc.Editor.ByteOffset(composition.Start)
+				endByte := doc.Editor.ByteOffset(composition.End)
+				cur := doc.Editor.String()
+				if startByte >= 0 && startByte <= endByte && endByte <= len(cur) {
+					committed = cur[startByte:endByte]
+				}
+			}
 		}
 	}
 	next, handled := state.applyDocumentCompositionEvent(doc, event)
 	if !handled {
-		return before, false
+		return next, false
 	}
 	if event.CompositionPhase == text.CompositionUpdate && doc.Editor.CompositionActive() {
 		return next, true
 	}
-	after := doc.Editor.String()
-	if after != base || ordinaryBase != base {
+	after := next.Value
+	textChanged := false
+	if frame.hasBase {
+		textChanged = after != frame.base
+	} else {
+		textChanged = doc.Editor.RuneCount() != frame.baseRuneCount || doc.Editor.TrackEdits() != frame.baseRev
+	}
+	if textChanged || frame.ordinaryChanged {
 		state.bookmarkLines(doc)
-		if event.CompositionPhase == text.CompositionResult && (event.HasReplacement || event.HasReplacementUTF16) {
-			if ordinaryBase != base {
-				state.relocateSelectAnchors(doc, base, ordinaryBase, ordinaryStart)
-				state.relocateSelectAnchors(doc, ordinaryBase, after, compositionReplacementStart(ordinaryBase, event))
+		if state.hasSelectAnchor(doc) && frame.hasBase {
+			if event.CompositionPhase == text.CompositionResult && (event.HasReplacement || event.HasReplacementUTF16) {
+				if frame.ordinaryChanged {
+					state.relocateSelectAnchors(doc, frame.base, frame.ordinaryBase, frame.ordinaryStart)
+					state.relocateSelectAnchors(doc, frame.ordinaryBase, after, compositionReplacementStart(frame.ordinaryBase, event))
+				} else {
+					state.relocateSelectAnchors(doc, frame.base, after, compositionReplacementStart(frame.base, event))
+				}
 			} else {
-				state.relocateSelectAnchors(doc, base, after, compositionReplacementStart(base, event))
+				state.relocateSelectAnchors(doc, frame.base, after, frame.anchor)
 			}
-		} else {
-			state.relocateSelectAnchors(doc, base, after, anchor)
 		}
 		if state.wordCompletion != nil && state.wordCompletion.doc == doc {
 			state.updateWordCompletionAfterInput(doc)
@@ -721,11 +831,11 @@ func (state *model) applyMacroComposition(doc *document.Document, event app.Text
 	}
 	explicitChange := event.HasReplacement && event.Replacement.Start != event.Replacement.End ||
 		event.HasReplacementUTF16 && event.ReplacementUTF16.Length != 0
-	if state.macroRecording && (ordinaryBase != base ||
-		selectedDirect && (after != base || event.CompositionPhase == text.CompositionResult && event.Text != "") ||
-		(event.HasReplacement || event.HasReplacementUTF16) && (after != base || event.Text != "" || explicitChange) ||
+	if state.macroRecording && (frame.ordinaryChanged ||
+		selectedDirect && (textChanged || event.CompositionPhase == text.CompositionResult && event.Text != "") ||
+		(event.HasReplacement || event.HasReplacementUTF16) && (textChanged || event.Text != "" || explicitChange) ||
 		(event.CompositionPhase == text.CompositionUpdate || event.CompositionPhase == text.CompositionCancel ||
-			event.CompositionPhase == text.CompositionEmptyCommit) && after != base) {
+			event.CompositionPhase == text.CompositionEmptyCommit) && textChanged) {
 		state.cancelMacroUnsupported("composition replacement")
 	}
 	if event.CompositionPhase == text.CompositionUpdate || event.CompositionPhase == text.CompositionCancel {

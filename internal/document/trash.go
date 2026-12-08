@@ -85,7 +85,7 @@ func (plan *TrashPlan) verify() error {
 	if _, err := plan.file.Seek(0, io.SeekStart); err != nil {
 		return ErrTrashSourceChanged
 	}
-	matches, err := fileBytesMatch(plan.file, held.Size(), plan.doc.savedDisk)
+	matches, err := plan.doc.fileMatchesSaved(plan.file, held.Size())
 	if err != nil || !matches {
 		return ErrTrashSourceChanged
 	}

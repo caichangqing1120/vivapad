@@ -1,6 +1,8 @@
 package document
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -402,5 +404,125 @@ func TestNewSaveStoresCanonicalPathThroughAliasedParent(t *testing.T) {
 	}
 	if doc.Path != canonical {
 		t.Fatalf("saved path = %q, canonical = %q", doc.Path, canonical)
+	}
+}
+
+func TestLargeDocumentAvoidsRetainingSavedDiskCopies(t *testing.T) {
+	dir := t.TempDir()
+	smallPath := filepath.Join(dir, "small.txt")
+	if err := os.WriteFile(smallPath, []byte("hello world\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	smallDoc, err := Open(smallPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if smallDoc.savedDisk == nil || smallDoc.saved == "" || smallDoc.savedHasTextHash {
+		t.Fatalf("small doc should retain fast snapshot copies: disk=%v savedLen=%d hash=%v", smallDoc.savedDisk != nil, len(smallDoc.saved), smallDoc.savedHasTextHash)
+	}
+
+	largePath := filepath.Join(dir, "large-5mb.txt")
+	line := strings.Repeat("0123456789abcdef", 4) + "\n" // 65 bytes
+	content := bytes.Repeat([]byte(line), int(SavedSnapshotByteLimit)/len(line)+16384)
+	if int64(len(content)) <= SavedSnapshotByteLimit {
+		t.Fatalf("fixture size %d must exceed SavedSnapshotByteLimit %d", len(content), SavedSnapshotByteLimit)
+	}
+	if err := os.WriteFile(largePath, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	doc, err := Open(largePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.savedDisk != nil {
+		t.Fatalf("large document retained %d-byte savedDisk copy", len(doc.savedDisk))
+	}
+	if doc.saved != "" {
+		t.Fatalf("large document retained %d-byte saved string copy", len(doc.saved))
+	}
+	if !doc.savedHasTextHash || doc.savedDigest == "" || doc.savedDiskLen != int64(len(content)) {
+		t.Fatalf("digest metadata incomplete: hash=%v digest=%q diskLen=%d", doc.savedHasTextHash, doc.savedDigest, doc.savedDiskLen)
+	}
+	if doc.Dirty() {
+		t.Fatal("freshly opened large document reported dirty")
+	}
+	if matches, err := doc.DiskMatchesSaved(); err != nil || !matches {
+		t.Fatalf("DiskMatchesSaved on unchanged file: matches=%v err=%v", matches, err)
+	}
+	if differs, err := doc.SaveDiffersFromSnapshot(); err != nil || differs {
+		t.Fatalf("SaveDiffersFromSnapshot on unchanged file: differs=%v err=%v", differs, err)
+	}
+
+	// Edit -> Dirty & differs, Undo -> Clean & matches.
+	doc.Editor.Insert("X")
+	if !doc.Dirty() {
+		t.Fatal("edited large document not dirty")
+	}
+	if differs, err := doc.SaveDiffersFromSnapshot(); err != nil || !differs {
+		t.Fatalf("SaveDiffersFromSnapshot on edited file: differs=%v err=%v", differs, err)
+	}
+	if !doc.Editor.Undo() || doc.Dirty() {
+		t.Fatal("undo back to save point did not clear dirty")
+	}
+
+	// ClearHistory after an edit must still be caught by savedTextDigest.
+	doc.Editor.Insert("Y")
+	doc.Editor.ClearHistory()
+	if !doc.Editor.AtSavePoint() || !doc.Dirty() {
+		t.Fatal("ClearHistory bypassed digest dirty check on large document")
+	}
+	doc.Editor.ReplaceRange(text.Range{Start: 0, End: 1}, "")
+	doc.Editor.ClearHistory()
+	if doc.Dirty() {
+		t.Fatal("restoring exact content and clearing history stayed dirty")
+	}
+
+	// External same-length tamper at tail must be detected by Save, DiskMatchesSaved, PrepareRename, and PrepareTrash.
+	tampered := bytes.Clone(content)
+	tampered[len(tampered)-2] = 'Z'
+	if err := os.WriteFile(largePath, tampered, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if matches, err := doc.DiskMatchesSaved(); err != nil || matches {
+		t.Fatalf("DiskMatchesSaved missed tail tamper: matches=%v err=%v", matches, err)
+	}
+	if err := doc.Save(""); err == nil || !strings.Contains(err.Error(), "changed on disk") {
+		t.Fatalf("Save accepted tampered large document: %v", err)
+	}
+	if _, err := doc.PrepareRename(filepath.Join(dir, "renamed.txt")); !errors.Is(err, ErrRenameSourceChanged) {
+		t.Fatalf("PrepareRename accepted tampered large document: %v", err)
+	}
+	if _, err := doc.PrepareTrash(); !errors.Is(err, ErrTrashSourceChanged) {
+		t.Fatalf("PrepareTrash accepted tampered large document: %v", err)
+	}
+
+	// Restore disk content -> PrepareRename, PrepareTrash, SaveWithPermission, and Save succeed without retaining copies.
+	if err := os.WriteFile(largePath, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if plan, err := doc.PrepareRename(filepath.Join(dir, "renamed.txt")); err != nil || plan == nil {
+		t.Fatalf("PrepareRename on unchanged large document failed: %v", err)
+	}
+	trashPlan, err := doc.PrepareTrash()
+	if err != nil {
+		t.Fatalf("PrepareTrash on unchanged large document failed: %v", err)
+	}
+	_ = trashPlan.Close()
+
+	doc.Editor.Insert("head-")
+	authCalled := false
+	err = doc.saveWithPermission("", func(string, []byte) error { return os.ErrPermission }, func(target string, original, updated []byte) error {
+		authCalled = true
+		if !bytes.Equal(original, content) {
+			t.Fatal("authorize did not receive exact original bytes")
+		}
+		return os.WriteFile(target, updated, 0600)
+	})
+	if err != nil || !authCalled || doc.Dirty() {
+		t.Fatalf("SaveWithPermission on large document: err=%v authCalled=%v dirty=%v", err, authCalled, doc.Dirty())
+	}
+	if doc.savedDisk != nil || doc.saved != "" {
+		t.Fatalf("Save re-retained full copies on large document: disk=%d saved=%d", len(doc.savedDisk), len(doc.saved))
 	}
 }

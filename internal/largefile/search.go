@@ -4,18 +4,33 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
 	"regexp/syntax"
+	"runtime"
+	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
+	"vivapad/internal/fastsearch"
 	"vivapad/internal/regexengine"
 )
 
-const MaxMatches = 2000
+const (
+	MaxMatches        = 2000
+	findLocalProbe    = 256 << 10
+	findChunkBytes    = 1 << 20
+	findMaxInMemChunk = 2 << 20
+	findMaxWorkers    = 8
+)
+
+// Optional test hook recording physical bytes read during File.Find.
+var findReadHook func(int64)
 
 type SearchOptions struct {
 	MatchCase, WholeWord, Regex bool
@@ -50,13 +65,56 @@ func (file *File) Search(ctx context.Context, query string, options SearchOption
 }
 
 func (file *File) Find(ctx context.Context, query string, options SearchOptions, boundary int64, backward bool) (hit Match, found bool, err error) {
-	return findInScan(query, options, boundary, backward,
-		func(visit func(Match, []int, int64) bool) error {
-			return file.scanMatchesWithGroups(ctx, query, options, false, visit)
-		},
-		func(start, end int64) (int, error) {
-			return file.CountRunesContext(ctx, start, end)
-		})
+	if !file.begin() {
+		return Match{}, false, file.ctx.Err()
+	}
+	defer file.work.Done()
+	check := func() error {
+		if err := file.ctx.Err(); err != nil {
+			return err
+		}
+		return ctx.Err()
+	}
+	if err := check(); err != nil {
+		return Match{}, false, err
+	}
+	expression, err := compileLargeExpression(query, options)
+	if err != nil {
+		return Match{}, false, err
+	}
+	parsed, err := syntax.Parse(expression.String(), syntax.Perl)
+	if err != nil {
+		return Match{}, false, err
+	}
+	size := file.Progress().Size
+	if hasFileBoundaryAnchor(parsed) {
+		return findInScan(query, options, boundary, backward,
+			func(visit func(Match, []int, int64) bool) error {
+				return scanMatchesWithGroupsSource(check, file.handle, size, query, options, false, visit)
+			},
+			func(start, end int64) (int, error) {
+				return file.countRunesHeld(ctx, start, end)
+			})
+	}
+	if size <= 0 {
+		return Match{}, false, nil
+	}
+	plan := newFindPlan(query, options, expression)
+	hit, found, err = file.findParallelBoundary(ctx, check, size, plan, boundary, backward)
+	if err != nil || !found {
+		return Match{}, false, err
+	}
+	line, err := file.lineNumberAtOffsetHeld(ctx, hit.lineStart)
+	if err != nil {
+		return Match{}, false, err
+	}
+	col, err := file.countRunesHeld(ctx, hit.lineStart, hit.Offset)
+	if err != nil {
+		return Match{}, false, err
+	}
+	hit.Line = line
+	hit.Column = col + 1
+	return hit, true, nil
 }
 
 func findInScan(query string, options SearchOptions, boundary int64, backward bool, scan func(func(Match, []int, int64) bool) error, countRunes func(int64, int64) (int, error)) (hit Match, found bool, err error) {
@@ -734,4 +792,770 @@ func runeAfter(reader *searchReader, offset, end int64) (rune, int, error) {
 	}
 	value, width := utf8.DecodeRune(buffer[:length])
 	return value, width, nil
+}
+
+type findPlan struct {
+	query                string
+	options              SearchOptions
+	expression           *regexp.Regexp
+	asciiLiteral         bool
+	asciiNeedle          []byte
+	caseSensitiveLiteral []byte
+	regexPrefilter       []byte
+}
+
+func newFindPlan(query string, options SearchOptions, expression *regexp.Regexp) findPlan {
+	plan := findPlan{
+		query:      query,
+		options:    options,
+		expression: expression,
+	}
+	if !options.Regex {
+		raw := []byte(query)
+		if options.MatchCase {
+			plan.caseSensitiveLiteral = raw
+		}
+		if asciiBytes(raw) {
+			plan.asciiLiteral = true
+			if options.MatchCase {
+				plan.asciiNeedle = raw
+			} else {
+				plan.asciiNeedle = bytes.ToLower(raw)
+			}
+		}
+	} else if options.MatchCase {
+		if lit := fastsearch.ExtractRequiredLiteral(query); len(lit) >= 1 {
+			plan.regexPrefilter = []byte(lit)
+		}
+	}
+	return plan
+}
+
+func (p *findPlan) chunkMayMatch(buf []byte) bool {
+	if len(p.caseSensitiveLiteral) > 0 {
+		return bytes.Contains(buf, p.caseSensitiveLiteral)
+	}
+	if len(p.regexPrefilter) > 0 {
+		return bytes.Contains(buf, p.regexPrefilter)
+	}
+	if p.asciiLiteral && !p.options.MatchCase && len(p.asciiNeedle) > 0 && asciiBytes(buf) {
+		if !containsASCIICaseInsensitiveByte(buf, p.asciiNeedle[0]) {
+			return false
+		}
+		if len(p.asciiNeedle) > 1 && !containsASCIICaseInsensitiveByte(buf, p.asciiNeedle[len(p.asciiNeedle)-1]) {
+			return false
+		}
+	}
+	return true
+}
+
+func containsASCIICaseInsensitiveByte(buf []byte, lower byte) bool {
+	if bytes.IndexByte(buf, lower) >= 0 {
+		return true
+	}
+	if lower >= 'a' && lower <= 'z' {
+		return bytes.IndexByte(buf, lower-('a'-'A')) >= 0
+	}
+	return false
+}
+
+type hookedReaderAt struct {
+	source io.ReaderAt
+	hook   func(int64)
+}
+
+func (h hookedReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	n, err := h.source.ReadAt(p, off)
+	if h.hook != nil && n > 0 {
+		h.hook(int64(n))
+	}
+	return n, err
+}
+
+func (file *File) findSource() io.ReaderAt {
+	if findReadHook != nil {
+		return hookedReaderAt{source: file.handle, hook: findReadHook}
+	}
+	return file.handle
+}
+
+func (file *File) countRunesHeld(ctx context.Context, start, end int64) (int, error) {
+	return file.CountRunesContext(ctx, start, end)
+}
+
+func (file *File) nearestCheckpointAtOrBefore(off int64) checkpoint {
+	file.mu.RLock()
+	defer file.mu.RUnlock()
+	points := file.checkpoints
+	if len(points) == 0 {
+		return checkpoint{line: 1, offset: 0}
+	}
+	idx := sort.Search(len(points), func(i int) bool { return points[i].offset > off }) - 1
+	if idx < 0 {
+		return checkpoint{line: 1, offset: 0}
+	}
+	return points[idx]
+}
+
+func (file *File) lineNumberAtOffsetHeld(ctx context.Context, lineStart int64) (int, error) {
+	if lineStart <= 0 {
+		return 1, nil
+	}
+	cp := file.nearestCheckpointAtOrBefore(lineStart)
+	if cp.offset == lineStart {
+		return cp.line, nil
+	}
+	source := file.findSource()
+	var buf [pageSize]byte
+	breaks := 0
+	prevCR := false
+	for off := cp.offset; off < lineStart; {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		if err := file.ctx.Err(); err != nil {
+			return 0, err
+		}
+		length := int(min(int64(len(buf)), lineStart-off))
+		n, err := source.ReadAt(buf[:length], off)
+		if n != length || (err != nil && !errors.Is(err, io.EOF)) {
+			if err == nil {
+				err = io.ErrUnexpectedEOF
+			}
+			return 0, err
+		}
+		chunk := buf[:n]
+		breaks += bytes.Count(chunk, []byte{'\r'}) + bytes.Count(chunk, []byte{'\n'}) - bytes.Count(chunk, []byte{'\r', '\n'})
+		if prevCR && chunk[0] == '\n' {
+			breaks--
+		}
+		prevCR = chunk[len(chunk)-1] == '\r'
+		off += int64(n)
+	}
+	return cp.line + breaks, nil
+}
+
+func readExactAt(source io.ReaderAt, dst []byte, off int64) error {
+	n, err := source.ReadAt(dst, off)
+	if n != len(dst) || (err != nil && !errors.Is(err, io.EOF)) {
+		if err == nil {
+			err = io.ErrUnexpectedEOF
+		}
+		return err
+	}
+	return nil
+}
+
+// findLineStartBackward returns the exact byte offset where the line containing
+// off begins, respecting CRLF/CR/LF boundaries. If off lands between '\r' and
+// '\n', the line containing '\r' is returned.
+func (file *File) findLineStartBackward(check func() error, source io.ReaderAt, size, off int64) (int64, error) {
+	if off <= 0 {
+		return 0, nil
+	}
+	if off > size {
+		off = size
+	}
+	cp := file.nearestCheckpointAtOrBefore(off)
+	stopAt := cp.offset
+	if stopAt == off {
+		return off, nil
+	}
+	var buf [32 << 10]byte
+	var nextByte [1]byte
+	for pos := off; pos > stopAt; {
+		if err := check(); err != nil {
+			return 0, err
+		}
+		start := max(stopAt, pos-int64(len(buf)))
+		chunk := buf[:pos-start]
+		if err := readExactAt(source, chunk, start); err != nil {
+			return 0, err
+		}
+		for i := len(chunk) - 1; i >= 0; i-- {
+			b := chunk[i]
+			if b == '\n' {
+				return start + int64(i) + 1, nil
+			}
+			if b == '\r' {
+				crPos := start + int64(i)
+				if crPos+1 < size {
+					var after byte
+					if i+1 < len(chunk) {
+						after = chunk[i+1]
+					} else {
+						if err := readExactAt(source, nextByte[:], crPos+1); err != nil {
+							return 0, err
+						}
+						after = nextByte[0]
+					}
+					if after == '\n' {
+						// crPos+1 == off means off sits inside CRLF; continue
+						// scanning backward to the start of the line before CRLF.
+						if crPos+1 == off {
+							continue
+						}
+						return crPos + 2, nil
+					}
+				}
+				return crPos + 1, nil
+			}
+		}
+		pos = start
+	}
+	return stopAt, nil
+}
+
+// findLineEndForward returns the byte offset immediately after the first line
+// terminator at or after off (or size if no terminator remains).
+func (file *File) findLineEndForward(check func() error, source io.ReaderAt, size, off int64) (int64, error) {
+	if off >= size {
+		return size, nil
+	}
+	if off < 0 {
+		off = 0
+	}
+	var buf [32 << 10]byte
+	var nextByte [1]byte
+	for pos := off; pos < size; {
+		if err := check(); err != nil {
+			return 0, err
+		}
+		length := int(min(int64(len(buf)), size-pos))
+		chunk := buf[:length]
+		if err := readExactAt(source, chunk, pos); err != nil {
+			return 0, err
+		}
+		idx := bytes.IndexAny(chunk, "\r\n")
+		if idx < 0 {
+			pos += int64(length)
+			continue
+		}
+		breakPos := pos + int64(idx)
+		if chunk[idx] == '\r' && breakPos+1 < size {
+			var after byte
+			if idx+1 < len(chunk) {
+				after = chunk[idx+1]
+			} else {
+				if err := readExactAt(source, nextByte[:], breakPos+1); err != nil {
+					return 0, err
+				}
+				after = nextByte[0]
+			}
+			if after == '\n' {
+				return breakPos + 2, nil
+			}
+		}
+		return breakPos + 1, nil
+	}
+	return size, nil
+}
+
+type findChunk struct {
+	start int64
+	end   int64
+}
+
+func (file *File) findParallelBoundary(ctx context.Context, check func() error, size int64, plan findPlan, boundary int64, backward bool) (Match, bool, error) {
+	source := file.findSource()
+	if !backward {
+		if boundary <= 0 {
+			return file.findRangeForward(check, source, size, plan, 0, size, 0)
+		}
+		if boundary >= size {
+			return file.findRangeForward(check, source, size, plan, 0, size, 0)
+		}
+		lineStart, err := file.findLineStartBackward(check, source, size, boundary)
+		if err != nil {
+			return Match{}, false, err
+		}
+		hit, found, err := file.findRangeForward(check, source, size, plan, lineStart, size, boundary)
+		if err != nil || found {
+			return hit, found, err
+		}
+		lineEnd, err := file.findLineEndForward(check, source, size, boundary)
+		if err != nil {
+			return Match{}, false, err
+		}
+		return file.findRangeForward(check, source, size, plan, 0, lineEnd, 0)
+	}
+
+	// Backward search: start at boundary and scan toward 0, then wrap to EOF.
+	if boundary <= 0 {
+		return file.findRangeBackward(check, source, size, plan, 0, size, size)
+	}
+	if boundary >= size {
+		return file.findRangeBackward(check, source, size, plan, 0, size, size)
+	}
+	lineEnd, err := file.findLineEndForward(check, source, size, boundary)
+	if err != nil {
+		return Match{}, false, err
+	}
+	hit, found, err := file.findRangeBackward(check, source, size, plan, 0, lineEnd, boundary)
+	if err != nil || found {
+		return hit, found, err
+	}
+	lineStart, err := file.findLineStartBackward(check, source, size, boundary)
+	if err != nil {
+		return Match{}, false, err
+	}
+	return file.findRangeBackward(check, source, size, plan, lineStart, size, size)
+}
+
+func (file *File) nextForwardChunk(check func() error, source io.ReaderAt, size, pos, limit, targetSize int64) (findChunk, error) {
+	target := min(limit, pos+targetSize)
+	if target >= limit {
+		return findChunk{start: pos, end: limit}, nil
+	}
+	end, err := file.findLineEndForward(check, source, size, target)
+	if err != nil {
+		return findChunk{}, err
+	}
+	if end > limit {
+		end = limit
+	}
+	return findChunk{start: pos, end: end}, nil
+}
+
+func (file *File) nextBackwardChunk(check func() error, source io.ReaderAt, size, floor, pos, targetSize int64) (findChunk, error) {
+	target := max(floor, pos-targetSize)
+	if target <= floor {
+		return findChunk{start: floor, end: pos}, nil
+	}
+	start, err := file.findLineStartBackward(check, source, size, target)
+	if err != nil {
+		return findChunk{}, err
+	}
+	if start < floor {
+		start = floor
+	}
+	return findChunk{start: start, end: pos}, nil
+}
+
+func (file *File) findRangeForward(check func() error, source io.ReaderAt, size int64, plan findPlan, rangeStart, rangeEnd, minOffset int64) (Match, bool, error) {
+	if rangeStart >= rangeEnd {
+		return Match{}, false, nil
+	}
+	// Fast local probe around the starting point to avoid spawning workers on nearby hits.
+	firstChunk, err := file.nextForwardChunk(check, source, size, rangeStart, rangeEnd, findLocalProbe)
+	if err != nil {
+		return Match{}, false, err
+	}
+	var localBuf []byte
+	hit, found, err := scanChunkForward(check, source, firstChunk, plan, minOffset, &localBuf)
+	if err != nil || found {
+		return hit, found, err
+	}
+	cursor := firstChunk.end
+	if cursor >= rangeEnd {
+		return Match{}, false, nil
+	}
+	workers := min(max(1, runtime.NumCPU()), findMaxWorkers)
+	workerBufs := make([][]byte, workers)
+	if cap(localBuf) > 0 {
+		workerBufs[0] = localBuf
+	}
+	for cursor < rangeEnd {
+		if err := check(); err != nil {
+			return Match{}, false, err
+		}
+		var chunks []findChunk
+		for len(chunks) < workers && cursor < rangeEnd {
+			ch, err := file.nextForwardChunk(check, source, size, cursor, rangeEnd, findChunkBytes)
+			if err != nil {
+				return Match{}, false, err
+			}
+			chunks = append(chunks, ch)
+			cursor = ch.end
+		}
+		hit, found, err := runChunkWave(check, source, chunks, plan, minOffset, false, workerBufs)
+		if err != nil || found {
+			return hit, found, err
+		}
+	}
+	return Match{}, false, nil
+}
+
+func (file *File) findRangeBackward(check func() error, source io.ReaderAt, size int64, plan findPlan, rangeStart, rangeEnd, maxEnd int64) (Match, bool, error) {
+	if rangeStart >= rangeEnd {
+		return Match{}, false, nil
+	}
+	// Fast local probe immediately before rangeEnd.
+	firstChunk, err := file.nextBackwardChunk(check, source, size, rangeStart, rangeEnd, findLocalProbe)
+	if err != nil {
+		return Match{}, false, err
+	}
+	var localBuf []byte
+	hit, found, err := scanChunkBackward(check, source, firstChunk, plan, maxEnd, &localBuf)
+	if err != nil || found {
+		return hit, found, err
+	}
+	cursor := firstChunk.start
+	if cursor <= rangeStart {
+		return Match{}, false, nil
+	}
+	workers := min(max(1, runtime.NumCPU()), findMaxWorkers)
+	workerBufs := make([][]byte, workers)
+	if cap(localBuf) > 0 {
+		workerBufs[0] = localBuf
+	}
+	for cursor > rangeStart {
+		if err := check(); err != nil {
+			return Match{}, false, err
+		}
+		var chunks []findChunk
+		for len(chunks) < workers && cursor > rangeStart {
+			ch, err := file.nextBackwardChunk(check, source, size, rangeStart, cursor, findChunkBytes)
+			if err != nil {
+				return Match{}, false, err
+			}
+			chunks = append(chunks, ch)
+			cursor = ch.start
+		}
+		hit, found, err := runChunkWave(check, source, chunks, plan, maxEnd, true, workerBufs)
+		if err != nil || found {
+			return hit, found, err
+		}
+	}
+	return Match{}, false, nil
+}
+
+func runChunkWave(check func() error, source io.ReaderAt, chunks []findChunk, plan findPlan, bound int64, backward bool, workerBufs [][]byte) (Match, bool, error) {
+	if len(chunks) == 1 {
+		if backward {
+			return scanChunkBackward(check, source, chunks[0], plan, bound, &workerBufs[0])
+		}
+		return scanChunkForward(check, source, chunks[0], plan, bound, &workerBufs[0])
+	}
+	type waveOut struct {
+		hit   Match
+		found bool
+		err   error
+	}
+	outs := make([]waveOut, len(chunks))
+	var bestIdx atomic.Int64
+	bestIdx.Store(int64(len(chunks)))
+	var firstErr atomic.Pointer[error]
+
+	var wg sync.WaitGroup
+	for i := range chunks {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			chunkCheck := func() error {
+				if err := check(); err != nil {
+					return err
+				}
+				if int64(idx) >= bestIdx.Load() || firstErr.Load() != nil {
+					return errWaveStop
+				}
+				return nil
+			}
+			if int64(idx) >= bestIdx.Load() {
+				return
+			}
+			var hit Match
+			var found bool
+			var err error
+			if backward {
+				hit, found, err = scanChunkBackward(chunkCheck, source, chunks[idx], plan, bound, &workerBufs[idx])
+			} else {
+				hit, found, err = scanChunkForward(chunkCheck, source, chunks[idx], plan, bound, &workerBufs[idx])
+			}
+			if errors.Is(err, errWaveStop) {
+				return
+			}
+			if err != nil {
+				outs[idx].err = err
+				e := err
+				firstErr.CompareAndSwap(nil, &e)
+				return
+			}
+			if found {
+				outs[idx].hit = hit
+				outs[idx].found = true
+				for {
+					cur := bestIdx.Load()
+					if int64(idx) >= cur || bestIdx.CompareAndSwap(cur, int64(idx)) {
+						break
+					}
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	if err := check(); err != nil {
+		return Match{}, false, err
+	}
+	if ep := firstErr.Load(); ep != nil {
+		return Match{}, false, *ep
+	}
+	if best := bestIdx.Load(); best < int64(len(chunks)) {
+		return outs[best].hit, true, nil
+	}
+	return Match{}, false, nil
+}
+
+var errWaveStop = errors.New("wave stopped early")
+
+func stripTrailingLineBreak(source io.ReaderAt, start, end int64) (int64, error) {
+	if end <= start {
+		return start, nil
+	}
+	var tail [2]byte
+	n := min(int64(2), end-start)
+	if err := readExactAt(source, tail[:n], end-n); err != nil {
+		return 0, err
+	}
+	if tail[n-1] == '\n' {
+		end--
+		if n == 2 && tail[0] == '\r' {
+			end--
+		}
+	} else if tail[n-1] == '\r' {
+		end--
+	}
+	return end, nil
+}
+
+func scanChunkForward(check func() error, source io.ReaderAt, ch findChunk, plan findPlan, minOffset int64, bufScratch *[]byte) (Match, bool, error) {
+	if err := check(); err != nil {
+		return Match{}, false, err
+	}
+	chunkLen := ch.end - ch.start
+	if chunkLen <= 0 {
+		return Match{}, false, nil
+	}
+	if chunkLen > findMaxInMemChunk {
+		return scanGiantLineForward(check, source, ch, plan, minOffset)
+	}
+	if cap(*bufScratch) < int(chunkLen) {
+		*bufScratch = make([]byte, chunkLen)
+	}
+	buf := (*bufScratch)[:chunkLen]
+	if err := readExactAt(source, buf, ch.start); err != nil {
+		return Match{}, false, err
+	}
+	if !plan.chunkMayMatch(buf) {
+		return Match{}, false, nil
+	}
+	var folded []byte
+	var afterPrefix *regexp.Regexp
+	var foundHit Match
+	found := false
+	for pos := 0; pos < len(buf); {
+		if err := check(); err != nil {
+			return Match{}, false, err
+		}
+		lineStart := pos
+		rel := bytes.IndexAny(buf[pos:], "\r\n")
+		var lineEnd, nextPos int
+		if rel < 0 {
+			lineEnd = len(buf)
+			nextPos = len(buf)
+		} else {
+			lineEnd = pos + rel
+			nextPos = lineEnd + 1
+			if buf[lineEnd] == '\r' && nextPos < len(buf) && buf[nextPos] == '\n' {
+				nextPos++
+			}
+		}
+		pos = nextPos
+		if lineEnd == lineStart {
+			continue
+		}
+		absLineStart := ch.start + int64(lineStart)
+		if ch.start+int64(lineEnd) <= minOffset {
+			continue
+		}
+		lineBytes := buf[lineStart:lineEnd]
+		visit := func(hit Match, _ []int, _ int64) bool {
+			if hit.Offset == hit.End || hit.Offset < minOffset {
+				return true
+			}
+			foundHit = hit
+			found = true
+			return false
+		}
+		var proceed bool
+		var err error
+		if plan.asciiLiteral && asciiBytes(lineBytes) {
+			proceed, err = scanShortASCIILiteral(lineBytes, 1, absLineStart, plan.asciiNeedle, plan.options.MatchCase, plan.options.WholeWord, false, visit, check, &folded)
+		} else {
+			proceed, err = scanShortLineWithGroups(lineBytes, 1, 0, len(lineBytes), absLineStart, plan.expression, &afterPrefix, plan.options.WholeWord, false, visit, check)
+		}
+		if err != nil {
+			return Match{}, false, err
+		}
+		if found || !proceed {
+			return foundHit, found, nil
+		}
+	}
+	return Match{}, false, nil
+}
+
+func scanChunkBackward(check func() error, source io.ReaderAt, ch findChunk, plan findPlan, maxEnd int64, bufScratch *[]byte) (Match, bool, error) {
+	if err := check(); err != nil {
+		return Match{}, false, err
+	}
+	chunkLen := ch.end - ch.start
+	if chunkLen <= 0 {
+		return Match{}, false, nil
+	}
+	if chunkLen > findMaxInMemChunk {
+		return scanGiantLineBackward(check, source, ch, plan, maxEnd)
+	}
+	if cap(*bufScratch) < int(chunkLen) {
+		*bufScratch = make([]byte, chunkLen)
+	}
+	buf := (*bufScratch)[:chunkLen]
+	if err := readExactAt(source, buf, ch.start); err != nil {
+		return Match{}, false, err
+	}
+	if !plan.chunkMayMatch(buf) {
+		return Match{}, false, nil
+	}
+	var folded []byte
+	var afterPrefix *regexp.Regexp
+	for pos := len(buf); pos > 0; {
+		if err := check(); err != nil {
+			return Match{}, false, err
+		}
+		lineEnd := pos
+		if buf[pos-1] == '\n' {
+			lineEnd = pos - 1
+			if lineEnd > 0 && buf[lineEnd-1] == '\r' {
+				lineEnd--
+			}
+		} else if buf[pos-1] == '\r' {
+			lineEnd = pos - 1
+		}
+		lineStart := lastLineBreakIndex(buf[:lineEnd]) + 1
+		pos = lineStart
+		if lineEnd == lineStart {
+			continue
+		}
+		absLineStart := ch.start + int64(lineStart)
+		if absLineStart >= maxEnd {
+			continue
+		}
+		lineBytes := buf[lineStart:lineEnd]
+		var best Match
+		found := false
+		visit := func(hit Match, _ []int, _ int64) bool {
+			if hit.Offset == hit.End {
+				return true
+			}
+			if hit.End > maxEnd {
+				return false
+			}
+			best = hit
+			found = true
+			return true
+		}
+		var err error
+		if plan.asciiLiteral && asciiBytes(lineBytes) {
+			_, err = scanShortASCIILiteral(lineBytes, 1, absLineStart, plan.asciiNeedle, plan.options.MatchCase, plan.options.WholeWord, false, visit, check, &folded)
+		} else {
+			_, err = scanShortLineWithGroups(lineBytes, 1, 0, len(lineBytes), absLineStart, plan.expression, &afterPrefix, plan.options.WholeWord, false, visit, check)
+		}
+		if err != nil {
+			return Match{}, false, err
+		}
+		if found {
+			return best, true, nil
+		}
+	}
+	return Match{}, false, nil
+}
+
+func lastLineBreakIndex(b []byte) int {
+	for i := len(b) - 1; i >= 0; i-- {
+		if b[i] == '\n' || b[i] == '\r' {
+			return i
+		}
+	}
+	return -1
+}
+
+func scanGiantLineForward(check func() error, source io.ReaderAt, ch findChunk, plan findPlan, minOffset int64) (Match, bool, error) {
+	contentEnd, err := stripTrailingLineBreak(source, ch.start, ch.end)
+	if err != nil {
+		return Match{}, false, err
+	}
+	reader := &searchReader{check: check, source: source, size: ch.end, buffer: make([]byte, pageSize), base: -1}
+	var foundHit Match
+	found := false
+	visit := func(hit Match, _ []int, _ int64) bool {
+		if hit.Offset == hit.End || hit.Offset < minOffset {
+			return true
+		}
+		foundHit = hit
+		found = true
+		return false
+	}
+	if plan.asciiLiteral {
+		ascii, err := reader.asciiLine(ch.start, contentEnd)
+		if err != nil {
+			return Match{}, false, err
+		}
+		if ascii {
+			var window, folded []byte
+			if _, err := scanLongASCIILiteral(reader, 1, ch.start, contentEnd, plan.asciiNeedle, plan.options.MatchCase, plan.options.WholeWord, false, visit, &window, &folded); err != nil {
+				return Match{}, false, err
+			}
+			return foundHit, found, nil
+		}
+	}
+	var afterPrefix *regexp.Regexp
+	if err := ensureAfterPrefix(plan.expression, &afterPrefix); err != nil {
+		return Match{}, false, err
+	}
+	if _, err := scanLongLineWithGroups(reader, 1, ch.start, contentEnd, ch.start, contentEnd, 0, plan.expression, afterPrefix, plan.options.WholeWord, false, visit); err != nil {
+		return Match{}, false, err
+	}
+	return foundHit, found, nil
+}
+
+func scanGiantLineBackward(check func() error, source io.ReaderAt, ch findChunk, plan findPlan, maxEnd int64) (Match, bool, error) {
+	contentEnd, err := stripTrailingLineBreak(source, ch.start, ch.end)
+	if err != nil {
+		return Match{}, false, err
+	}
+	reader := &searchReader{check: check, source: source, size: ch.end, buffer: make([]byte, pageSize), base: -1}
+	var best Match
+	found := false
+	visit := func(hit Match, _ []int, _ int64) bool {
+		if hit.Offset == hit.End {
+			return true
+		}
+		if hit.End > maxEnd {
+			return false
+		}
+		best = hit
+		found = true
+		return true
+	}
+	if plan.asciiLiteral {
+		ascii, err := reader.asciiLine(ch.start, contentEnd)
+		if err != nil {
+			return Match{}, false, err
+		}
+		if ascii {
+			var window, folded []byte
+			if _, err := scanLongASCIILiteral(reader, 1, ch.start, contentEnd, plan.asciiNeedle, plan.options.MatchCase, plan.options.WholeWord, false, visit, &window, &folded); err != nil {
+				return Match{}, false, err
+			}
+			return best, found, nil
+		}
+	}
+	var afterPrefix *regexp.Regexp
+	if err := ensureAfterPrefix(plan.expression, &afterPrefix); err != nil {
+		return Match{}, false, err
+	}
+	if _, err := scanLongLineWithGroups(reader, 1, ch.start, contentEnd, ch.start, contentEnd, 0, plan.expression, afterPrefix, plan.options.WholeWord, false, visit); err != nil {
+		return Match{}, false, err
+	}
+	return best, found, nil
 }

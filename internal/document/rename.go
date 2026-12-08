@@ -46,7 +46,7 @@ func (doc *Document) PrepareRename(path string) (*RenamePlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	if sourceInfo.Size() != int64(len(doc.savedDisk)) || sourceDigest != doc.savedDigest {
+	if sourceInfo.Size() != doc.savedDiskSize() || sourceDigest != doc.savedDigest {
 		return nil, ErrRenameSourceChanged
 	}
 	plan := &RenamePlan{Target: target, doc: doc, source: doc.Path, sourceInfo: sourceInfo, sourceDigest: sourceDigest}

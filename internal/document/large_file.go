@@ -165,7 +165,9 @@ func (job *OverlaySave) Run(ctx context.Context) {
 	}
 	// Once committed, finish adoption even if cancellation arrived after the
 	// atomic replacement. A committed save must never be reported as canceled.
-	job.next, job.err = largefile.Open(job.path)
+	// OpenSaved reuses the streaming line index and digest metadata when the
+	// committed file is unchanged, avoiding full-file re-index and re-hash reads.
+	job.next, job.err = job.overlay.Overlay.OpenSaved(job.path)
 	if job.err == nil {
 		job.err = job.overlay.Rebase(job.next)
 	}
