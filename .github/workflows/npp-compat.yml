@@ -1,0 +1,117 @@
+name: Notepad++ Compatibility (Windows Nightly)
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npp-compat-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GOWORK: 'off'
+
+jobs:
+  windows-npp-compat:
+    name: Windows Win32 GUI & Notepad++ Compatibility
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+      - name: Build native Windows executable
+        shell: bash
+        run: go build -o build/vivapad.exe ./cmd/vivapad
+      - name: Verify Windows desktop Recycle Bin menu
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        env:
+          VIVAPAD_TEST_WINDOWS_RECYCLE_BIN: '1'
+        run: |
+          $env:VIVAPAD_RTL_DESKTOP_EXE = (Resolve-Path -LiteralPath 'build/vivapad.exe').Path
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            go test ./tools/windows -run '^TestVivaPadWindowsDesktopTrashCancelAndConfirm$' -count=1 -v -timeout=2m
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($attempt -eq 3) { throw 'Windows desktop Recycle Bin test failed three times' }
+            Write-Warning "Desktop automation attempt $attempt failed; retrying with a fresh process"
+            Start-Sleep -Seconds 2
+          }
+      - name: Verify Windows desktop file read-only modes
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        env:
+          VIVAPAD_TEST_WINDOWS_FILE_ATTRIBUTE: '1'
+        run: |
+          $env:VIVAPAD_RTL_DESKTOP_EXE = (Resolve-Path -LiteralPath 'build/vivapad.exe').Path
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            go test ./tools/windows -run '^TestVivaPadWindowsDesktopReadOnlyModes$' -count=1 -v -timeout=2m
+            if ($LASTEXITCODE -eq 0) { break }
+            if ($attempt -eq 3) { throw 'Windows desktop read-only test failed three times' }
+            Write-Warning "Desktop automation attempt $attempt failed; retrying with a fresh process"
+            Start-Sleep -Seconds 2
+          }
+      - name: Cache pinned Notepad++ portable archive (Windows)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: build/npp-cache
+          key: npp-8.9.8.1-x64
+      - name: Compare Windows editor behavior with Notepad++
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path $env:RUNNER_TEMP ('vivapad-rtl-' + [guid]::NewGuid())
+          New-Item -ItemType Directory -Path $work | Out-Null
+          try {
+            $cacheDir = Join-Path $PWD 'build/npp-cache'
+            New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
+            $zip = Join-Path $cacheDir 'npp.8.9.8.1.portable.x64.zip'
+            if (!(Test-Path -LiteralPath $zip)) {
+              curl.exe --fail --location --silent --show-error --retry 2 --retry-connrefused --retry-delay 2 --connect-timeout 15 --max-time 45 --retry-max-time 105 --output $zip 'https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.9.8.1/npp.8.9.8.1.portable.x64.zip'
+              if ($LASTEXITCODE -ne 0) { throw 'Download of pinned Notepad++ portable ZIP failed' }
+            }
+            if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne 'beddf5548e75c97930d1575ba1c7d113e6e2b33d0a200310e734ca08e225f414') {
+              Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+              throw 'Unexpected Notepad++ portable ZIP checksum'
+            }
+            $reference = Join-Path $work 'npp'
+            Expand-Archive -LiteralPath $zip -DestinationPath $reference
+            # Notepad++ supports RTL only with its GDI rendering technology.
+            Set-Content -LiteralPath (Join-Path $reference 'config.xml') -Encoding utf8 -Value '<NotepadPlus><GUIConfigs><GUIConfig name="MISC" writeTechnologyEngine="0" /></GUIConfigs></NotepadPlus>'
+            $env:VIVAPAD_RTL_REFERENCE_EXE = Join-Path $reference 'notepad++.exe'
+            $env:VIVAPAD_RTL_DESKTOP_EXE = (Resolve-Path -LiteralPath 'build/vivapad.exe').Path
+            $env:VIVAPAD_CLIPBOARD_FIXTURE_EXE = Join-Path $work 'vivapad-clipboard.test.exe'
+            go test -c -o $env:VIVAPAD_CLIPBOARD_FIXTURE_EXE ./cmd/vivapad
+            if ($LASTEXITCODE -ne 0) { throw 'Build Windows clipboard fixture failed' }
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              go test ./tools/windows -run '^Test(RTLDesktopMatchesNotepadPlusPlus|NotepadPlusPlus(SummaryWords|SelectionHash|BinaryClipboard|DocumentPathClipboard|LegacySessionSelection|MultiSelection(Clipboard|WordBoundaries|Macros)|FirstMultiSelectFromCaret|MultiSelect(SearchOrigin|FromCarets|AllFromMixedSelection))|VivaPad(MultiSelectionClipboardRoundTrip|LegacySessionSelection))$' -count=1 -v -timeout=3m
+              if ($LASTEXITCODE -eq 0) { break }
+              if ($attempt -eq 3) { throw 'Native desktop reference checks failed three times' }
+              Write-Warning "Desktop reference attempt $attempt failed; retrying with fresh processes"
+              Start-Sleep -Seconds 2
+            }
+            $env:VIVAPAD_WINDOWS_CLIPBOARD_TEST = '1'
+            go test ./cmd/vivapad -run '^TestMultiSelectionWritesWindowsClipboard$' -count=1 -v -timeout=1m
+            if ($LASTEXITCODE -ne 0) { throw 'VivaPad native clipboard comparison failed' }
+            go test ./cmd/vivapad -run '^TestSelectionHashWritesWindowsClipboard$' -count=1 -v -timeout=1m
+            if ($LASTEXITCODE -ne 0) { throw 'VivaPad native selection hash comparison failed' }
+            go test ./cmd/vivapad -run '^TestDocumentPathsWriteWindowsClipboard$' -count=1 -v -timeout=1m
+            if ($LASTEXITCODE -ne 0) { throw 'VivaPad native document path comparison failed' }
+            go test ./tools/windows -run '^TestWindowsRecentClosedFileRestore$' -count=1 -v -timeout=2m
+            if ($LASTEXITCODE -ne 0) { throw 'Native recent file restore comparison failed' }
+            go test ./tools/windows -run '^Test(NotepadPlusPlus|VivaPadWindows)FinderFocusRoundTrip$' -count=1 -v -timeout=2m
+            if ($LASTEXITCODE -ne 0) { throw 'Native search results focus comparison failed' }
+            $env:VIVAPAD_WINDOWS_HELP_TEST = '1'
+            go test ./tools/windows -run '^TestVivaPadWindowsHelpDialogs$' -count=1 -v -timeout=3m
+            if ($LASTEXITCODE -ne 0) { throw 'VivaPad native Help dialog checks failed' }
+          } finally {
+            Remove-Item -LiteralPath $work -Recurse -Force
+          }

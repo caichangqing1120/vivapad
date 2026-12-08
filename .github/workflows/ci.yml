@@ -171,97 +171,39 @@ jobs:
         env:
           VIVAPAD_TEST_WINDOWS_RECYCLE_BIN: '1'
         run: go test ./internal/external -run '^TestWindowsNativeTrashRecyclesHostedRunnerFixture$' -count=1 -v -timeout=1m
-      - name: Verify Windows desktop Recycle Bin menu
-        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
-        shell: pwsh
-        env:
-          VIVAPAD_TEST_WINDOWS_RECYCLE_BIN: '1'
-        run: |
-          $env:VIVAPAD_RTL_DESKTOP_EXE = (Resolve-Path -LiteralPath 'build/vivapad.exe').Path
-          for ($attempt = 1; $attempt -le 3; $attempt++) {
-            go test ./tools/windows -run '^TestVivaPadWindowsDesktopTrashCancelAndConfirm$' -count=1 -v -timeout=2m
-            if ($LASTEXITCODE -eq 0) { break }
-            if ($attempt -eq 3) { throw 'Windows desktop Recycle Bin test failed three times' }
-            Write-Warning "Desktop automation attempt $attempt failed; retrying with a fresh process"
-            Start-Sleep -Seconds 2
-          }
-      - name: Verify Windows desktop file read-only modes
-        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
-        shell: pwsh
-        env:
-          VIVAPAD_TEST_WINDOWS_FILE_ATTRIBUTE: '1'
-        run: |
-          $env:VIVAPAD_RTL_DESKTOP_EXE = (Resolve-Path -LiteralPath 'build/vivapad.exe').Path
-          for ($attempt = 1; $attempt -le 3; $attempt++) {
-            go test ./tools/windows -run '^TestVivaPadWindowsDesktopReadOnlyModes$' -count=1 -v -timeout=2m
-            if ($LASTEXITCODE -eq 0) { break }
-            if ($attempt -eq 3) { throw 'Windows desktop read-only test failed three times' }
-            Write-Warning "Desktop automation attempt $attempt failed; retrying with a fresh process"
-            Start-Sleep -Seconds 2
-          }
       - name: Exercise Post-It in a native window
         if: runner.os == 'Windows' || runner.os == 'macOS'
         env:
           VIVAPAD_TEST_NATIVE_POST_IT: '1'
         run: go test ./cmd/vivapad -run '^TestNativePostIt$' -count=1 -v -timeout=2m
-      - name: Cache pinned Notepad++ portable archive (Windows)
-        if: runner.os == 'Windows'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: build/npp-cache
-          key: npp-8.9.8.1-x64
-      - name: Compare Windows editor behavior with Notepad++
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - name: Run focused platform race tests
+        if: matrix.os == 'macos-15' || matrix.os == 'windows-latest'
         run: |
-          $ErrorActionPreference = 'Stop'
-          $work = Join-Path $env:RUNNER_TEMP ('vivapad-rtl-' + [guid]::NewGuid())
-          New-Item -ItemType Directory -Path $work | Out-Null
-          try {
-            $cacheDir = Join-Path $PWD 'build/npp-cache'
-            New-Item -ItemType Directory -Path $cacheDir -Force | Out-Null
-            $zip = Join-Path $cacheDir 'npp.8.9.8.1.portable.x64.zip'
-            if (!(Test-Path -LiteralPath $zip)) {
-              curl.exe --fail --location --silent --show-error --retry 2 --retry-connrefused --retry-delay 2 --connect-timeout 15 --max-time 45 --retry-max-time 105 --output $zip 'https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.9.8.1/npp.8.9.8.1.portable.x64.zip'
-              if ($LASTEXITCODE -ne 0) { throw 'Download of pinned Notepad++ portable ZIP failed' }
-            }
-            if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne 'beddf5548e75c97930d1575ba1c7d113e6e2b33d0a200310e734ca08e225f414') {
-              Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
-              throw 'Unexpected Notepad++ portable ZIP checksum'
-            }
-            $reference = Join-Path $work 'npp'
-            Expand-Archive -LiteralPath $zip -DestinationPath $reference
-            # Notepad++ supports RTL only with its GDI rendering technology.
-            Set-Content -LiteralPath (Join-Path $reference 'config.xml') -Encoding utf8 -Value '<NotepadPlus><GUIConfigs><GUIConfig name="MISC" writeTechnologyEngine="0" /></GUIConfigs></NotepadPlus>'
-            $env:VIVAPAD_RTL_REFERENCE_EXE = Join-Path $reference 'notepad++.exe'
-            $env:VIVAPAD_RTL_DESKTOP_EXE = (Resolve-Path -LiteralPath 'build/vivapad.exe').Path
-            $env:VIVAPAD_CLIPBOARD_FIXTURE_EXE = Join-Path $work 'vivapad-clipboard.test.exe'
-            go test -c -o $env:VIVAPAD_CLIPBOARD_FIXTURE_EXE ./cmd/vivapad
-            if ($LASTEXITCODE -ne 0) { throw 'Build Windows clipboard fixture failed' }
-            for ($attempt = 1; $attempt -le 3; $attempt++) {
-              go test ./tools/windows -run '^Test(RTLDesktopMatchesNotepadPlusPlus|NotepadPlusPlus(SummaryWords|SelectionHash|BinaryClipboard|DocumentPathClipboard|LegacySessionSelection|MultiSelection(Clipboard|WordBoundaries|Macros)|FirstMultiSelectFromCaret|MultiSelect(SearchOrigin|FromCarets|AllFromMixedSelection))|VivaPad(MultiSelectionClipboardRoundTrip|LegacySessionSelection))$' -count=1 -v -timeout=3m
-              if ($LASTEXITCODE -eq 0) { break }
-              if ($attempt -eq 3) { throw 'Native desktop reference checks failed three times' }
-              Write-Warning "Desktop reference attempt $attempt failed; retrying with fresh processes"
-              Start-Sleep -Seconds 2
-            }
-            $env:VIVAPAD_WINDOWS_CLIPBOARD_TEST = '1'
-            go test ./cmd/vivapad -run '^TestMultiSelectionWritesWindowsClipboard$' -count=1 -v -timeout=1m
-            if ($LASTEXITCODE -ne 0) { throw 'VivaPad native clipboard comparison failed' }
-            go test ./cmd/vivapad -run '^TestSelectionHashWritesWindowsClipboard$' -count=1 -v -timeout=1m
-            if ($LASTEXITCODE -ne 0) { throw 'VivaPad native selection hash comparison failed' }
-            go test ./cmd/vivapad -run '^TestDocumentPathsWriteWindowsClipboard$' -count=1 -v -timeout=1m
-            if ($LASTEXITCODE -ne 0) { throw 'VivaPad native document path comparison failed' }
-            go test ./tools/windows -run '^TestWindowsRecentClosedFileRestore$' -count=1 -v -timeout=2m
-            if ($LASTEXITCODE -ne 0) { throw 'Native recent file restore comparison failed' }
-            go test ./tools/windows -run '^Test(NotepadPlusPlus|VivaPadWindows)FinderFocusRoundTrip$' -count=1 -v -timeout=2m
-            if ($LASTEXITCODE -ne 0) { throw 'Native search results focus comparison failed' }
-            $env:VIVAPAD_WINDOWS_HELP_TEST = '1'
-            go test ./tools/windows -run '^TestVivaPadWindowsHelpDialogs$' -count=1 -v -timeout=3m
-            if ($LASTEXITCODE -ne 0) { throw 'VivaPad native Help dialog checks failed' }
-          } finally {
-            Remove-Item -LiteralPath $work -Recurse -Force
-          }
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            if ! command -v gcc >/dev/null 2>&1; then
+              for dir in /c/msys64/ucrt64/bin /c/msys64/mingw64/bin /c/mingw64/bin; do
+                if [[ -x "$dir/gcc.exe" ]]; then
+                  export PATH="$dir:$PATH"
+                  break
+                fi
+              done
+            fi
+            if ! command -v gcc >/dev/null 2>&1; then
+              echo "::warning::C compiler (gcc) not found on Windows runner; skipping focused -race check"
+              exit 0
+            fi
+            export CGO_ENABLED=1
+            probe_dir=$(mktemp -d)
+            trap 'rm -rf "$probe_dir"' EXIT
+            printf 'module raceprobe\n\ngo 1.26.0\n' > "$probe_dir/go.mod"
+            printf 'package raceprobe\n\nimport "testing"\n\nfunc TestProbe(t *testing.T) {}\n' > "$probe_dir/probe_test.go"
+            if ! (cd "$probe_dir" && go test -race -count=1 . >/dev/null 2>&1); then
+              echo "::warning::Windows CGO race detector toolchain unavailable; skipping focused -race check"
+              exit 0
+            fi
+          fi
+          go test -race ./internal/singleinstance ./internal/largefile ./internal/fileassociation -count=1 -timeout=5m
       - name: Upload unsigned executable
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -338,11 +280,18 @@ jobs:
           go test -race ./cmd/vivapad -run "$pattern" -count=1 -timeout=12m
 
   ui-preview:
-    name: UI Preview & Layout Verification
+    name: UI Preview & Layout Verification (${{ matrix.os }})
     needs: [changes]
     if: needs.changes.outputs.code == 'true'
-    runs-on: macos-15
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest, ubuntu-24.04]
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -355,11 +304,17 @@ jobs:
           VIVAPAD_UI_PREVIEW_DIR: ${{ github.workspace }}/build/ui-preview
         run: go test -tags vivahead ./cmd/vivapad -run '^TestGenerateUIPreviewSuite$' -count=1 -v
       - name: Generate preview gallery and step summary
-        run: node tools/github/ui-preview-report.cjs build/ui-preview >> "$GITHUB_STEP_SUMMARY"
+        env:
+          RUNNER_LABEL: ${{ matrix.os }}
+        run: |
+          {
+            echo "### Platform: $RUNNER_LABEL"
+            node tools/github/ui-preview-report.cjs build/ui-preview
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload UI preview gallery
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: ui-preview-gallery
+          name: ui-preview-gallery-${{ matrix.os }}
           path: build/ui-preview/*
           if-no-files-found: error
           retention-days: 7

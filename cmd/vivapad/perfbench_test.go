@@ -45,9 +45,7 @@ func TestPerfBenchSuite(t *testing.T) {
 	}
 	metrics["cold_start_ms"] = float64(time.Since(t0).Microseconds()) / 1000.0
 	runtime.GC()
-	var mem runtime.MemStats
-	runtime.ReadMemStats(&mem)
-	metrics["idle_rss_mb"] = float64(mem.Sys) / (1024 * 1024)
+	metrics["idle_rss_mb"] = sampleProcessRSSMB()
 	sess.Close()
 	closeBenchModel(st)
 
@@ -100,7 +98,7 @@ func TestPerfBenchSuite(t *testing.T) {
 	sessLarge.Close()
 	closeBenchModel(stLarge)
 
-	// 5. Large log scroll frame p95 (100k lines quick, 1M lines full)
+	// 5. Large log scroll frame p95 (quick: 120k lines / 40 frames; full: 1M lines / 120 frames)
 	lineCount := 1_000_000
 	scrollFrames := 120
 	if mode == "quick" {
@@ -109,12 +107,14 @@ func TestPerfBenchSuite(t *testing.T) {
 	}
 	logPath := filepath.Join(dir, "scroll.log")
 	writeLogFixture(t, logPath, lineCount)
-	oldThr := document.LargeFileThreshold
+	var stScroll *model
 	if mode == "quick" {
-		document.LargeFileThreshold = 1 << 20
+		withLargeFileThreshold(1<<20, func() {
+			stScroll = newStartupModelMode([]string{logPath}, filepath.Join(dir, "step-scroll", "session.json"), false)
+		})
+	} else {
+		stScroll = newStartupModelMode([]string{logPath}, filepath.Join(dir, "step-scroll", "session.json"), false)
 	}
-	stScroll := newStartupModelMode([]string{logPath}, filepath.Join(dir, "step-scroll", "session.json"), false)
-	document.LargeFileThreshold = oldThr
 	sessScroll, err := headless.Open(newConfig(stScroll), nil, headless.Options{Scale: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -277,4 +277,46 @@ func benchPct(sorted []float64, q float64) float64 {
 		idx = len(sorted) - 1
 	}
 	return sorted[idx]
+}
+
+func fallbackMemStatsMB() float64 {
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+	if mem.HeapInuse > 0 {
+		return float64(mem.HeapInuse+mem.StackInuse) / (1024 * 1024)
+	}
+	return float64(mem.Sys) / (1024 * 1024)
+}
+
+func withLargeFileThreshold(threshold int64, fn func()) {
+	oldThr := document.LargeFileThreshold
+	document.LargeFileThreshold = threshold
+	defer func() {
+		document.LargeFileThreshold = oldThr
+	}()
+	fn()
+}
+
+func TestPerfBenchRSSSamplingAndThresholdRestore(t *testing.T) {
+	rss := sampleProcessRSSMB()
+	if rss <= 0 || math.IsNaN(rss) || math.IsInf(rss, 0) {
+		t.Fatalf("sampleProcessRSSMB() = %v, want finite positive MiB", rss)
+	}
+	orig := document.LargeFileThreshold
+	func() {
+		defer func() {
+			if r := recover(); r == nil {
+				t.Fatal("expected panic inside withLargeFileThreshold")
+			}
+		}()
+		withLargeFileThreshold(1<<20, func() {
+			if document.LargeFileThreshold != 1<<20 {
+				t.Fatalf("threshold inside callback = %d, want %d", document.LargeFileThreshold, 1<<20)
+			}
+			panic("simulated failure")
+		})
+	}()
+	if document.LargeFileThreshold != orig {
+		t.Fatalf("document.LargeFileThreshold = %d after panic, want restored %d", document.LargeFileThreshold, orig)
+	}
 }

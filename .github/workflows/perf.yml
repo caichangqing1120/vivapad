@@ -7,6 +7,7 @@ on:
       - 'cmd/**'
       - 'internal/**'
       - 'tools/perfbench/**'
+      - '.github/workflows/perf.yml'
       - 'go.mod'
       - 'go.sum'
   workflow_dispatch:
@@ -16,6 +17,9 @@ on:
         required: false
         default: 'quick'
 
+permissions:
+  contents: read
+
 concurrency:
   group: perf-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -24,48 +28,59 @@ jobs:
   perf-compare:
     name: Perf (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    permissions:
-      contents: read
-      pull-requests: write
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [ubuntu-24.04, macos-latest, windows-latest]
     steps:
       - name: Checkout head
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: head
+          persist-credentials: false
       - name: Checkout base
         if: github.event_name == 'pull_request'
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.base_ref }}
           path: base
+          persist-credentials: false
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: head/go.mod
           cache: true
           cache-dependency-path: head/go.sum
-      - name: Run head & base benchmarks
+      - name: Run interleaved A/B benchmarks
         shell: bash
+        env:
+          BENCH_MODE: ${{ inputs.mode || 'quick' }}
+          RUNNER_LABEL: ${{ matrix.os }}
         run: |
           set -euo pipefail
-          MODE="${{ github.event.inputs.mode || 'quick' }}"
+          MODE="$BENCH_MODE"
           ROUNDS=3
+          WARMUP=1
           if [[ "$MODE" == "full" ]]; then ROUNDS=5; fi
           mkdir -p perf-out
-          (cd head && GOWORK=off go run ./tools/perfbench -"$MODE" -rounds "$ROUNDS" -out ../perf-out/head.json)
-          if [[ -d base/tools/perfbench ]]; then
-            (cd base && GOWORK=off go run ./tools/perfbench -"$MODE" -rounds "$ROUNDS" -out ../perf-out/base.json)
-            (cd head && GOWORK=off go run ./tools/perfbench -compare ../perf-out/base.json -head ../perf-out/head.json -threshold 0.15 -markdown) | tee perf-out/summary.md
+          status=0
+          if [[ -f base/cmd/vivapad/perfbench_test.go ]]; then
+            (cd head && GOWORK=off go run ./tools/perfbench -"$MODE" -ab-base ../base -warmup "$WARMUP" -rounds "$ROUNDS" -base-out ../perf-out/base.json -out ../perf-out/head.json -threshold 0.15 -markdown) | tee perf-out/summary.md || status=$?
           else
+            (cd head && GOWORK=off go run ./tools/perfbench -"$MODE" -warmup "$WARMUP" -rounds "$ROUNDS" -out ../perf-out/head.json)
             (cd head && GOWORK=off go run ./tools/perfbench -compare tools/perfbench/baseline.json -head ../perf-out/head.json -threshold 0.15 -markdown) | tee perf-out/summary.md || true
           fi
+          if [[ -s perf-out/summary.md ]]; then
+            {
+              echo "## Performance Gate ($RUNNER_LABEL)"
+              cat perf-out/summary.md
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
       - name: Upload perf artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: perf-${{ matrix.os }}
           path: perf-out/

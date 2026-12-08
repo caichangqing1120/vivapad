@@ -15,15 +15,23 @@ import (
 	"time"
 )
 
+const (
+	shortLatencyCutoffMs = 10.0
+	shortLatencyMinAbsMs = 2.5
+)
+
 // Report holds deterministic performance metrics matching plan.md Quality Bar.
 type Report struct {
 	SchemaVersion int               `json:"schema_version"`
 	GeneratedAt   string            `json:"generated_at"`
 	Mode          string            `json:"mode"`
+	FixtureScale  string            `json:"fixture_scale,omitempty"`
 	Platform      string            `json:"platform"`
 	GoVersion     string            `json:"go_version"`
 	CPUs          int               `json:"cpus"`
 	Rounds        int               `json:"rounds"`
+	WarmupRounds  int               `json:"warmup_rounds,omitempty"`
+	Interleaved   bool              `json:"interleaved,omitempty"`
 	Metrics       map[string]Metric `json:"metrics"`
 }
 
@@ -37,32 +45,166 @@ type Metric struct {
 	Values []float64 `json:"values,omitempty"`
 }
 
-var metricOrder = []struct {
-	key    string
-	label  string
-	unit   string
-	target float64
-}{
-	{"cold_start_ms", "Cold start to first paint", "ms", 300},
-	{"key_10mb_p99_ms", "Keypress to repaint p99 (10 MB)", "ms", 16},
-	{"key_30mb_p99_ms", "Keypress to repaint p99 (30 MB)", "ms", 33},
-	{"scroll_1m_p95_ms", "Scroll frame p95 (1M-line log)", "ms", 8},
-	{"open_1gb_sparse_ms", "1 GB sparse file first paint", "ms", 100},
-	{"search_literal_ms", "Large literal full-text search", "ms", 1500},
-	{"idle_rss_mb", "Idle memory footprint", "MB", 120},
-	{"recovery_flush_ms", "Crash recovery flush latency", "ms", 1000},
+type metricSpec struct {
+	key        string
+	label      string
+	quickLabel string
+	unit       string
+	target     float64
+	minAbs     float64
+}
+
+func (s metricSpec) labelForMode(mode string) string {
+	if mode == "quick" && s.quickLabel != "" {
+		return s.quickLabel
+	}
+	return s.label
+}
+
+var metricOrder = []metricSpec{
+	{
+		key:        "cold_start_ms",
+		label:      "Cold start to first paint",
+		quickLabel: "Cold start to first paint",
+		unit:       "ms",
+		target:     300,
+		minAbs:     8.0,
+	},
+	{
+		key:        "key_10mb_p99_ms",
+		label:      "Keypress to repaint p99 (10 MB Go / 120 keys)",
+		quickLabel: "Keypress to repaint p99 (quick: 2 MB Go / 30 keys)",
+		unit:       "ms",
+		target:     16,
+		minAbs:     1.5,
+	},
+	{
+		key:        "key_30mb_p99_ms",
+		label:      "Keypress to repaint p99 (30 MB JSON / 60 keys)",
+		quickLabel: "Keypress to repaint p99 (quick: 18 MB JSON / 20 keys)",
+		unit:       "ms",
+		target:     33,
+		minAbs:     2.0,
+	},
+	{
+		key:        "scroll_1m_p95_ms",
+		label:      "Scroll frame p95 (1M-line log / 120 frames)",
+		quickLabel: "Scroll frame p95 (quick: 120k-line log / 40 frames)",
+		unit:       "ms",
+		target:     8,
+		minAbs:     1.0,
+	},
+	{
+		key:        "open_1gb_sparse_ms",
+		label:      "1 GB sparse file first paint",
+		quickLabel: "1 GB sparse file first paint (1 GB sparse)",
+		unit:       "ms",
+		target:     100,
+		minAbs:     5.0,
+	},
+	{
+		key:        "search_literal_ms",
+		label:      "Large literal full-text search (256 MB)",
+		quickLabel: "Large literal full-text search (quick: 64 MB)",
+		unit:       "ms",
+		target:     1500,
+		minAbs:     15.0,
+	},
+	{
+		key:        "idle_rss_mb",
+		label:      "Idle process RSS",
+		quickLabel: "Idle process RSS",
+		unit:       "MB",
+		target:     120,
+		minAbs:     8.0,
+	},
+	{
+		key:        "recovery_flush_ms",
+		label:      "Crash recovery flush latency",
+		quickLabel: "Crash recovery flush latency",
+		unit:       "ms",
+		target:     1000,
+		minAbs:     5.0,
+	},
+}
+
+// VerdictStatus represents the gate evaluation outcome for a single metric.
+type VerdictStatus string
+
+const (
+	StatusPass           VerdictStatus = "PASS"
+	StatusPassNoise      VerdictStatus = "PASS (noise)"
+	StatusFaster         VerdictStatus = "FASTER"
+	StatusWarnOverTarget VerdictStatus = "WARN (over target)"
+	StatusFailBudget     VerdictStatus = "FAIL (budget)"
+	StatusFailRegression VerdictStatus = "FAIL (regression)"
+)
+
+// MetricVerdict captures the full evaluation breakdown for one metric.
+type MetricVerdict struct {
+	Spec            metricSpec
+	Base            Metric
+	Head            Metric
+	Target          float64
+	AbsDiff         float64
+	Delta           float64
+	EffectiveMinAbs float64
+	Status          VerdictStatus
+	Regressed       bool
+}
+
+func fixtureScaleForMode(mode string) string {
+	if mode == "full" {
+		return "full (Quality Bar: 10 MB Go / 30 MB JSON / 1M-line log / 256 MB search / 1 GB sparse)"
+	}
+	return "quick (scaled: 2 MB Go / 18 MB JSON / 120k-line log / 64 MB search / 1 GB sparse)"
 }
 
 func main() {
 	quick := flag.Bool("quick", false, "Run fast scaled benchmark suite (~1 min)")
 	full := flag.Bool("full", false, "Run full Quality Bar benchmark suite")
 	rounds := flag.Int("rounds", 0, "Override measurement rounds (default 1 quick, 5 full)")
+	warmup := flag.Int("warmup", 0, "Number of initial warmup rounds to discard before measuring")
 	outPath := flag.String("out", "", "Write JSON report to this path")
+	baseOutPath := flag.String("base-out", "", "Write base JSON report to this path (used with -ab-base)")
+	abBaseDir := flag.String("ab-base", "", "Run interleaved A/B benchmark against base repo directory")
+	mergePaths := flag.String("merge", "", "Comma-separated JSON reports to merge into a single aggregated report")
 	comparePath := flag.String("compare", "", "Compare current report against baseline JSON")
 	headPath := flag.String("head", "", "Compare two existing JSON files (-compare base.json -head head.json)")
 	threshold := flag.Float64("threshold", 0.15, "Maximum allowed median regression fraction (e.g. 0.15 = 15%)")
 	markdown := flag.Bool("markdown", false, "Print Markdown table summary")
 	flag.Parse()
+
+	if *mergePaths != "" {
+		parts := splitCommaPaths(*mergePaths)
+		reports := make([]Report, 0, len(parts))
+		for _, p := range parts {
+			r, err := loadReport(p)
+			if err != nil {
+				fatal("load report %s: %v", p, err)
+			}
+			reports = append(reports, r)
+		}
+		merged, err := mergeReports(reports)
+		if err != nil {
+			fatal("merge reports: %v", err)
+		}
+		if *outPath != "" {
+			if err := writeReport(*outPath, merged); err != nil {
+				fatal("write merged report: %v", err)
+			}
+		}
+		if *markdown {
+			fmt.Print(formatReportTable(merged))
+		} else if *outPath == "" {
+			encoded, err := encodeReport(merged)
+			if err != nil {
+				fatal("marshal report: %v", err)
+			}
+			_, _ = os.Stdout.Write(encoded)
+		}
+		return
+	}
 
 	if *comparePath != "" && *headPath != "" {
 		base, err := loadReport(*comparePath)
@@ -73,7 +215,8 @@ func main() {
 		if err != nil {
 			fatal("load head: %v", err)
 		}
-		regressed := printComparison(base, head, *threshold, *markdown)
+		table, regressed := formatComparison(base, head, *threshold)
+		fmt.Print(table)
 		if regressed {
 			os.Exit(1)
 		}
@@ -92,63 +235,228 @@ func main() {
 			numRounds = 1
 		}
 	}
+	numWarmup := *warmup
+	if numWarmup < 0 {
+		numWarmup = 0
+	}
 
-	// Isolate TMPDIR to avoid colliding with stale sessions on shared machines.
+	// Isolate temp directory to avoid colliding with stale sessions on shared machines.
 	tmpRoot, err := os.MkdirTemp("", "vivapad-perfbench-*")
 	if err != nil {
 		fatal("mkdtemp: %v", err)
 	}
 	defer os.RemoveAll(tmpRoot)
 
-	binPath := filepath.Join(tmpRoot, "vivapad_perf.test")
-	if runtime.GOOS == "windows" {
-		binPath += ".exe"
+	if *abBaseDir != "" {
+		baseDirAbs, err := filepath.Abs(*abBaseDir)
+		if err != nil {
+			fatal("resolve -ab-base: %v", err)
+		}
+		headBin := testBinaryPath(tmpRoot, "vivapad_head_perf.test")
+		baseBin := testBinaryPath(tmpRoot, "vivapad_base_perf.test")
+		if err := buildPerfTestBinary("", headBin, tmpRoot); err != nil {
+			fatal("build head headless driver: %v", err)
+		}
+		if err := buildPerfTestBinary(baseDirAbs, baseBin, tmpRoot); err != nil {
+			fatal("build base headless driver: %v", err)
+		}
+
+		// Warmup rounds (discarded) for both binaries before interleaved measurement.
+		for w := 0; w < numWarmup; w++ {
+			if _, err := runPerfRound(baseBin, tmpRoot, fmt.Sprintf("warmup-base-%d", w), mode); err != nil {
+				fatal("base warmup %d failed: %v", w+1, err)
+			}
+			if _, err := runPerfRound(headBin, tmpRoot, fmt.Sprintf("warmup-head-%d", w), mode); err != nil {
+				fatal("head warmup %d failed: %v", w+1, err)
+			}
+		}
+
+		baseCollected := make(map[string][]float64)
+		headCollected := make(map[string][]float64)
+		for r := 0; r < numRounds; r++ {
+			// Alternate order every round (B->H, H->B, B->H, ...) to cancel temporal drift.
+			if r%2 == 0 {
+				sampleB, err := runPerfRound(baseBin, tmpRoot, fmt.Sprintf("base-round-%d", r), mode)
+				if err != nil {
+					fatal("base round %d failed: %v", r+1, err)
+				}
+				appendSample(baseCollected, sampleB)
+				sampleH, err := runPerfRound(headBin, tmpRoot, fmt.Sprintf("head-round-%d", r), mode)
+				if err != nil {
+					fatal("head round %d failed: %v", r+1, err)
+				}
+				appendSample(headCollected, sampleH)
+			} else {
+				sampleH, err := runPerfRound(headBin, tmpRoot, fmt.Sprintf("head-round-%d", r), mode)
+				if err != nil {
+					fatal("head round %d failed: %v", r+1, err)
+				}
+				appendSample(headCollected, sampleH)
+				sampleB, err := runPerfRound(baseBin, tmpRoot, fmt.Sprintf("base-round-%d", r), mode)
+				if err != nil {
+					fatal("base round %d failed: %v", r+1, err)
+				}
+				appendSample(baseCollected, sampleB)
+			}
+		}
+
+		baseReport := buildReport(mode, numRounds, numWarmup, true, baseCollected)
+		headReport := buildReport(mode, numRounds, numWarmup, true, headCollected)
+		if *baseOutPath != "" {
+			if err := writeReport(*baseOutPath, baseReport); err != nil {
+				fatal("write base out: %v", err)
+			}
+		}
+		if *outPath != "" {
+			if err := writeReport(*outPath, headReport); err != nil {
+				fatal("write head out: %v", err)
+			}
+		}
+		table, regressed := formatComparison(baseReport, headReport, *threshold)
+		fmt.Print(table)
+		if regressed {
+			os.Exit(1)
+		}
+		return
 	}
-	buildCmd := exec.Command("go", "test", "-tags", "vivahead", "-p", "1", "-c", "-o", binPath, "./cmd/vivapad")
-	buildCmd.Env = append(os.Environ(), "GOWORK=off", "TMPDIR="+tmpRoot)
-	var buildOut bytes.Buffer
-	buildCmd.Stdout = &buildOut
-	buildCmd.Stderr = &buildOut
-	if err := buildCmd.Run(); err != nil {
-		fatal("build headless driver: %v\n%s", err, buildOut.String())
+
+	binPath := testBinaryPath(tmpRoot, "vivapad_perf.test")
+	if err := buildPerfTestBinary("", binPath, tmpRoot); err != nil {
+		fatal("build headless driver: %v", err)
+	}
+
+	for w := 0; w < numWarmup; w++ {
+		if _, err := runPerfRound(binPath, tmpRoot, fmt.Sprintf("warmup-%d", w), mode); err != nil {
+			fatal("warmup round %d failed: %v", w+1, err)
+		}
 	}
 
 	collected := make(map[string][]float64)
 	for r := 0; r < numRounds; r++ {
-		roundFile := filepath.Join(tmpRoot, fmt.Sprintf("round-%d.json", r))
-		runCmd := exec.Command(binPath, "-test.run=^TestPerfBenchSuite$", "-test.count=1", "-test.timeout=180s")
-		runCmd.Env = append(os.Environ(),
-			"TMPDIR="+tmpRoot,
-			"VIVAPAD_PERFBENCH_OUT="+roundFile,
-			"VIVAPAD_PERFBENCH_MODE="+mode,
-		)
-		var out bytes.Buffer
-		runCmd.Stdout = &out
-		runCmd.Stderr = &out
-		if err := runCmd.Run(); err != nil {
-			fatal("round %d failed: %v\n%s", r+1, err, out.String())
-		}
-		raw, err := os.ReadFile(roundFile)
+		sample, err := runPerfRound(binPath, tmpRoot, fmt.Sprintf("round-%d", r), mode)
 		if err != nil {
-			fatal("read round %d output: %v", r+1, err)
+			fatal("round %d failed: %v", r+1, err)
 		}
-		var sample map[string]float64
-		if err := json.Unmarshal(raw, &sample); err != nil {
-			fatal("parse round %d output: %v", r+1, err)
-		}
-		for k, v := range sample {
-			collected[k] = append(collected[k], v)
+		appendSample(collected, sample)
+	}
+
+	report := buildReport(mode, numRounds, numWarmup, false, collected)
+	if *outPath != "" {
+		if err := writeReport(*outPath, report); err != nil {
+			fatal("write out: %v", err)
 		}
 	}
 
+	if *comparePath != "" {
+		base, err := loadReport(*comparePath)
+		if err != nil {
+			fatal("load baseline: %v", err)
+		}
+		table, regressed := formatComparison(base, report, *threshold)
+		fmt.Print(table)
+		if regressed {
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *markdown {
+		fmt.Print(formatReportTable(report))
+	} else if *outPath == "" {
+		encoded, err := encodeReport(report)
+		if err != nil {
+			fatal("marshal report: %v", err)
+		}
+		_, _ = os.Stdout.Write(encoded)
+	} else {
+		fmt.Print(formatReportTable(report))
+		fmt.Printf("\nSaved report to %s\n", *outPath)
+	}
+}
+
+func testBinaryPath(tmpRoot, name string) string {
+	binPath := filepath.Join(tmpRoot, name)
+	if runtime.GOOS == "windows" {
+		binPath += ".exe"
+	}
+	return binPath
+}
+
+func buildPerfTestBinary(repoDir, binPath, tmpRoot string) error {
+	absBin, err := filepath.Abs(binPath)
+	if err != nil {
+		return err
+	}
+	buildCmd := exec.Command("go", "test", "-tags", "vivahead", "-p", "1", "-c", "-o", absBin, "./cmd/vivapad")
+	if repoDir != "" {
+		buildCmd.Dir = repoDir
+	}
+	buildCmd.Env = append(os.Environ(),
+		"GOWORK=off",
+		"TMPDIR="+tmpRoot,
+		"TEMP="+tmpRoot,
+		"TMP="+tmpRoot,
+	)
+	var buildOut bytes.Buffer
+	buildCmd.Stdout = &buildOut
+	buildCmd.Stderr = &buildOut
+	if err := buildCmd.Run(); err != nil {
+		return fmt.Errorf("%v\n%s", err, buildOut.String())
+	}
+	return nil
+}
+
+func runPerfRound(binPath, tmpRoot, tag, mode string) (map[string]float64, error) {
+	roundDir := filepath.Join(tmpRoot, "run-"+tag)
+	if err := os.MkdirAll(roundDir, 0o755); err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(roundDir)
+
+	roundFile := filepath.Join(roundDir, "metrics.json")
+	runCmd := exec.Command(binPath, "-test.run=^TestPerfBenchSuite$", "-test.count=1", "-test.timeout=180s")
+	runCmd.Env = append(os.Environ(),
+		"TMPDIR="+roundDir,
+		"TEMP="+roundDir,
+		"TMP="+roundDir,
+		"VIVAPAD_PERFBENCH_OUT="+roundFile,
+		"VIVAPAD_PERFBENCH_MODE="+mode,
+	)
+	var out bytes.Buffer
+	runCmd.Stdout = &out
+	runCmd.Stderr = &out
+	if err := runCmd.Run(); err != nil {
+		return nil, fmt.Errorf("%v\n%s", err, out.String())
+	}
+	raw, err := os.ReadFile(roundFile)
+	if err != nil {
+		return nil, fmt.Errorf("read output: %w", err)
+	}
+	var sample map[string]float64
+	if err := json.Unmarshal(raw, &sample); err != nil {
+		return nil, fmt.Errorf("parse output: %w", err)
+	}
+	return sample, nil
+}
+
+func appendSample(collected map[string][]float64, sample map[string]float64) {
+	for k, v := range sample {
+		collected[k] = append(collected[k], v)
+	}
+}
+
+func buildReport(mode string, rounds, warmup int, interleaved bool, collected map[string][]float64) Report {
 	report := Report{
 		SchemaVersion: 1,
 		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
 		Mode:          mode,
+		FixtureScale:  fixtureScaleForMode(mode),
 		Platform:      runtime.GOOS + "/" + runtime.GOARCH,
 		GoVersion:     runtime.Version(),
 		CPUs:          runtime.NumCPU(),
-		Rounds:        numRounds,
+		Rounds:        rounds,
+		WarmupRounds:  warmup,
+		Interleaved:   interleaved,
 		Metrics:       make(map[string]Metric, len(collected)),
 	}
 	for _, spec := range metricOrder {
@@ -167,40 +475,83 @@ func main() {
 			Values: roundSlice(vals),
 		}
 	}
+	return report
+}
 
+// mergeReports aggregates multiple single-round or multi-round reports into one combined report.
+func mergeReports(reports []Report) (Report, error) {
+	if len(reports) == 0 {
+		return Report{}, fmt.Errorf("no reports provided")
+	}
+	first := reports[0]
+	mode := first.Mode
+	if mode == "" {
+		mode = "quick"
+	}
+	collected := make(map[string][]float64)
+	totalRounds := 0
+	totalWarmup := 0
+	interleaved := first.Interleaved
+	for _, r := range reports {
+		if r.Rounds > 0 {
+			totalRounds += r.Rounds
+		} else {
+			totalRounds++
+		}
+		totalWarmup += r.WarmupRounds
+		interleaved = interleaved || r.Interleaved
+		for key, m := range r.Metrics {
+			if len(m.Values) > 0 {
+				collected[key] = append(collected[key], m.Values...)
+			} else {
+				collected[key] = append(collected[key], m.Median)
+			}
+		}
+	}
+	merged := buildReport(mode, totalRounds, totalWarmup, interleaved, collected)
+	if first.Platform != "" {
+		merged.Platform = first.Platform
+	}
+	if first.GoVersion != "" {
+		merged.GoVersion = first.GoVersion
+	}
+	if first.CPUs > 0 {
+		merged.CPUs = first.CPUs
+	}
+	if first.FixtureScale != "" {
+		merged.FixtureScale = first.FixtureScale
+	}
+	return merged, nil
+}
+
+func splitCommaPaths(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		p := strings.TrimSpace(part)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func encodeReport(report Report) ([]byte, error) {
 	encoded, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
-		fatal("marshal report: %v", err)
+		return nil, err
 	}
-	encoded = append(encoded, '\n')
-	if *outPath != "" {
-		if err := os.MkdirAll(filepath.Dir(*outPath), 0o755); err != nil {
-			fatal("mkdir out: %v", err)
-		}
-		if err := os.WriteFile(*outPath, encoded, 0o644); err != nil {
-			fatal("write out: %v", err)
-		}
-	}
+	return append(encoded, '\n'), nil
+}
 
-	if *comparePath != "" {
-		base, err := loadReport(*comparePath)
-		if err != nil {
-			fatal("load baseline: %v", err)
-		}
-		if printComparison(base, report, *threshold, *markdown) {
-			os.Exit(1)
-		}
-		return
+func writeReport(path string, report Report) error {
+	encoded, err := encodeReport(report)
+	if err != nil {
+		return err
 	}
-
-	if *markdown {
-		printReportTable(report)
-	} else if *outPath == "" {
-		_, _ = os.Stdout.Write(encoded)
-	} else {
-		printReportTable(report)
-		fmt.Printf("\nSaved report to %s\n", *outPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
 	}
+	return os.WriteFile(path, encoded, 0o644)
 }
 
 func loadReport(path string) (Report, error) {
@@ -212,50 +563,165 @@ func loadReport(path string) (Report, error) {
 	return r, json.Unmarshal(raw, &r)
 }
 
-func printReportTable(r Report) {
-	fmt.Printf("### VivaPad PerfBench (%s · %s · %d round(s))\n\n", r.Mode, r.Platform, r.Rounds)
-	fmt.Println("| Metric | Median | P95 | P99 | Target |")
-	fmt.Println("| :--- | ---: | ---: | ---: | ---: |")
+func formatReportTable(r Report) string {
+	var b strings.Builder
+	mode := r.Mode
+	if mode == "" {
+		mode = "quick"
+	}
+	scale := r.FixtureScale
+	if scale == "" {
+		scale = fixtureScaleForMode(mode)
+	}
+	fmt.Fprintf(&b, "### VivaPad PerfBench (%s · %s · %d round(s))\n\n", mode, r.Platform, r.Rounds)
+	fmt.Fprintf(&b, "> Fixture scale: %s\n", scale)
+	if r.WarmupRounds > 0 || r.Interleaved {
+		sampling := "sequential"
+		if r.Interleaved {
+			sampling = "interleaved A/B"
+		}
+		fmt.Fprintf(&b, "> Sampling: %s, %d measured round(s), %d warmup round(s) discarded\n", sampling, r.Rounds, r.WarmupRounds)
+	}
+	b.WriteString("\n| Metric | Median | P95 | P99 | Target |\n")
+	b.WriteString("| :--- | ---: | ---: | ---: | ---: |\n")
 	for _, spec := range metricOrder {
 		m, ok := r.Metrics[spec.key]
 		if !ok {
 			continue
 		}
-		fmt.Printf("| %s | %.2f %s | %.2f %s | %.2f %s | < %.0f %s |\n",
-			spec.label, m.Median, m.Unit, m.P95, m.Unit, m.P99, m.Unit, m.Target, m.Unit)
+		fmt.Fprintf(&b, "| %s | %.2f %s | %.2f %s | %.2f %s | < %.0f %s |\n",
+			spec.labelForMode(mode), m.Median, m.Unit, m.P95, m.Unit, m.P99, m.Unit, m.Target, m.Unit)
 	}
+	return b.String()
 }
 
-func printComparison(base, head Report, threshold float64, md bool) bool {
+// evaluateMetric applies a two-layer regression gate:
+//  1. Absolute Quality Bar budget redline (head > Target).
+//  2. Relative threshold + per-metric minimum absolute drift floor, with extra
+//     short-latency (<10ms) protection of max(2.5ms, 3*minAbs) to absorb shared-runner jitter.
+func evaluateMetric(spec metricSpec, base, head Metric, threshold float64) MetricVerdict {
+	target := spec.target
+	if head.Target > 0 {
+		target = head.Target
+	} else if base.Target > 0 && target <= 0 {
+		target = base.Target
+	}
+
+	absDiff := head.Median - base.Median
+	delta := 0.0
+	if base.Median > 0 {
+		delta = absDiff / base.Median
+	} else if absDiff > 0 {
+		delta = math.Inf(1)
+	}
+
+	effectiveMinAbs := spec.minAbs
+	if spec.unit == "ms" && base.Median < shortLatencyCutoffMs {
+		effectiveMinAbs = math.Max(shortLatencyMinAbsMs, 3.0*spec.minAbs)
+	}
+
+	v := MetricVerdict{
+		Spec:            spec,
+		Base:            base,
+		Head:            head,
+		Target:          target,
+		AbsDiff:         absDiff,
+		Delta:           delta,
+		EffectiveMinAbs: effectiveMinAbs,
+		Status:          StatusPass,
+	}
+
+	// 1. Absolute budget redline check.
+	if target > 0 && head.Median > target {
+		if base.Median <= target {
+			v.Status = StatusFailBudget
+			v.Regressed = true
+			return v
+		}
+		// Both base and head exceeded target (e.g., slower shared runner):
+		// fail only if head regressed further beyond threshold and per-metric minAbs.
+		if delta > threshold && absDiff > spec.minAbs {
+			v.Status = StatusFailBudget
+			v.Regressed = true
+			return v
+		}
+		v.Status = StatusWarnOverTarget
+		return v
+	}
+
+	// 2. Relative + absolute joint noise tolerance check.
+	if delta > threshold {
+		if absDiff > effectiveMinAbs {
+			v.Status = StatusFailRegression
+			v.Regressed = true
+		} else {
+			v.Status = StatusPassNoise
+		}
+		return v
+	}
+
+	// 3. Meaningful speedup check.
+	if delta < -0.05 && -absDiff > spec.minAbs {
+		v.Status = StatusFaster
+	}
+	return v
+}
+
+func formatComparison(base, head Report, threshold float64) (string, bool) {
 	regressed := false
+	mode := head.Mode
+	if mode == "" {
+		mode = base.Mode
+	}
+	if mode == "" {
+		mode = "quick"
+	}
+	scale := head.FixtureScale
+	if scale == "" {
+		scale = fixtureScaleForMode(mode)
+	}
+
 	var b strings.Builder
-	fmt.Fprintf(&b, "### VivaPad Performance Gate (threshold: +%.0f%%)\n\n", threshold*100)
-	b.WriteString("| Metric | Base | Head | Delta | Status |\n")
-	b.WriteString("| :--- | ---: | ---: | ---: | :--- |\n")
+	fmt.Fprintf(&b, "### VivaPad Performance Gate (mode: %s · threshold: +%.0f%% + abs drift floor · budget redline)\n\n", mode, threshold*100)
+	fmt.Fprintf(&b, "> Fixture scale: %s\n", scale)
+	if head.Interleaved || head.WarmupRounds > 0 || head.Rounds > 0 {
+		sampling := "sequential"
+		if head.Interleaved {
+			sampling = "interleaved A/B"
+		}
+		fmt.Fprintf(&b, "> Sampling: %s, %d measured round(s), %d warmup round(s) discarded\n", sampling, head.Rounds, head.WarmupRounds)
+	}
+	if base.Mode != "" && head.Mode != "" && base.Mode != head.Mode {
+		fmt.Fprintf(&b, "> Warning: mode mismatch between base (%s) and head (%s)\n", base.Mode, head.Mode)
+	}
+	b.WriteString("\n| Metric | Base | Head | Delta | Abs Drift | Target | Status |\n")
+	b.WriteString("| :--- | ---: | ---: | ---: | ---: | ---: | :--- |\n")
+
 	for _, spec := range metricOrder {
 		bm, okB := base.Metrics[spec.key]
 		hm, okH := head.Metrics[spec.key]
 		if !okB || !okH {
 			continue
 		}
-		delta := 0.0
-		if bm.Median > 0 {
-			delta = (hm.Median - bm.Median) / bm.Median
-		}
-		status := "PASS"
-		// Ignore sub-millisecond noise (< 0.5 ms absolute drift).
-		if delta > threshold && (spec.unit != "ms" || hm.Median-bm.Median > 0.5) {
-			status = "FAIL"
+		v := evaluateMetric(spec, bm, hm, threshold)
+		if v.Regressed {
 			regressed = true
-		} else if delta < -0.05 {
-			status = "FASTER"
 		}
-		fmt.Fprintf(&b, "| %s | %.2f %s | %.2f %s | %+.1f%% | %s |\n",
-			spec.label, bm.Median, spec.unit, hm.Median, spec.unit, delta*100, status)
+		deltaStr := fmt.Sprintf("%+.1f%%", v.Delta*100)
+		if math.IsInf(v.Delta, 1) {
+			deltaStr = "+inf%"
+		}
+		fmt.Fprintf(&b, "| %s | %.2f %s | %.2f %s | %s | %+.2f %s | < %.0f %s | %s |\n",
+			spec.labelForMode(mode),
+			bm.Median, spec.unit,
+			hm.Median, spec.unit,
+			deltaStr,
+			v.AbsDiff, spec.unit,
+			v.Target, spec.unit,
+			v.Status,
+		)
 	}
-	_ = md
-	fmt.Print(b.String())
-	return regressed
+	return b.String(), regressed
 }
 
 func percentile(sorted []float64, q float64) float64 {
