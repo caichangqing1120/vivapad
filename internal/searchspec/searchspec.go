@@ -126,6 +126,8 @@ func Validate(query string, opts Options) error {
 }
 
 // BuildPattern converts query and opts into a Go RE2 pattern string.
+// Regex mode enables multiline line anchors (?m) by default so ^ and $ match
+// line boundaries while \A and \z remain true file-level anchors.
 // Whole-word filtering is deliberately NOT encoded with ASCII \b so that
 // callers enforce Unicode whole-word boundaries via IsWholeWord* helpers.
 func BuildPattern(query string, opts Options) string {
@@ -135,11 +137,39 @@ func BuildPattern(query string, opts Options) string {
 	pattern := query
 	if !opts.Regex {
 		pattern = regexp.QuoteMeta(pattern)
+	} else {
+		pattern = `(?m)` + pattern
 	}
 	if !opts.MatchCase {
 		pattern = `(?i)` + pattern
 	}
 	return pattern
+}
+
+// InspectFileAnchors reports whether expr contains file-level start (\A or (?-m)^)
+// or file-level end (\z or (?-m)$) anchors when parsed with Perl RE2 syntax.
+func InspectFileAnchors(expr *regexp.Regexp) (hasBeginText, hasEndText bool) {
+	if expr == nil {
+		return false, false
+	}
+	parsed, err := syntax.Parse(expr.String(), syntax.Perl)
+	if err != nil {
+		return false, false
+	}
+	var walk func(*syntax.Regexp)
+	walk = func(node *syntax.Regexp) {
+		switch node.Op {
+		case syntax.OpBeginText:
+			hasBeginText = true
+		case syntax.OpEndText:
+			hasEndText = true
+		}
+		for _, child := range node.Sub {
+			walk(child)
+		}
+	}
+	walk(parsed)
+	return hasBeginText, hasEndText
 }
 
 // CompileRegexp compiles query and opts into an RE2 regexp without ASCII \b

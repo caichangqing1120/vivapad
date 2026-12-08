@@ -139,3 +139,117 @@ func TestAsyncLineHighlighterReusesCheckpointsAndResetsOnRevisionChange(t *testi
 		t.Fatalf("post-revision scan start = (%d, %d), want (0, 0)", startLine, startOffset)
 	}
 }
+
+func TestAsyncLineHighlighterFoldAllDisjointLinesRelayAndNoPingPong(t *testing.T) {
+	var shared Highlighter
+	readyCh := make(chan struct{}, 32)
+	var readyMu sync.Mutex
+	readyCalls := 0
+	var h *AsyncLineHighlighter
+
+	const totalLines = 12000
+	var b strings.Builder
+	lines := make([]string, totalLines)
+	for i := 0; i < totalLines; i++ {
+		line := fmt.Sprintf("func folded%05d(x int) int { return x * %d }", i, i+1)
+		lines[i] = line
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	src := b.String()
+
+	visibleLines := []int{10, 1000, 3000}
+
+	// Simulate UI invalidation callback: whenever onReady fires, the UI repaints all 3
+	// Fold-All visible header lines (10, 1000, 3000) in one paint pass.
+	h = NewAsyncLineHighlighter(".go", &shared, func() {
+		readyMu.Lock()
+		readyCalls++
+		readyMu.Unlock()
+		for _, ln := range visibleLines {
+			_ = h.HighlightLine(".go", ln, lines[ln], nil)
+		}
+		select {
+		case readyCh <- struct{}{}:
+		default:
+		}
+	})
+	defer h.Close()
+	h.Update(".go", 1, src)
+
+	// Initial paint frame requests disjoint folded header lines 10, 1000, and 3000.
+	for _, ln := range visibleLines {
+		_ = h.HighlightLine(".go", ln, lines[ln], nil)
+	}
+
+	select {
+	case <-readyCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for async relay scan")
+	}
+
+	// Wait until any follow-up relay (if line 10 finished before 1000/3000 were queued) settles.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		h.mu.Lock()
+		busy := h.scanning
+		h.mu.Unlock()
+		if !busy {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("worker remained busy instead of going idle")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Verify all three disjoint lines hit cache simultaneously with exact runs.
+	for _, ln := range visibleLines {
+		got := h.HighlightLine(".go", ln, lines[ln], nil)
+		want := shared.Highlight(".go", lines[ln], nil)
+		if len(got) == 0 || !slices.Equal(got, want) {
+			t.Fatalf("line %d missed cache or mismatched runs: got=%+v want=%+v", ln, got, want)
+		}
+	}
+
+	// Verify worker stays completely stationary (no redraw ping-pong loop).
+	readyMu.Lock()
+	settledCalls := readyCalls
+	readyMu.Unlock()
+	if settledCalls > 2 {
+		t.Fatalf("expected merged relay onReady calls <= 2, got %d", settledCalls)
+	}
+	time.Sleep(50 * time.Millisecond)
+	readyMu.Lock()
+	afterIdleCalls := readyCalls
+	readyMu.Unlock()
+	h.mu.Lock()
+	stillScanning := h.scanning
+	h.mu.Unlock()
+	if afterIdleCalls != settledCalls || stillScanning {
+		t.Fatalf("worker entered redraw loop: settled=%d afterIdle=%d scanning=%v", settledCalls, afterIdleCalls, stillScanning)
+	}
+
+	// Also verify local LRU eviction above asyncMaxCachedLines preserves recently hit lines 10/1000/3000.
+	for target := 4000; target <= 11500; target += 250 {
+		_ = h.HighlightLine(".go", target, lines[target], nil)
+		select {
+		case <-readyCh:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out populating cache at line %d", target)
+		}
+		// Touch visible lines as a real viewport paint does.
+		for _, ln := range visibleLines {
+			if got := h.HighlightLine(".go", ln, lines[ln], nil); len(got) == 0 {
+				t.Fatalf("local eviction wiped active visible line %d after scanning %d", ln, target)
+			}
+		}
+	}
+	h.mu.Lock()
+	cachedCount := len(h.lineCache)
+	busyAfterEvict := h.scanning
+	h.mu.Unlock()
+	if cachedCount > asyncMaxCachedLines || cachedCount < asyncMaxCachedLines/2 || busyAfterEvict {
+		t.Fatalf("unexpected cache state after local eviction: count=%d max=%d scanning=%v", cachedCount, asyncMaxCachedLines, busyAfterEvict)
+	}
+}

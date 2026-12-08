@@ -74,9 +74,6 @@ func TestVivaPadWindowsDesktopReadOnlyModes(t *testing.T) {
 	toggle := func(command string) {
 		t.Helper()
 		helpClick(t, editor, "Edit")
-		if command == editorModeCommand {
-			helpClick(t, editor, "Read-Only in Notepad++")
-		}
 		helpClick(t, editor, command)
 		helpWait(t, editor, "read-only menu dismissed", func(nodes []helpNode) bool {
 			_, stillOpen := helpFind(nodes, command)

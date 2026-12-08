@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
+	"sync"
+	"weak"
 
 	"github.com/vivaui/viva/text"
 	"vivapad/internal/largefile"
@@ -16,7 +19,42 @@ var (
 	LargeFileThreshold       int64 = 64 << 20
 	ErrLargeFileReadOnly           = errors.New("Large File (Read-Only): editing and saving are unavailable")
 	ErrOverlaySaveInProgress       = errors.New("large-file save is already in progress")
+
+	// overlayRebasePaths associates each Document that has a pending post-write
+	// Rebase with the exact target path committed on disk, without pinning Document.
+	overlayRebasePaths sync.Map // map[weak.Pointer[Document]]string
+
+	// Test seam invoked after a streaming Save/SaveAs commits on disk and before OpenSaved/Rebase.
+	overlayAfterWriteTestHook func(path string)
 )
+
+func (doc *Document) getOverlayRebasePath() string {
+	if doc == nil {
+		return ""
+	}
+	v, ok := overlayRebasePaths.Load(weak.Make(doc))
+	if !ok {
+		return ""
+	}
+	path, _ := v.(string)
+	return path
+}
+
+func (doc *Document) setOverlayRebasePath(path string) {
+	if doc == nil {
+		return
+	}
+	wp := weak.Make(doc)
+	if path == "" {
+		overlayRebasePaths.Delete(wp)
+		return
+	}
+	if _, loaded := overlayRebasePaths.Swap(wp, path); !loaded {
+		runtime.AddCleanup(doc, func(key weak.Pointer[Document]) {
+			overlayRebasePaths.Delete(key)
+		}, wp)
+	}
+}
 
 // OpenLarge opens a recovery base in large-file mode regardless of its size.
 func OpenLarge(path string) (*Document, error) {
@@ -126,8 +164,9 @@ func (doc *Document) BeginOverlaySave() (*OverlaySave, error) {
 	if doc.large == nil || doc.overlay == nil {
 		return nil, ErrLargeFileReadOnly
 	}
+	reuseCommittedWrite := doc.overlayRebasePending && doc.getOverlayRebasePath() == doc.Path && !doc.overlay.Dirty()
 	job := &OverlaySave{doc: doc, overlay: doc.overlay, base: doc.large, path: doc.Path,
-		dirty: doc.Dirty(), length: doc.overlay.Len(), written: doc.overlayRebasePending, progress: doc.LargeProgress()}
+		dirty: doc.Dirty(), length: doc.overlay.Len(), written: reuseCommittedWrite, progress: doc.LargeProgress()}
 	doc.overlaySave = job
 	return job, nil
 }
@@ -162,6 +201,9 @@ func (job *OverlaySave) Run(ctx context.Context) {
 			return
 		}
 		job.written = true
+		if overlayAfterWriteTestHook != nil {
+			overlayAfterWriteTestHook(job.path)
+		}
 	}
 	// Once committed, finish adoption even if cancellation arrived after the
 	// atomic replacement. A committed save must never be reported as canceled.
@@ -182,7 +224,17 @@ func (doc *Document) FinishOverlaySave(job *OverlaySave) error {
 		return errors.New("large-file save has not completed")
 	}
 	doc.overlaySave = nil
-	doc.overlayRebasePending = job.written && job.err != nil
+	if job.err == nil {
+		doc.overlayRebasePending = false
+		doc.setOverlayRebasePath("")
+	} else if job.written {
+		doc.overlayRebasePending = true
+		committedPath := doc.Path
+		if job.saveAs {
+			committedPath = job.path
+		}
+		doc.setOverlayRebasePath(committedPath)
+	}
 	if job.err != nil {
 		return job.err
 	}
@@ -224,6 +276,7 @@ func (doc *Document) Close() error {
 	if doc.OverlaySaving() {
 		return ErrOverlaySaveInProgress
 	}
+	doc.setOverlayRebasePath("")
 	if doc.large != nil {
 		return doc.large.Close()
 	}

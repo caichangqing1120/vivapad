@@ -637,3 +637,128 @@ func TestOverlayRebaseDetectsTamperingAfterSave(t *testing.T) {
 		t.Fatalf("tampered post-save file accepted by Rebase: %v", err)
 	}
 }
+
+func TestOverlaySaveAsReadOnlySourceReadOnlyTargetAndSymlinkToSource(t *testing.T) {
+	t.Run("SaveAs from read-only 0444 source creates writable 0644 file that supports subsequent Save", func(t *testing.T) {
+		dir := t.TempDir()
+		srcPath := filepath.Join(dir, "readonly-source.log")
+		if err := os.WriteFile(srcPath, []byte("alpha\nbeta\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(srcPath, 0444); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(srcPath, 0600) })
+
+		base, err := Open(srcPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer base.Close()
+		o := NewOverlay(base)
+		if err := o.Insert(0, []byte("first\n")); err != nil {
+			t.Fatal(err)
+		}
+
+		destPath := filepath.Join(dir, "writable-copy.log")
+		if err := o.SaveAs(context.Background(), destPath); err != nil {
+			t.Fatalf("SaveAs from read-only source failed: %v", err)
+		}
+		destInfo, err := os.Stat(destPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if destInfo.Mode().Perm()&0200 == 0 {
+			t.Fatalf("SaveAs propagated read-only mode %04o to new file", destInfo.Mode().Perm())
+		}
+		if runtime.GOOS != "windows" && destInfo.Mode().Perm() != 0644 {
+			t.Fatalf("new target perm = %04o, want 0644", destInfo.Mode().Perm())
+		}
+
+		// Rebase onto destPath and verify subsequent in-place Save succeeds.
+		next, err := o.OpenSaved(destPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer next.Close()
+		if err := o.Rebase(next); err != nil {
+			t.Fatalf("Rebase onto SaveAs target failed: %v", err)
+		}
+		if err := o.Insert(0, []byte("second\n")); err != nil {
+			t.Fatal(err)
+		}
+		if err := o.Save(context.Background()); err != nil {
+			t.Fatalf("subsequent in-place Save on SaveAs target failed: %v", err)
+		}
+		if got := string(readSaved(t, destPath)); got != "second\nfirst\nalpha\nbeta\n" {
+			t.Fatalf("saved content = %q", got)
+		}
+	})
+
+	t.Run("SaveAs rejects overwriting an existing read-only target and inherits writable target permissions", func(t *testing.T) {
+		o, _ := openOverlay(t, []byte("source\n"))
+		if err := o.Insert(0, []byte("edit\n")); err != nil {
+			t.Fatal(err)
+		}
+
+		dir := t.TempDir()
+		roTarget := filepath.Join(dir, "existing-ro.log")
+		if err := os.WriteFile(roTarget, []byte("protected\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(roTarget, 0444); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(roTarget, 0600) })
+
+		if err := o.SaveAs(context.Background(), roTarget); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("SaveAs onto read-only target = %v, want os.ErrPermission", err)
+		}
+		if got := string(readSaved(t, roTarget)); got != "protected\n" {
+			t.Fatalf("read-only target was modified: %q", got)
+		}
+		assertNoReplaceTemp(t, dir)
+
+		// Writable existing target preserves its existing permissions (e.g. 0600).
+		rwTarget := filepath.Join(dir, "existing-private.log")
+		if err := os.WriteFile(rwTarget, []byte("old\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := o.SaveAs(context.Background(), rwTarget); err != nil {
+			t.Fatalf("SaveAs onto writable target failed: %v", err)
+		}
+		if runtime.GOOS != "windows" {
+			info, err := os.Stat(rwTarget)
+			if err != nil || info.Mode().Perm() != 0600 {
+				t.Fatalf("writable target perm = %v err=%v, want 0600", info.Mode().Perm(), err)
+			}
+		}
+	})
+
+	t.Run("SaveAs through symlink pointing to source delegates to in-place Save", func(t *testing.T) {
+		o, srcPath := openOverlay(t, []byte("base\n"))
+		if err := o.Insert(0, []byte("via-symlink\n")); err != nil {
+			t.Fatal(err)
+		}
+		linkDir := t.TempDir()
+		linkPath := filepath.Join(linkDir, "source-alias.log")
+		if err := os.Symlink(srcPath, linkPath); err != nil {
+			if runtime.GOOS == "windows" {
+				t.Skipf("symlink creation unavailable on Windows without privilege: %v", err)
+			}
+			t.Fatal(err)
+		}
+
+		if err := o.SaveAs(context.Background(), linkPath); err != nil {
+			t.Fatalf("SaveAs via symlink to source failed: %v", err)
+		}
+		// Symlink itself must remain a symbolic link, and source must contain the updated content.
+		linfo, err := os.Lstat(linkPath)
+		if err != nil || linfo.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("linkPath should remain a symlink after in-place SaveAs: mode=%v err=%v", linfo.Mode(), err)
+		}
+		if got := string(readSaved(t, srcPath)); got != "via-symlink\nbase\n" {
+			t.Fatalf("srcPath content = %q", got)
+		}
+	})
+}

@@ -24,10 +24,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-const (
-	mutexAcquireTimeout = 5 * time.Second
-	mutexCloseTimeout   = 2 * time.Second
-)
+const mutexAcquireTimeout = 5 * time.Second
+
+var mutexCloseTimeout = 2 * time.Second
 
 var errMutexTimeout = errors.New("singleinstance: timed out waiting for Windows startup mutex")
 
@@ -35,8 +34,40 @@ func platformEndpointPath(configDir string) string {
 	return filepath.Join(configDir, "vivapad-ipc.lock")
 }
 
+func canonicalEndpointPath(endpoint string) string {
+	cleaned := filepath.Clean(endpoint)
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		cleaned = abs
+	}
+	dir := filepath.Dir(cleaned)
+	base := filepath.Base(cleaned)
+	if resolvedDir := evalExistingAncestorDir(dir); resolvedDir != "" {
+		cleaned = filepath.Join(resolvedDir, base)
+	}
+	return filepath.Clean(cleaned)
+}
+
+func evalExistingAncestorDir(dir string) string {
+	cur := filepath.Clean(dir)
+	var tail []string
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(tail) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, tail[i])
+			}
+			return resolved
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return dir
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
 func endpointMutexName(endpoint string) string {
-	normalized := strings.ToLower(filepath.Clean(endpoint))
+	normalized := strings.ToLower(canonicalEndpointPath(endpoint))
 	sum := sha256.Sum256([]byte(normalized))
 	return fmt.Sprintf("Local\\VivaPadSingleInstance-%x", sum[:16])
 }
@@ -274,7 +305,7 @@ func (s *Server) handleConn(conn net.Conn, handle func(LaunchRequest)) {
 	}
 }
 
-// Close stops accepting connections and removes the lock file.
+// Close stops accepting connections and removes the lock file if still owned by this server.
 func (s *Server) Close() error {
 	if s == nil {
 		return nil
@@ -285,10 +316,14 @@ func (s *Server) Close() error {
 		s.wg.Wait()
 		if release, err := acquireEndpointMutex(s.endpoint, mutexCloseTimeout); err == nil {
 			defer release()
-			if _, tok, ok := readLockFile(s.endpoint); !ok || tok == s.token {
+			if _, tok, ok := readLockFile(s.endpoint); !ok || subtle.ConstantTimeCompare([]byte(tok), []byte(s.token)) == 1 {
 				_ = os.Remove(s.endpoint)
 			}
-		} else {
+			return
+		}
+		// Never skip token ownership verification when mutex acquisition times out:
+		// another VivaPad process may already hold the mutex and own the lockfile.
+		if _, tok, ok := readLockFile(s.endpoint); ok && subtle.ConstantTimeCompare([]byte(tok), []byte(s.token)) == 1 {
 			_ = os.Remove(s.endpoint)
 		}
 	})

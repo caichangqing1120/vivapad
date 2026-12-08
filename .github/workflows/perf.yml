@@ -69,7 +69,7 @@ jobs:
             (cd head && GOWORK=off go run ./tools/perfbench -"$MODE" -ab-base ../base -warmup "$WARMUP" -rounds "$ROUNDS" -base-out ../perf-out/base.json -out ../perf-out/head.json -threshold 0.15 -markdown) | tee perf-out/summary.md || status=$?
           else
             (cd head && GOWORK=off go run ./tools/perfbench -"$MODE" -warmup "$WARMUP" -rounds "$ROUNDS" -out ../perf-out/head.json)
-            (cd head && GOWORK=off go run ./tools/perfbench -compare tools/perfbench/baseline.json -head ../perf-out/head.json -threshold 0.15 -markdown) | tee perf-out/summary.md || true
+            (cd head && GOWORK=off go run ./tools/perfbench -compare tools/perfbench/baseline.json -head ../perf-out/head.json -threshold 0.15 -markdown) | tee perf-out/summary.md || status=$?
           fi
           if [[ -s perf-out/summary.md ]]; then
             {

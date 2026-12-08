@@ -30,8 +30,12 @@ func TestVivaPadWindowsHelpDialogs(t *testing.T) {
 	}
 	var viva string
 	for _, dep := range info.Deps {
-		if dep.Path == "github.com/vivaui/viva" && dep.Replace != nil {
-			viva = dep.Replace.Version
+		if dep.Path == "github.com/vivaui/viva" {
+			viva = dep.Version
+			if dep.Replace != nil {
+				viva = dep.Replace.Version
+			}
+			break
 		}
 	}
 	if viva == "" {
@@ -86,14 +90,14 @@ func TestVivaPadWindowsHelpDialogs(t *testing.T) {
 					var overflow bool
 					helpWait(t, editor, "compact Help entry", func(nodes []helpNode) bool {
 						_, overflow = helpFind(nodes, "More menus")
-						_, direct := helpFind(nodes, "?")
+						_, direct := helpFind(nodes, "Help")
 						return overflow || direct
 					})
 					if overflow {
 						helpClick(t, editor, "More menus")
 					}
 				}
-				helpClick(t, editor, "?")
+				helpClick(t, editor, "Help")
 				helpClick(t, editor, command)
 				var rows []string
 				helpWait(t, editor, dialog+" rows", func(nodes []helpNode) bool {

@@ -448,8 +448,10 @@ func TestShardedRecoveryIncrementalDirtyTabWriteAndPrune(t *testing.T) {
 	}
 }
 
-func TestShardedRecoveryAllowsTotalAbove32MiBAndSkipsSingleOversizedTab(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "recovery.json")
+func TestShardedRecoveryAllowsTotalAbove32MiBAndProtectsPreviousShardsOnOversizedTab(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "recovery.json")
+	tabsDir := filepath.Join(dir, "tabs")
 
 	// 3 tabs x 14 MiB = 42 MiB total (> 32 MiB global), each <= 32 MiB per-tab limit.
 	chunk := strings.Repeat("a", 14<<20)
@@ -469,31 +471,81 @@ func TestShardedRecoveryAllowsTotalAbove32MiBAndSkipsSingleOversizedTab(t *testi
 		t.Fatalf("multi-tab >32 MiB Load mismatch: len=%d active=%d err=%v", len(loaded.Tabs), loaded.Active, err)
 	}
 
-	// Single oversized tab (>32 MiB) is skipped while sibling tabs are safely persisted.
-	mixed := State{
+	// Snapshot the persisted shard filenames on disk before attempting an oversized update.
+	entriesBefore, err := os.ReadDir(tabsDir)
+	if err != nil || len(entriesBefore) != 3 {
+		t.Fatalf("expected 3 persisted shards before oversized Save, got %d err=%v", len(entriesBefore), err)
+	}
+
+	// Multi-tab Save where one tab grows past 32 MiB must return an explicit oversize error
+	// and preserve the previous valid manifest AND all 3 historical shards on disk (no silent skip/prune).
+	mixedOversized := State{
 		Active: 2,
 		Tabs: []Tab{
-			{Name: "keep1.txt", Content: "keep one"},
-			{Name: "huge.log", Content: strings.Repeat("z", 33<<20)},
-			{Name: "keep2.txt", Content: "keep two"},
+			{Name: "tab1.log", Content: "modified sibling draft"},
+			{Name: "tab2.log", Content: strings.Repeat("z", 33<<20)},
+			{Name: "tab3.log", Content: chunk + "c"},
 		},
 	}
-	if err := Save(path, mixed); err != nil {
-		t.Fatalf("mixed Save with one oversized tab failed: %v", err)
+	if err := Save(path, mixedOversized); err == nil || !strings.Contains(err.Error(), "exceeds 32 MiB") {
+		t.Fatalf("expected explicit >32 MiB error on multi-tab oversized Save, got %v", err)
 	}
-	got, err := Load(path)
-	if err != nil {
-		t.Fatalf("mixed Load failed: %v", err)
-	}
-	want := State{
+
+	// Borderline tab whose content fits maxBytes alone (~32 MiB - 24 bytes) but exceeds 32 MiB
+	// once wrapped in tabShard JSON metadata must also roll back new sibling shards and preserve previous state.
+	borderlineOversized := State{
 		Active: 1,
 		Tabs: []Tab{
-			{Name: "keep1.txt", Content: "keep one"},
-			{Name: "keep2.txt", Content: "keep two"},
+			{Name: "tab1.log", Content: "transient new sibling shard"},
+			{Name: "tab2.log", Content: strings.Repeat("y", maxBytes-24)},
 		},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("mixed recovery = %+v, want %+v", got, want)
+	if err := Save(path, borderlineOversized); err == nil || !strings.Contains(err.Error(), "exceeds 32 MiB") {
+		t.Fatalf("expected explicit >32 MiB error on borderline shard Save, got %v", err)
+	}
+
+	entriesAfter, err := os.ReadDir(tabsDir)
+	if err != nil || !reflect.DeepEqual(dirEntryNames(entriesBefore), dirEntryNames(entriesAfter)) {
+		t.Fatalf("failed oversized Save altered shard files: before=%v after=%v err=%v",
+			dirEntryNames(entriesBefore), dirEntryNames(entriesAfter), err)
+	}
+	preserved, err := Load(path)
+	if err != nil || !reflect.DeepEqual(preserved, multi) {
+		t.Fatalf("previous multi-tab backup was not preserved: len=%d active=%d err=%v",
+			len(preserved.Tabs), preserved.Active, err)
+	}
+
+	// Stale .vivapad-tab-* temporary files left behind by an interrupted crash must be cleaned up by pruneUnusedShards.
+	staleTemp1 := filepath.Join(tabsDir, ".vivapad-tab-stale-12345")
+	staleTemp2 := filepath.Join(tabsDir, ".vivapad-tab-orphan-67890")
+	for _, p := range []string{staleTemp1, staleTemp2} {
+		if err := os.WriteFile(p, []byte("partial-crash-temp"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	smallValid := State{
+		Active: 0,
+		Tabs:   []Tab{{Name: "clean.txt", Content: "healthy"}},
+	}
+	if err := Save(path, smallValid); err != nil {
+		t.Fatalf("Save after stale temp creation failed: %v", err)
+	}
+	for _, p := range []string{staleTemp1, staleTemp2} {
+		if _, err := os.Lstat(p); !os.IsNotExist(err) {
+			t.Fatalf("stale temp file %s was not cleaned by pruneUnusedShards: err=%v", p, err)
+		}
+	}
+
+	// Saving an empty state with a leftover .vivapad-tab-* temp file removes both the temp file and tabsDir.
+	staleTemp3 := filepath.Join(tabsDir, ".vivapad-tab-empty-cleanup")
+	if err := os.WriteFile(staleTemp3, []byte("orphan"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(path, State{Active: -1}); err != nil {
+		t.Fatalf("empty Save failed: %v", err)
+	}
+	if _, err := os.Lstat(tabsDir); !os.IsNotExist(err) {
+		t.Fatalf("tabsDir should be removed when empty after temp cleanup, got err=%v", err)
 	}
 
 	// Reject unsupported future version and path traversal shard IDs.
@@ -508,6 +560,14 @@ func TestShardedRecoveryAllowsTotalAbove32MiBAndSkipsSingleOversizedTab(t *testi
 			t.Fatalf("accepted corrupt manifest %s", corrupt)
 		}
 	}
+}
+
+func dirEntryNames(entries []os.DirEntry) []string {
+	out := make([]string, len(entries))
+	for i, e := range entries {
+		out[i] = e.Name()
+	}
+	return out
 }
 
 // privateMode reports whether mode carries the private-file metadata this

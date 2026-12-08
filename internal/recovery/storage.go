@@ -77,57 +77,82 @@ type tabShard struct {
 	Tab     Tab `json:"tab"`
 }
 
-type preparedShard struct {
-	origIndex int
-	id        string
-	data      []byte
-}
-
 func Save(path string, state State) error {
 	if err := validateLayout(state); err != nil {
 		return err
 	}
-	prepared := make([]preparedShard, 0, len(state.Tabs))
-	for i, tab := range state.Tabs {
+	for _, tab := range state.Tabs {
 		if err := validateTabFields(tab, state.Split); err != nil {
 			return err
 		}
 		if !tabFitsLimit(tab, maxBytes) {
-			continue
+			return fmt.Errorf("recovery backup exceeds 32 MiB")
 		}
-		shardBytes, err := json.Marshal(tabShard{Version: version, Tab: tab})
-		if err != nil {
-			return err
-		}
-		if len(shardBytes) > maxBytes {
-			continue
-		}
-		sum := sha256.Sum256(shardBytes)
-		prepared = append(prepared, preparedShard{
-			origIndex: i,
-			id:        hex.EncodeToString(sum[:shardIDHexLen/2]),
-			data:      shardBytes,
-		})
-	}
-	if len(state.Tabs) > 0 && len(prepared) == 0 {
-		return fmt.Errorf("recovery backup exceeds 32 MiB")
 	}
 
-	active := remapActiveIndex(state.Active, prepared)
+	directory := filepath.Dir(path)
+	if err := ensurePrivateDir(directory, "recovery"); err != nil {
+		return err
+	}
+	tabsDir := filepath.Join(directory, "tabs")
+	if len(state.Tabs) > 0 {
+		if err := ensurePrivateDir(tabsDir, "recovery tabs"); err != nil {
+			return err
+		}
+	}
+
 	manifest := diskManifest{
 		Version:    version,
-		Active:     active,
+		Active:     state.Active,
 		Split:      state.Split,
 		ActivePane: state.ActivePane,
 		Divider:    state.Divider,
-		Shards:     make([]shardRef, 0, len(prepared)),
+		Shards:     make([]shardRef, 0, len(state.Tabs)),
 	}
-	for _, item := range prepared {
+	activeIDs := make(map[string]struct{}, len(state.Tabs))
+	var createdShardPaths []string
+	committed := false
+	defer func() {
+		if !committed {
+			for _, p := range createdShardPaths {
+				_ = os.Remove(p)
+			}
+		}
+	}()
+
+	var shardBuf bytes.Buffer
+	for _, tab := range state.Tabs {
+		shardBuf.Reset()
+		enc := json.NewEncoder(&shardBuf)
+		if err := enc.Encode(tabShard{Version: version, Tab: tab}); err != nil {
+			return err
+		}
+		shardBytes := bytes.TrimSuffix(shardBuf.Bytes(), []byte{'\n'})
+		if len(shardBytes) > maxBytes {
+			return fmt.Errorf("recovery backup exceeds 32 MiB")
+		}
+		sum := sha256.Sum256(shardBytes)
+		id := hex.EncodeToString(sum[:shardIDHexLen/2])
+		size := int64(len(shardBytes))
 		manifest.Shards = append(manifest.Shards, shardRef{
-			ID:   item.id,
-			Size: int64(len(item.data)),
+			ID:   id,
+			Size: size,
 		})
+		if _, seen := activeIDs[id]; seen {
+			continue
+		}
+		activeIDs[id] = struct{}{}
+		shardPath := filepath.Join(tabsDir, id+".json")
+		if shardAlreadyPersisted(shardPath, size) {
+			continue
+		}
+		if err := writeAtomicPrivate(tabsDir, ".vivapad-tab-*", shardPath, shardBytes); err != nil {
+			return err
+		}
+		createdShardPaths = append(createdShardPaths, shardPath)
 	}
+	shardBuf = bytes.Buffer{}
+
 	manifestBytes, err := json.Marshal(manifest)
 	if err != nil {
 		return err
@@ -136,53 +161,12 @@ func Save(path string, state State) error {
 		return fmt.Errorf("recovery backup exceeds 32 MiB")
 	}
 
-	directory := filepath.Dir(path)
-	if err := ensurePrivateDir(directory, "recovery"); err != nil {
-		return err
-	}
-	tabsDir := filepath.Join(directory, "tabs")
-	activeIDs := make(map[string]struct{}, len(prepared))
-	if len(prepared) > 0 {
-		if err := ensurePrivateDir(tabsDir, "recovery tabs"); err != nil {
-			return err
-		}
-		for _, item := range prepared {
-			if _, seen := activeIDs[item.id]; seen {
-				continue
-			}
-			activeIDs[item.id] = struct{}{}
-			shardPath := filepath.Join(tabsDir, item.id+".json")
-			if shardAlreadyPersisted(shardPath, int64(len(item.data))) {
-				continue
-			}
-			if err := writeAtomicPrivate(tabsDir, ".vivapad-tab-*", shardPath, item.data); err != nil {
-				return err
-			}
-		}
-	}
-
 	if err := writeAtomicPrivate(directory, ".vivapad-recovery-*", path, manifestBytes); err != nil {
 		return err
 	}
+	committed = true
 	pruneUnusedShards(tabsDir, activeIDs)
 	return nil
-}
-
-func remapActiveIndex(origActive int, kept []preparedShard) int {
-	if len(kept) == 0 {
-		return -1
-	}
-	for newIdx, item := range kept {
-		if item.origIndex == origActive {
-			return newIdx
-		}
-	}
-	for newIdx, item := range kept {
-		if item.origIndex > origActive {
-			return newIdx
-		}
-	}
-	return len(kept) - 1
 }
 
 func shardAlreadyPersisted(shardPath string, expectedSize int64) bool {
@@ -238,6 +222,10 @@ func pruneUnusedShards(tabsDir string, activeIDs map[string]struct{}) {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
+		if strings.HasPrefix(name, ".vivapad-tab-") {
+			_ = os.Remove(filepath.Join(tabsDir, name))
+			continue
+		}
 		if !strings.HasSuffix(name, ".json") {
 			continue
 		}

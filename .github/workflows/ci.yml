@@ -299,6 +299,12 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: go.mod
+      - name: Install CJK fonts on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk fontconfig
+          fc-cache -f
       - name: Render UI preview screenshots and verify layout/pixels
         env:
           VIVAPAD_UI_PREVIEW_DIR: ${{ github.workspace }}/build/ui-preview

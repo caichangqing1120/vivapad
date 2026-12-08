@@ -193,3 +193,173 @@ func TestSearchReaderAtWholeWordRegexRejectedBeforeLimit(t *testing.T) {
 		t.Fatalf("got %d matches (truncated=%v), want 2 non-truncated: %+v", len(res.Matches), res.Truncated, res.Matches)
 	}
 }
+
+func TestSearchReaderAtRegexLineAnchorsCRLFFileAnchorsAndOnMatchGlobalCoords(t *testing.T) {
+	// Mix CRLF and LF across many small chunks so chunk boundaries land before/after lines.
+	lines := []string{
+		"header: boot sequence OK",
+		"INFO skip ERROR not at start",
+		"ERROR: disk full OK",
+		"header: fake chunk start",
+		"WARN trailing OK not at end",
+		"ERROR: second failure OK",
+		"footer: shutdown complete",
+	}
+	corpus := strings.Join(lines, "\r\n")
+	data := []byte(corpus)
+	r := bytes.NewReader(data)
+
+	checkQuery := func(name, query string, wantLines []int, wantCols []int) {
+		t.Helper()
+		for _, chunkSize := range []int64{19, 32, 64, 4096} {
+			var streamed []Match
+			res, err := SearchReaderAt(context.Background(), r, int64(len(data)), query, Options{
+				Regex:      true,
+				MatchCase:  true,
+				ChunkBytes: chunkSize,
+				Workers:    4,
+			}, func(m Match) {
+				streamed = append(streamed, m)
+			})
+			if err != nil {
+				t.Fatalf("%s (chunk=%d): unexpected error: %v", name, chunkSize, err)
+			}
+			if !reflect.DeepEqual(streamed, res.Matches) {
+				t.Fatalf("%s (chunk=%d): onMatch callbacks differed from Result.Matches:\n streamed=%+v\n  matches=%+v",
+					name, chunkSize, streamed, res.Matches)
+			}
+			var gotLines, gotCols []int
+			for _, m := range res.Matches {
+				gotLines = append(gotLines, m.Line)
+				gotCols = append(gotCols, m.Column)
+			}
+			if !reflect.DeepEqual(gotLines, wantLines) || !reflect.DeepEqual(gotCols, wantCols) {
+				t.Fatalf("%s (chunk=%d): got lines=%v cols=%v, want lines=%v cols=%v (matches=%+v)",
+					name, chunkSize, gotLines, gotCols, wantLines, wantCols, res.Matches)
+			}
+		}
+	}
+
+	// ^ERROR matches line start on every line, never mid-line.
+	checkQuery("^ERROR line anchor", `^ERROR`, []int{3, 6}, []int{1, 1})
+
+	// OK$ matches line end even with CRLF \r\n line endings!
+	checkQuery("CRLF OK$ line anchor", `OK$`, []int{1, 3, 6}, []int{23, 18, 23})
+
+	// \Aheader matches ONLY true file start (line 1), never chunk-start false positive on line 4!
+	checkQuery("\\Aheader file-start anchor", `\Aheader`, []int{1}, []int{1})
+
+	// complete\z matches ONLY true file end (line 7 without trailing newline).
+	checkQuery("complete\\z file-end anchor", `complete\z`, []int{7}, []int{18})
+
+	// When file ends with CRLF, complete\z must NOT match before trailing \r\n, while complete$ DOES match line 7.
+	dataWithTrailingCRLF := []byte(corpus + "\r\n")
+	resEndZ, err := SearchReaderAt(context.Background(), bytes.NewReader(dataWithTrailingCRLF), int64(len(dataWithTrailingCRLF)), `complete\z`, Options{
+		Regex: true, MatchCase: true, ChunkBytes: 24, Workers: 4,
+	}, nil)
+	if err != nil || len(resEndZ.Matches) != 0 {
+		t.Fatalf("complete\\z before trailing CRLF: got %+v err=%v, want 0 matches", resEndZ.Matches, err)
+	}
+	resEndDollar, err := SearchReaderAt(context.Background(), bytes.NewReader(dataWithTrailingCRLF), int64(len(dataWithTrailingCRLF)), `complete$`, Options{
+		Regex: true, MatchCase: true, ChunkBytes: 24, Workers: 4,
+	}, nil)
+	if err != nil || len(resEndDollar.Matches) != 1 || resEndDollar.Matches[0].Line != 7 {
+		t.Fatalf("complete$ before trailing CRLF: got %+v err=%v, want line 7", resEndDollar.Matches, err)
+	}
+}
+
+func TestSearchReaderAtSuperLongCrossChunkUTF8LineAndColumnAccuracy(t *testing.T) {
+	// 1. Literal cross-chunk UTF-8 column & onMatch global line number accuracy.
+	// Place multi-byte CJK runes across chunk boundaries on line 3 and verify exact 1-based Column & onMatch Line.
+	line1 := "first line\r\n"
+	line2 := "second line\r\n"
+	cjkPrefix := strings.Repeat("中文", 45) // 90 runes, 270 bytes
+	line3 := cjkPrefix + "LITERAL_HIT_1" + strings.Repeat("甲乙", 30) + "LITERAL_HIT_2\r\n"
+	rawLit := []byte(line1 + line2 + line3)
+
+	var litStreamed []Match
+	litRes, err := SearchReaderAt(context.Background(), bytes.NewReader(rawLit), int64(len(rawLit)), "LITERAL_HIT_", Options{
+		MatchCase:  true,
+		ChunkBytes: 50, // Cuts through CJK runes multiple times inside line3!
+		Workers:    4,
+	}, func(m Match) {
+		litStreamed = append(litStreamed, m)
+	})
+	if err != nil {
+		t.Fatalf("cross-chunk literal search failed: %v", err)
+	}
+	if !reflect.DeepEqual(litStreamed, litRes.Matches) || len(litRes.Matches) != 2 {
+		t.Fatalf("literal matches=%+v streamed=%+v", litRes.Matches, litStreamed)
+	}
+	// Hit 1 is after 90 CJK runes -> Column 91 on Line 3.
+	// Hit 2 is after 90 + 13 ("LITERAL_HIT_1") + 60 = 163 runes -> Column 164 on Line 3.
+	if litRes.Matches[0].Line != 3 || litRes.Matches[0].Column != 91 {
+		t.Fatalf("hit 0 = %+v, want Line=3 Column=91", litRes.Matches[0])
+	}
+	if litRes.Matches[1].Line != 3 || litRes.Matches[1].Column != 164 {
+		t.Fatalf("hit 1 = %+v, want Line=3 Column=164", litRes.Matches[1])
+	}
+
+	// 2. >1 MiB single line with multi-byte UTF-8 crossing the legacy 1 MiB alignNextNewline cap:
+	// must NOT split UTF-8, must NOT trigger fake ^ / \A mid-line, and must match $ at the true end.
+	var sb strings.Builder
+	sb.WriteString("header line 1\r\n")
+	// Build a ~1.3 MiB single line containing 3-byte UTF-8 runes around the 1 MiB boundary.
+	repeatCount := ((1 << 20) + (256 << 10)) / len("日志条目")
+	sb.WriteString("START_TAG ")
+	sb.WriteString(strings.Repeat("日志条目", repeatCount))
+	sb.WriteString(" 中文UTF8_TAIL_OK\r\n")
+	sb.WriteString("START_TAG line 3 END_OK\r\n")
+	longData := []byte(sb.String())
+	longReader := bytes.NewReader(longData)
+
+	wantTailCol := 1 + utf8.RuneCountInString("START_TAG ") + repeatCount*4 + utf8.RuneCountInString(" ")
+
+	// Test both default in-memory alignment (>1 MiB) and streaming giant-line fallback (maxInMemRegexChunk = 4096).
+	origCap := maxInMemRegexChunk
+	t.Cleanup(func() { maxInMemRegexChunk = origCap })
+
+	for _, capLimit := range []int64{origCap, 4096} {
+		maxInMemRegexChunk = capLimit
+		var gotStreamed []Match
+		tailRes, err := SearchReaderAt(context.Background(), longReader, int64(len(longData)), `中文UTF8_TAIL_OK$`, Options{
+			Regex:      true,
+			MatchCase:  true,
+			ChunkBytes: 64 << 10,
+			Workers:    4,
+		}, func(m Match) {
+			gotStreamed = append(gotStreamed, m)
+		})
+		if err != nil {
+			t.Fatalf("cap=%d tail regex error: %v", capLimit, err)
+		}
+		if len(tailRes.Matches) != 1 || !reflect.DeepEqual(gotStreamed, tailRes.Matches) {
+			t.Fatalf("cap=%d tail matches=%+v streamed=%+v", capLimit, tailRes.Matches, gotStreamed)
+		}
+		if tailRes.Matches[0].Line != 2 || tailRes.Matches[0].Column != wantTailCol {
+			t.Fatalf("cap=%d tail match=%+v, want Line=2 Column=%d", capLimit, tailRes.Matches[0], wantTailCol)
+		}
+
+		// Ensure ^日志条目 never produces false-positive start-of-line matches mid-way through the >1 MiB line!
+		fakeStartRes, err := SearchReaderAt(context.Background(), longReader, int64(len(longData)), `^日志条目`, Options{
+			Regex:      true,
+			MatchCase:  true,
+			ChunkBytes: 64 << 10,
+			Workers:    4,
+		}, nil)
+		if err != nil || len(fakeStartRes.Matches) != 0 {
+			t.Fatalf("cap=%d fake ^ on >1 MiB line produced %+v err=%v, want 0", capLimit, fakeStartRes.Matches, err)
+		}
+
+		// Ensure ^START_TAG matches lines 2 and 3 accurately.
+		startRes, err := SearchReaderAt(context.Background(), longReader, int64(len(longData)), `^START_TAG`, Options{
+			Regex:      true,
+			MatchCase:  true,
+			ChunkBytes: 64 << 10,
+			Workers:    4,
+		}, nil)
+		if err != nil || len(startRes.Matches) != 2 || startRes.Matches[0].Line != 2 || startRes.Matches[1].Line != 3 {
+			t.Fatalf("cap=%d ^START_TAG = %+v err=%v, want lines [2, 3]", capLimit, startRes.Matches, err)
+		}
+	}
+}

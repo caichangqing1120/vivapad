@@ -30,7 +30,10 @@ var (
 	savedCommits sync.Map // map[weak.Pointer[Overlay]]*savedCommitMeta
 )
 
-const saveSpaceMargin = 1 << 20
+const (
+	saveSpaceMargin               = 1 << 20
+	defaultSaveAsPerm os.FileMode = 0644
+)
 
 type savedCommitMeta struct {
 	info        os.FileInfo
@@ -239,7 +242,8 @@ func (o *Overlay) saveFromSnapshot(ctx context.Context, snap overlaySaveSnapshot
 }
 
 // SaveAs streams the active overlay to targetPath, checking free space at the
-// destination and delegating to Save semantics if targetPath refers to the base file.
+// destination and delegating to Save semantics if targetPath refers to the base file
+// (including via a symbolic link).
 func (o *Overlay) SaveAs(ctx context.Context, targetPath string) error {
 	if targetPath == "" || !filepath.IsAbs(targetPath) {
 		return errors.New("save-as requires an absolute target path")
@@ -250,9 +254,20 @@ func (o *Overlay) SaveAs(ctx context.Context, targetPath string) error {
 		return err
 	}
 	defer snap.file.work.Done()
-	if destInfo, err := os.Lstat(targetPath); err == nil && os.SameFile(destInfo, snap.info) {
-		return o.saveFromSnapshot(ctx, snap)
+
+	destPerm := defaultSaveAsPerm
+	if destInfo, statErr := os.Stat(targetPath); statErr == nil {
+		if os.SameFile(destInfo, snap.info) {
+			return o.saveFromSnapshot(ctx, snap)
+		}
+		if destInfo.Mode().Perm()&0222 == 0 {
+			return fmt.Errorf("%s: %w", targetPath, os.ErrPermission)
+		}
+		destPerm = destInfo.Mode().Perm()
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return statErr
 	}
+
 	file := snap.file
 	if err := file.replaceCanceled(ctx); err != nil {
 		return err
@@ -269,7 +284,7 @@ func (o *Overlay) SaveAs(ctx context.Context, targetPath string) error {
 	if err == nil && available < needed {
 		return fmt.Errorf("%w: need %d bytes, available %d bytes", ErrInsufficientSpace, needed, available)
 	}
-	streamed, err := streamSnapshotToTemp(ctx, snap, destDir, snap.info.Mode().Perm())
+	streamed, err := streamSnapshotToTemp(ctx, snap, destDir, destPerm)
 	if err != nil {
 		return err
 	}
@@ -284,6 +299,16 @@ func (o *Overlay) SaveAs(ctx context.Context, targetPath string) error {
 	}
 	if err := verifyBaseContentSnapshot(file, snap.baseline, snap.baselineErr); err != nil {
 		return err
+	}
+	if curDest, curErr := os.Stat(targetPath); curErr == nil {
+		if os.SameFile(curDest, snap.info) {
+			return ErrChanged
+		}
+		if curDest.Mode().Perm()&0222 == 0 {
+			return fmt.Errorf("%s: %w", targetPath, os.ErrPermission)
+		}
+	} else if !errors.Is(curErr, os.ErrNotExist) {
+		return curErr
 	}
 	if _, statErr := os.Lstat(targetPath); statErr == nil {
 		if err := commitSaveReplacement(streamed.tempPath, targetPath); err != nil {

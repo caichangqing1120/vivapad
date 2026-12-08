@@ -128,4 +128,14 @@ func TestValidateAndPatternHelpers(t *testing.T) {
 	if !RegexCanResumeOnSuffix(rePlain) {
 		t.Fatal("plain consuming regex reported non-resumable on suffix")
 	}
+	if got := BuildPattern(`^ERROR`, Options{Regex: true, MatchCase: true}); got != `(?m)^ERROR` {
+		t.Fatalf("BuildPattern regex = %q, want (?m)^ERROR", got)
+	}
+	if b, e := InspectFileAnchors(reAnchor); b || e {
+		t.Fatalf("line anchor ^foo reported as file anchor: begin=%v end=%v", b, e)
+	}
+	reFileAnchor, _ := CompileRegexp(`\Aheader.*footer\z`, Options{Regex: true, MatchCase: true})
+	if b, e := InspectFileAnchors(reFileAnchor); !b || !e {
+		t.Fatalf("InspectFileAnchors(\\A...\\z) = (%v, %v), want (true, true)", b, e)
+	}
 }
