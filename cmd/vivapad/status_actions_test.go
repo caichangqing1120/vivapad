@@ -205,3 +205,87 @@ func TestStatusReadOnlyNoticeLocalized(t *testing.T) {
 		t.Fatalf("Chinese read-only notice = %q, want 当前文档为只读", state.notice)
 	}
 }
+
+func TestStatusLanguagePopupKeyboardTypingFiltersChoices(t *testing.T) {
+	state, driver := startDriver(t)
+	if err := driver.Resize(1280, 800); err != nil {
+		t.Fatal(err)
+	}
+	doc := state.space.Current()
+	doc.Editor.Insert("initial content")
+	state.invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Open language popup from status bar; focus should land in the filter input.
+	clickID(t, driver, statusLanguageID)
+	requireEditorCommandFocus(t, driver, statusLanguageFilterID)
+
+	// Type "rust" via real driver keyboard/text input and confirm live filtering.
+	if err := driver.Type("rust"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.ensureStatusLanguageFilter().String(); got != "rust" {
+		t.Fatalf("status language filter text = %q, want %q", got, "rust")
+	}
+	if doc.Editor.String() != "initial content" {
+		t.Fatalf("typing in status language filter mutated document: %q", doc.Editor.String())
+	}
+
+	var choices []string
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.ID.Scope() == statusChoiceScope {
+			choices = append(choices, hit.Label)
+		}
+	}
+	foundRust, foundPython := false, false
+	for _, c := range choices {
+		if c == "Rust" {
+			foundRust = true
+		}
+		if c == "Python" {
+			foundPython = true
+		}
+	}
+	if !foundRust || foundPython {
+		t.Fatalf("live keyboard filter for 'rust' produced choices=%v (rust=%t python=%t)", choices, foundRust, foundPython)
+	}
+
+	// Backspace clears the query and typing "json" switches the filtered list to JSON.
+	for range 4 {
+		if err := driver.Key(gfx.KeyBackspace, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := driver.Type("json"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if got := state.ensureStatusLanguageFilter().String(); got != "json" {
+		t.Fatalf("status language filter after backspace+type = %q, want %q", got, "json")
+	}
+	clickStatusOption(t, driver, "JSON")
+	if got := state.languageLabel(doc); got != "JSON" {
+		t.Fatalf("language after keyboard-filtered click = %q, want JSON", got)
+	}
+	requireEditorCommandFocus(t, driver, editorID)
+
+	// Escape while focused in the status language filter closes the popup cleanly.
+	clickID(t, driver, statusLanguageID)
+	if err := driver.Type("go"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !state.statusPopup.kind.IsZero() {
+		t.Fatal("Escape did not dismiss status language popup while filter input was focused")
+	}
+	requireEditorCommandFocus(t, driver, editorID)
+}

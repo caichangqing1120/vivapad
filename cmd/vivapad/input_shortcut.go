@@ -44,6 +44,9 @@ func (state *model) handleShortcut(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if !state.statusPopup.kind.IsZero() {
+		if state.statusLanguageAllowShortcut(event.Target) {
+			return gfx.EventResult{}
+		}
 		return gfx.EventResult{Handled: true}
 	}
 	if isComparePreview(event.Target) {

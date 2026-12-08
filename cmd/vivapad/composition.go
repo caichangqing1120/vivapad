@@ -273,6 +273,9 @@ func (state *model) resolveTextInput(context app.TextInputContext) *app.TextInpu
 	if state.pendingClose >= 0 || state.pendingReload >= 0 || state.replaceConfirmOpen || state.largeReplaceConfirmOpen {
 		return nil
 	}
+	if input := state.statusLanguageTextInput(context.ID); input != nil {
+		return input
+	}
 	if state.filesDialogOpen && !state.filesDialogField(context.ID) {
 		return nil
 	}
