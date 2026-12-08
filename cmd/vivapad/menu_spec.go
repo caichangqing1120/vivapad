@@ -37,6 +37,8 @@ const (
 	hashToolsMenu           = "Hash"
 	ecosystemSubmenuCommand = "Extensions & Ecosystem"
 	readOnlyCurrentCommand  = "Read-Only on Current Document"
+	readOnlyAllCommand      = "Read-Only for All Documents"
+	clearReadOnlyAllCommand = "Clear Read-Only for All Documents"
 	fontLigaturesCommand    = "Font Ligatures"
 	smoothWheelCommand      = "Smooth Wheel Scrolling"
 )
@@ -172,7 +174,7 @@ func defaultMenuCommands(goos string) [16][]string {
 		"Line Operations", "Convert Case", "Blank Operations", "Copy to Clipboard",
 		"Delete", pasteSpecialCommand, readOnlyCurrentCommand, fileReadOnlyLabel(),
 		"Auto-Completion", "Comment/Uncomment", "Insert", "EOL Conversion",
-		"On Selection", characterPanelCommand,
+		"On Selection", readOnlyAllCommand, clearReadOnlyAllCommand, characterPanelCommand,
 	}
 
 	searchCmds := []string{
@@ -417,7 +419,7 @@ func (state *model) buildUnifiedMenuSpec(target menuTarget) menuBarSpec {
 	}
 
 	// Settings submenu: on macOS Preferences... lives in the Application menu.
-	settingsItems := make([]menuSpecItem, 0, 14)
+	settingsItems := make([]menuSpecItem, 0, 16)
 	if target != menuTargetDarwin {
 		settingsItems = append(settingsItems, prefItem("Preferences..."))
 	}
@@ -432,8 +434,15 @@ func (state *model) buildUnifiedMenuSpec(target menuTarget) menuBarSpec {
 		prefItem("Pair Brackets"),
 		prefItem(fontLigaturesCommand),
 		prefItem(smoothWheelCommand),
+		prefItem("Date Time Format..."),
 		listSub(state.tr("Tab Width", "制表符宽度"), []string{"Tab Width: 2", "Tab Width: 4", "Tab Width: 8"}),
 		listSub(state.tr("Indent Mode", "缩进模式"), []string{"Indent: Language Default", "Indent: Tabs", "Indent: Spaces"}),
+		listSub("Change History", []string{
+			"Change History: Margin",
+			"Change History: Indicator",
+			"Change History: Both",
+			"Change History: Off",
+		}),
 	)
 
 	// Encoding submenu
@@ -518,7 +527,10 @@ func (state *model) buildUnifiedMenuSpec(target menuTarget) menuBarSpec {
 		listSub("Auto-Completion", autoCompletionCommands[:]),
 		sep(),
 		action(readOnlyCurrentCommand, state.preferenceText(readOnlyCurrentCommand), state.isReadOnly(doc)),
+		prefItem(readOnlyAllCommand),
+		prefItem(clearReadOnlyAllCommand),
 		prefItem(fileReadOnlyLabel()),
+		sep(),
 		prefItem(characterPanelCommand),
 	}
 

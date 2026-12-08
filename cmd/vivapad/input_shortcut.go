@@ -47,6 +47,10 @@ func (state *model) handleShortcut(event gfx.KeyEvent) gfx.EventResult {
 		if state.statusLanguageAllowShortcut(event.Target) {
 			return gfx.EventResult{}
 		}
+		if event.Target.Scope() == statusChoiceScope && event.Modifiers == 0 &&
+			(event.Key == gfx.KeySpace || event.Key == gfx.KeyUnknown && event.Text == " ") {
+			return gfx.EventResult{}
+		}
 		return gfx.EventResult{Handled: true}
 	}
 	if isComparePreview(event.Target) {

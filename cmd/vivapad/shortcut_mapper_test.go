@@ -13,6 +13,7 @@ import (
 	"vivapad/internal/macro"
 	"vivapad/internal/preferences"
 	"vivapad/internal/runcommand"
+	"vivapad/internal/shortcuts"
 )
 
 func TestShortcutMapperRebindsAndRestoresFocus(t *testing.T) {
@@ -344,5 +345,68 @@ func TestShortcutMapperChineseLocalizationAndSearch(t *testing.T) {
 	}
 	if !strings.Contains(state.mapper.message, "切换到第 1 个标签页") {
 		t.Fatalf("expected localized built-in Tab 1 conflict in Chinese, got %q", state.mapper.message)
+	}
+}
+
+func TestShortcutMapperCategoriesCoverSelectionHashEcosystemAndExcludeBridges(t *testing.T) {
+	state, driver := startDriver(t)
+	if err := driver.Resize(1280, 800); err != nil {
+		t.Fatal(err)
+	}
+
+	catalog := state.shortcutCatalog()
+	for bridge := range submenuBridgeTargets {
+		if slices.ContainsFunc(catalog, func(c shortcuts.Command) bool { return c.ID == bridge }) {
+			t.Errorf("shortcutCatalog unexpectedly exposed pure submenu bridge command %q", bridge)
+		}
+	}
+
+	cases := []struct {
+		id     string
+		wantEN string
+		wantZH string
+	}{
+		{"Multi-select All", "Selection", "选择"},
+		{"Multi-select Next", "Selection", "选择"},
+		{"Undo Latest Multi-Select", "Selection", "选择"},
+		{"Skip Current Multi-Select", "Selection", "选择"},
+		{"Column Editor...", "Selection", "选择"},
+		{"Begin/End Select", "Selection", "选择"},
+		{"Begin/End Select in Column Mode", "Selection", "选择"},
+		{columnModeHelpCommand, "Selection", "选择"},
+		{"MD5", "Hash", "哈希"},
+		{"SHA-1", "Hash", "哈希"},
+		{"SHA-256", "Hash", "哈希"},
+		{"SHA-512", "Hash", "哈希"},
+		{extensionsCommand, "Extensions & Ecosystem", "扩展与生态"},
+		{sharePackCommand, "Extensions & Ecosystem", "扩展与生态"},
+	}
+
+	state.chineseUI = false
+	for _, tc := range cases {
+		if got := state.shortcutCategoryLabel(tc.id); got != tc.wantEN {
+			t.Errorf("EN shortcutCategoryLabel(%q) = %q, want %q", tc.id, got, tc.wantEN)
+		}
+	}
+	state.chineseUI = true
+	for _, tc := range cases {
+		if got := state.shortcutCategoryLabel(tc.id); got != tc.wantZH {
+			t.Errorf("ZH shortcutCategoryLabel(%q) = %q, want %q", tc.id, got, tc.wantZH)
+		}
+	}
+
+	// Render Shortcut Mapper with Ecosystem category badge visible in EN & ZH and verify layout.
+	for _, zh := range []bool{false, true} {
+		state.chineseUI = zh
+		state.openShortcutMapper()
+		state.mapper.search.Insert("Share Pack")
+		state.invalidator.Invalidate()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
+			t.Fatalf("Shortcut Mapper layout issues (zh=%t): %+v", zh, problems)
+		}
+		state.closeShortcutMapper()
 	}
 }

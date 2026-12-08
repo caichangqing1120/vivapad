@@ -57,8 +57,9 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if !state.statusPopup.kind.IsZero() {
-		if event.Target == statusMenuID || event.Target.Scope() == statusChoiceScope {
-			state.statusPopup.offset = max(0, state.statusPopup.offset+scrollListStep(event))
+		if event.Target == statusMenuID || event.Target == statusLanguageFilterID || event.Target == statusPreviousID || event.Target == statusNextID || event.Target.Scope() == statusChoiceScope {
+			items, _ := state.statusPopupItems()
+			state.statusPopup.offset = min(max(0, state.statusPopup.offset+scrollListStep(event)), max(0, len(items)-max(1, state.statusPopup.visible)))
 		}
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
@@ -93,8 +94,8 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.menuOpen == 0 && (event.Target == fileMenuPanelID || event.Target == fileMenuPreviousID || event.Target == fileMenuNextID || event.Target.Scope() == menuItemScope) {
 		return scrollBoundedOffset(&state.fileMenuOffset, fileMenuCount(), state.fileMenuVisible, 1, 20, event)
 	}
-	if state.menuOpen == 9 && (event.Target == runMenuPanelID || event.Target == runMenuPreviousID || event.Target == runMenuNextID || event.Target.Scope() == runNamedScope) {
-		return scrollBoundedOffset(&state.runMenuOffset, len(state.namedRuns)+2, state.runMenuVisible, 1, 23, event)
+	if state.menuOpen == menuIndexRun && (event.Target == runMenuPanelID || event.Target == menuBackID || event.Target == runOpenID || event.Target == runMenuPreviousID || event.Target == runMenuNextID || event.Target.Scope() == runNamedScope) {
+		return scrollBoundedOffset(&state.runMenuOffset, len(state.namedRuns)+2, state.runMenuVisible, 1, 24, event)
 	}
 	if state.menuOpen == 1 && (event.Target == editMenuPanelID || event.Target == editMenuPreviousID || event.Target == editMenuNextID || event.Target.Scope() == menuItemScope) {
 		return scrollBoundedOffset(&state.editMenuOffset, len(menuCommands[1]), state.editMenuVisible, 1, 24, event)
@@ -208,8 +209,8 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 		state.syncScrollFrom(state.activePane)
 		return result
 	}
-	if state.menuOpen == 5 && (event.Target == languagePanelID || event.Target == languagePrevID || event.Target == languageNextID || event.Target.Scope() == menuItemScope) {
-		return scrollBoundedOffset(&state.languageOffset, len(state.availableLanguageCommands()), state.languageVisible, 1, 22, event)
+	if state.menuOpen == menuIndexLanguage && (event.Target == languagePanelID || event.Target == menuBackID || event.Target == languageFilterID || event.Target == udlManagerID || event.Target == languageMoreToggleID || event.Target == languagePrevID || event.Target == languageNextID || event.Target.Scope() == menuItemScope) {
+		return scrollBoundedOffset(&state.languageOffset, state.languageSubmenuItemCount(), state.languageVisible, 1, 22, event)
 	}
 	if state.macroRunOpen && state.macroSourceOpen && (event.Target == macroSourcePrevID || event.Target == macroSourceNextID || event.Target.Scope() == macroSourceScope) {
 		return scrollBoundedOffset(&state.macroSourceOffset, state.macroSourceCount(), state.macroSourceVisible, 1, 24, event)

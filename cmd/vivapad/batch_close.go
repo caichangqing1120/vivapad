@@ -14,6 +14,9 @@ type closeTarget struct {
 func (state *model) startBatchClose(keep *document.Document) {
 	targets := make([]closeTarget, 0, len(state.space.Documents))
 	for _, doc := range state.space.Documents {
+		if keep != nil && state.isPinned(doc) {
+			continue
+		}
 		if doc != keep {
 			targets = append(targets, closeTarget{doc: doc, pane: -1})
 		}
@@ -41,9 +44,9 @@ func (state *model) startViewClose(command string) {
 		include := false
 		switch command {
 		case "Close All to the Left":
-			include = index < selectedIndex
+			include = index < selectedIndex && !state.isPinned(docs[index])
 		case "Close All to the Right":
-			include = index > selectedIndex
+			include = index > selectedIndex && !state.isPinned(docs[index])
 		case "Close All Unchanged":
 			include = !docs[index].Dirty()
 		}

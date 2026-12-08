@@ -115,7 +115,7 @@ func (state *model) applyMacroDialog() {
 	state.closeMacroDialog()
 }
 
-func (state *model) paintSavedMacroMenu(canvas *gfx.Canvas, size gfx.Size, parentRight float32) {
+func (state *model) paintSavedMacroMenu(canvas *gfx.Canvas, size gfx.Size, parentRight, parentY float32) {
 	palette := state.palette()
 	width := min(float32(260), size.Width-8)
 	x := parentRight
@@ -134,8 +134,12 @@ func (state *model) paintSavedMacroMenu(canvas *gfx.Canvas, size gfx.Size, paren
 	state.savedMacroVisible = visible
 	state.savedMacroOffset = min(max(0, state.savedMacroOffset), max(0, len(state.namedMacros)-visible))
 	height := float32(visible)*rowHeight + controls + 8
-	y := max(menuHeight, min(menuHeight+4+7*27, size.Height-statusHeight-height-4))
-	canvas.PushLayer(3)
+	if parentY <= 0 {
+		parentY = menuHeight + 4 + submenuBackRowHeight + 7*27
+	}
+	y := max(menuHeight, min(parentY, size.Height-statusHeight-height-4))
+	_, _, childLayer := state.openMenuLayers()
+	canvas.PushLayer(childLayer)
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	state.paintElevatedSurface(canvas, panel, 8)
 	canvas.HitWithOptions(savedMacroPanelID, panel, "Saved macros", gfx.HitOptions{Role: gfx.RoleMenu})

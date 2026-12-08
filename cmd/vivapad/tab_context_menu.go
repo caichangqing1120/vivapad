@@ -18,6 +18,7 @@ type tabContextMenu struct {
 
 func (state *model) openTabContextMenu(event gfx.PointerEvent, doc *document.Document, pane int) gfx.EventResult {
 	state.menuOpen = -1
+	state.closeAllMenuSubmenus()
 	state.menuOverflowOpen = false
 	state.wordCompletion = nil
 	state.editorContext.state = state.editorContext.state.Close()
@@ -60,9 +61,20 @@ func (state *model) tabContextRightTargets(doc *document.Document, pane int) []c
 	}
 	targets := make([]closeTarget, 0, len(docs)-1-idx)
 	for i := len(docs) - 1; i > idx; i-- {
-		targets = append(targets, closeTarget{doc: docs[i], pane: targetPane})
+		if !state.isPinned(docs[i]) {
+			targets = append(targets, closeTarget{doc: docs[i], pane: targetPane})
+		}
 	}
 	return targets
+}
+
+func (state *model) hasClosableOtherTabs(keep *document.Document) bool {
+	for _, candidate := range state.space.Documents {
+		if candidate != keep && !state.isPinned(candidate) {
+			return true
+		}
+	}
+	return false
 }
 
 func (state *model) paintTabContextMenu(canvas *gfx.Canvas, size gfx.Size) {
@@ -79,7 +91,7 @@ func (state *model) paintTabContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 	pinned := state.isPinned(ctx.doc)
 	canCompare := ctx.doc != active && canCompareDocument(ctx.doc) && canCompareDocument(active)
 	canTearOff := state.canTearOffTab(ctx.doc)
-	canCloseOthers := len(state.space.Documents) > 1
+	canCloseOthers := state.hasClosableOtherTabs(ctx.doc)
 	rightTargets := state.tabContextRightTargets(ctx.doc, ctx.pane)
 	canCloseRight := len(rightTargets) > 0
 
@@ -95,7 +107,7 @@ func (state *model) paintTabContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 		X: ctx.point.X, Y: ctx.point.Y,
 		Width: menuWidth, Height: menuHeight,
 	}, components.ContextMenuOptions{
-		Layer: 6, Scope: tabContextScope, DismissID: tabContextDismissID,
+		Layer: 8, Scope: tabContextScope, DismissID: tabContextDismissID,
 		Viewport: gfx.Rect{Width: size.Width, Height: size.Height}, RowHeight: rowHeight,
 	})
 
@@ -212,8 +224,12 @@ func (state *model) paintTabContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 		}
 	case hasPath && canvas.Clicked(reloadDiskID):
 		target := ctx.doc
+		pane := ctx.pane
 		ctx.state = ctx.state.Dismiss()
 		if idx := state.documentIndex(target); idx >= 0 {
+			if state.splitEnabled && pane >= 0 {
+				state.activatePane(pane)
+			}
 			state.space.Select(idx)
 			state.showInActivePane(target)
 			state.command("Reload from Disk")
@@ -249,8 +265,12 @@ func (state *model) paintTabContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 		}
 	case canCloseOthers && canvas.Clicked(closeOthersID):
 		target := ctx.doc
+		pane := ctx.pane
 		ctx.state = ctx.state.Dismiss()
 		if idx := state.documentIndex(target); idx >= 0 {
+			if state.splitEnabled && pane >= 0 {
+				state.activatePane(pane)
+			}
 			state.space.Select(idx)
 			state.showInActivePane(target)
 			state.command("Close Other Tabs")

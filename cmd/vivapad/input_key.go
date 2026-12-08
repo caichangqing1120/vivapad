@@ -30,10 +30,16 @@ func (state *model) handleKey(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	if !state.statusPopup.kind.IsZero() && event.Key == gfx.KeyEscape {
-		state.statusPopup = statusPopup{}
-		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}
+		if !event.Release {
+			state.statusPopup = statusPopup{}
+			return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}
+		}
+		return gfx.EventResult{Handled: true}
 	}
 	if !state.statusPopup.kind.IsZero() {
+		if result, handled := state.statusPopupKey(event); handled {
+			return result
+		}
 		return gfx.EventResult{}
 	}
 	if event.Key == gfx.KeyEscape && state.largeSearch != nil {
@@ -76,7 +82,7 @@ func (state *model) handleKey(event gfx.KeyEvent) gfx.EventResult {
 			return result
 		}
 	}
-	if state.menuOpen == 5 && event.Target == languageFilterID {
+	if state.menuOpen == menuIndexLanguage && event.Target == languageFilterID && event.Key != gfx.KeyEscape {
 		return gfx.EventResult{}
 	}
 	if result, handled := state.handlePipelineKey(event); handled {
@@ -152,7 +158,14 @@ func (state *model) handleKey(event gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}
 	}
 	if event.Key == gfx.KeyEscape {
+		wasMenuOpen := state.menuOpen >= 0
 		if res, handled := state.handleEscapeKey(event); handled {
+			if wasMenuOpen && state.menuOpen < 0 {
+				state.closeAllMenuSubmenus()
+				if res.Focus.IsZero() && event.Target == languageFilterID {
+					res.Focus = state.commandEditorFocusID()
+				}
+			}
 			return res
 		}
 	}

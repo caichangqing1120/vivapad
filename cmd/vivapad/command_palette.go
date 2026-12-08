@@ -146,6 +146,9 @@ var paletteCommands = [...]struct{ command, english, chinese string }{
 	{"Duplicate Line", "Edit: Duplicate Line", "编辑：复制当前行"},
 	{"Delete Line", "Edit: Delete Line", "编辑：删除当前行"},
 	{"Column Editor...", "Edit: Column Editor", "编辑：列块编辑器"},
+	{readOnlyCurrentCommand, "Edit: Toggle Read-Only on Current Document", "编辑：切换当前文档只读"},
+	{readOnlyAllCommand, "Edit: Read-Only for All Documents", "编辑：所有文档设为只读"},
+	{clearReadOnlyAllCommand, "Edit: Clear Read-Only for All Documents", "编辑：取消所有文档只读"},
 	{"Sort Lines Ascending", "Lines: Sort Ascending", "行操作：升序排列行"},
 	{"Sort Lines Descending", "Lines: Sort Descending", "行操作：降序排列行"},
 	{"Remove Duplicate Lines", "Lines: Remove Duplicate Lines", "行操作：删除重复行"},
@@ -230,6 +233,7 @@ func (state *model) openCommandPalette(mode string, returnFocus gfx.ID) {
 	state.closeCommandPalette()
 	state.cancelLiveComposition()
 	state.menuOpen, state.menuOverflowOpen = -1, false
+	state.closeAllMenuSubmenus()
 	state.statusPopup = statusPopup{}
 	state.wordCompletion = nil
 	state.focusViewRequested, state.focusViewArmed = false, false

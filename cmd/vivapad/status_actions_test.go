@@ -289,3 +289,222 @@ func TestStatusLanguagePopupKeyboardTypingFiltersChoices(t *testing.T) {
 	}
 	requireEditorCommandFocus(t, driver, editorID)
 }
+
+func TestStatusLanguagePopupKeyboardNavEnterEmptyGuardTabSpaceAndLayer(t *testing.T) {
+	state, driver := startDriver(t)
+	if err := driver.Resize(1280, 800); err != nil {
+		t.Fatal(err)
+	}
+	doc := state.space.Current()
+
+	// 1. Open popup, verify Layer >= 8, filter to "script", navigate Down/Up, and press Enter.
+	clickID(t, driver, statusLanguageID)
+	requireEditorCommandFocus(t, driver, statusLanguageFilterID)
+	for _, h := range driver.Snapshot().Hits {
+		if h.ID == statusMenuID && h.Layer < 8 {
+			t.Fatalf("status popup menu layer = %d, want >= 8", h.Layer)
+		}
+	}
+	if err := driver.Type("script"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	items, _ := state.statusPopupItems()
+	if len(items) < 2 {
+		t.Fatalf("expected at least 2 'script' language matches, got %v", items)
+	}
+	if state.statusPopup.selected != 0 {
+		t.Fatalf("initial filtered selected = %d, want 0", state.statusPopup.selected)
+	}
+	if err := driver.Key(gfx.KeyDown, 0); err != nil {
+		t.Fatal(err)
+	}
+	if state.statusPopup.selected != 1 {
+		t.Fatalf("selected after KeyDown = %d, want 1", state.statusPopup.selected)
+	}
+	wantSecond := items[1]
+	if err := driver.Key(gfx.KeyUp, 0); err != nil {
+		t.Fatal(err)
+	}
+	if state.statusPopup.selected != 0 {
+		t.Fatalf("selected after KeyUp = %d, want 0", state.statusPopup.selected)
+	}
+	if err := driver.Key(gfx.KeyDown, 0); err != nil {
+		t.Fatal(err)
+	}
+	if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
+		t.Fatalf("status language keyboard selection layout problems: %+v", problems)
+	}
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !state.statusPopup.kind.IsZero() {
+		t.Fatal("Enter did not close status language popup")
+	}
+	if got := state.languageLabel(doc); got != wantSecond {
+		t.Fatalf("language after Down+Enter = %q, want %q", got, wantSecond)
+	}
+	requireEditorCommandFocus(t, driver, editorID)
+
+	// 2. Empty filter result: Up/Down/Enter are safe no-ops without panic or language mutation.
+	clickID(t, driver, statusLanguageID)
+	if err := driver.Type("zzzz_no_such_lang"); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []gfx.Key{gfx.KeyDown, gfx.KeyUp, gfx.KeyEnter} {
+		if err := driver.Key(k, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if state.statusPopup.kind != statusLanguageID {
+		t.Fatal("empty filter Enter unexpectedly closed popup")
+	}
+	if got := state.languageLabel(doc); got != wantSecond {
+		t.Fatalf("empty filter Enter mutated language to %q, want %q", got, wantSecond)
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Tab into statusChoiceScope item and press Space to activate selection.
+	clickID(t, driver, statusLanguageID)
+	if err := driver.Type("go"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyTab, 0); err != nil {
+		t.Fatal(err)
+	}
+	focused := driver.Snapshot().Focused
+	if focused.Scope() != statusChoiceScope {
+		// If pagination Previous button received Tab first, Tab once more into statusChoiceScope.
+		if err := driver.Key(gfx.KeyTab, 0); err != nil {
+			t.Fatal(err)
+		}
+		focused = driver.Snapshot().Focused
+	}
+	if focused.Scope() != statusChoiceScope {
+		t.Fatalf("focused after Tab = %v, want statusChoiceScope item", focused)
+	}
+	var wantTabChoice string
+	for _, h := range driver.Snapshot().Hits {
+		if h.ID == focused {
+			wantTabChoice = h.Label
+			break
+		}
+	}
+	if err := driver.Key(gfx.KeySpace, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !state.statusPopup.kind.IsZero() {
+		t.Fatal("Space on focused statusChoiceScope item did not activate and close popup")
+	}
+	if got := state.languageLabel(doc); got != wantTabChoice {
+		t.Fatalf("language after Tab+Space = %q, want %q", got, wantTabChoice)
+	}
+}
+
+func TestStatusAndMenusCaptureVisualAuditWhenRequested(t *testing.T) {
+	dir := os.Getenv("VIVAPAD_MENU_SHOTS")
+	if dir == "" {
+		t.Skip("set VIVAPAD_MENU_SHOTS to capture status/tab/submenu visual audit screenshots")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Status language popup with keyboard selection highlight + CheckLayout
+	{
+		state := newModel()
+		session, err := headless.Open(newConfig(state), nil, headless.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := session.Resize(1280, 800); err != nil {
+			session.Close()
+			t.Fatal(err)
+		}
+		drv := session.Driver()
+		clickID(t, drv, statusLanguageID)
+		if err := drv.Type("script"); err != nil {
+			session.Close()
+			t.Fatal(err)
+		}
+		if err := drv.Key(gfx.KeyDown, 0); err != nil {
+			session.Close()
+			t.Fatal(err)
+		}
+		if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
+			session.Close()
+			t.Fatalf("status language visual audit layout: %+v", problems)
+		}
+		if err := session.Screenshot(filepath.Join(dir, "05-status-lang-keynav.png")); err != nil {
+			session.Close()
+			t.Fatal(err)
+		}
+		session.Close()
+	}
+
+	// 2. Tab context menu with pinned tabs disabled Close Others / Close Right
+	{
+		state := newModel()
+		p1 := state.space.Current()
+		p2 := state.space.NewDocument()
+		state.togglePinned(p1, 0)
+		state.togglePinned(p2, 0)
+		session, err := headless.Open(newConfig(state), nil, headless.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := session.Resize(1280, 800); err != nil {
+			session.Close()
+			t.Fatal(err)
+		}
+		state.openTabContextMenu(gfx.PointerEvent{X: 110, Y: 62}, p1, -1)
+		state.invalidator.Invalidate()
+		if err := session.Driver().Pump(); err != nil {
+			session.Close()
+			t.Fatal(err)
+		}
+		if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
+			session.Close()
+			t.Fatalf("tab context pinned visual audit layout: %+v", problems)
+		}
+		if err := session.Screenshot(filepath.Join(dir, "06-tab-context-pinned.png")); err != nil {
+			session.Close()
+			t.Fatal(err)
+		}
+		session.Close()
+	}
+
+	// 3. Shortcut Mapper with Extensions & Ecosystem category badge
+	{
+		state := newModel()
+		state.chineseUI = true
+		session, err := headless.Open(newConfig(state), nil, headless.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := session.Resize(1280, 800); err != nil {
+			session.Close()
+			t.Fatal(err)
+		}
+		state.openShortcutMapper()
+		state.mapper.search.Insert("分享包")
+		state.invalidator.Invalidate()
+		if err := session.Driver().Pump(); err != nil {
+			session.Close()
+			t.Fatal(err)
+		}
+		if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
+			session.Close()
+			t.Fatalf("shortcut mapper visual audit layout: %+v", problems)
+		}
+		if err := session.Screenshot(filepath.Join(dir, "07-shortcut-mapper-cat-zh.png")); err != nil {
+			session.Close()
+			t.Fatal(err)
+		}
+		session.Close()
+	}
+}

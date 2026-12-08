@@ -24,7 +24,8 @@ func (state *model) paintWindowMenu(canvas *gfx.Canvas, size gfx.Size, origin fl
 	state.windowRecentOffset = min(max(0, state.windowRecentOffset), max(0, count-visible))
 	height := fixed + controls + float32(visible)*23
 	y := menuHeight
-	canvas.PushLayer(2)
+	_, panelLayer, _ := state.openMenuLayers()
+	canvas.PushLayer(panelLayer)
 	canvas.PushOverlayClip(gfx.Rect{Width: size.Width, Height: size.Height})
 	state.paintElevatedSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: height}, 8)
 	selectedCommand, selectedIndex := "", -1
@@ -114,14 +115,15 @@ func (state *model) paintWindowMenu(canvas *gfx.Canvas, size gfx.Size, origin fl
 		state.focusEditorOnTabClick(canvas)
 	}
 	if state.windowSortMenuOpen && state.menuOpen == 11 {
-		state.paintWindowSortMenu(canvas, size, x+width)
+		state.paintWindowSortMenu(canvas, size, x+width, y+4)
 	}
 }
 
 func (state *model) paintOverflowMenu(canvas *gfx.Canvas, size gfx.Size) {
 	palette := state.palette()
+	dismissLayer, panelLayer, _ := state.openMenuLayers()
 	canvas.SetEscapeTarget(menuDismissID)
-	canvas.PushLayer(1)
+	canvas.PushLayer(dismissLayer)
 	canvas.HitWithOptions(menuDismissID, gfx.Rect{Y: menuHeight, Width: size.Width, Height: size.Height - menuHeight}, "Close hidden menus", gfx.HitOptions{Role: gfx.RoleButton})
 	if canvas.Clicked(menuDismissID) {
 		state.menuOverflowOpen = false
@@ -144,7 +146,7 @@ func (state *model) paintOverflowMenu(canvas *gfx.Canvas, size gfx.Size) {
 		return
 	}
 	height := float32(count)*25 + 8
-	canvas.PushLayer(2)
+	canvas.PushLayer(panelLayer)
 	state.paintElevatedSurface(canvas, gfx.Rect{X: x, Y: menuHeight, Width: width, Height: height}, 8)
 	row := 0
 	for pos := state.menuFirstHidden; pos < len(topMenuBarOrder); pos++ {
@@ -166,6 +168,7 @@ func (state *model) paintOverflowMenu(canvas *gfx.Canvas, size gfx.Size) {
 		smallLabel(canvas, label, gfx.Rect{X: item.X + 9, Y: item.Y, Width: item.Width - 18, Height: item.Height}, color, 11)
 		canvas.HitWithOptions(id, item, label, gfx.HitOptions{Role: gfx.RoleMenuItem, Disabled: !enabled})
 		if enabled && canvas.Clicked(id) {
+			state.closeAllMenuSubmenus()
 			state.menuOpen, state.menuOverflowOpen = index, false
 			if index == 11 {
 				state.windowRecentOffset = 0
@@ -175,7 +178,7 @@ func (state *model) paintOverflowMenu(canvas *gfx.Canvas, size gfx.Size) {
 	canvas.PopLayer()
 }
 
-func (state *model) paintWindowSortMenu(canvas *gfx.Canvas, size gfx.Size, parentRight float32) {
+func (state *model) paintWindowSortMenu(canvas *gfx.Canvas, size gfx.Size, parentRight, parentY float32) {
 	palette := state.palette()
 	width := min(float32(252), size.Width-8)
 	x := parentRight
@@ -183,8 +186,12 @@ func (state *model) paintWindowSortMenu(canvas *gfx.Canvas, size gfx.Size, paren
 		x = max(4, parentRight-300-width)
 	}
 	height := float32(len(windowSortCommands))*24 + 8
-	y := min(menuHeight+4, size.Height-statusHeight-height-4)
-	canvas.PushLayer(3)
+	if parentY <= 0 {
+		parentY = menuHeight + 4 + submenuBackRowHeight
+	}
+	y := max(menuHeight, min(parentY, size.Height-statusHeight-height-4))
+	_, _, childLayer := state.openMenuLayers()
+	canvas.PushLayer(childLayer)
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	state.paintElevatedSurface(canvas, panel, 8)
 	canvas.HitWithOptions(windowSortPanelID, panel, "Sort windows", gfx.HitOptions{Role: gfx.RoleMenu})

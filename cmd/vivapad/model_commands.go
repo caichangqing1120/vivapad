@@ -109,6 +109,9 @@ func (state *model) command(command string) {
 		return
 	}
 	dispatchCmd, spec, hasSpec := state.resolveCommandSpec(command)
+	if dispatchCmd == "Preferences..." && state.hasBlockingModal() {
+		return
+	}
 	if doc := state.space.Current(); doc.LargeFile() != nil {
 		if view := state.largeView(doc, state.activePane); view.preedit != nil && largePreeditCancelCommands[dispatchCmd] {
 			state.cancelLargeComposition(doc)

@@ -56,16 +56,23 @@ type shortcutMapper struct {
 }
 
 func (state *model) shortcutCatalog() []shortcuts.Command {
-	catalog := shortcuts.Defaults()
+	catalog := slices.DeleteFunc(shortcuts.Defaults(), func(cmd shortcuts.Command) bool {
+		_, isBridge := submenuBridgeTargets[cmd.ID]
+		return isBridge
+	})
 	seen := make(map[string]bool)
 	for _, command := range catalog {
 		seen[command.ID] = true
 	}
 	add := func(id, name string) {
-		if id != "" && !seen[id] {
-			catalog = append(catalog, shortcuts.Command{ID: id, Name: name})
-			seen[id] = true
+		if id == "" || seen[id] {
+			return
 		}
+		if _, isBridge := submenuBridgeTargets[id]; isBridge {
+			return
+		}
+		catalog = append(catalog, shortcuts.Command{ID: id, Name: name})
+		seen[id] = true
 	}
 	for _, menu := range menuCommands {
 		for _, command := range menu {
@@ -165,17 +172,20 @@ func (state *model) shortcutCategoryLabel(id string) string {
 		en  string
 		zh  string
 	}{
-		{0, "File", "文件"},
-		{1, "Edit", "编辑"},
-		{2, "Search", "搜索"},
-		{3, "View", "视图"},
-		{4, "Encoding", "编码"},
-		{5, "Language", "语言"},
-		{6, "Settings", "设置"},
-		{7, "Tools", "工具"},
-		{8, "Macro", "宏"},
-		{11, "Window", "窗口"},
-		{12, "Help", "帮助"},
+		{menuIndexFile, "File", "文件"},
+		{menuIndexEdit, "Edit", "编辑"},
+		{menuIndexSearch, "Search", "搜索"},
+		{menuIndexView, "View", "视图"},
+		{menuIndexEncoding, "Encoding", "编码"},
+		{menuIndexLanguage, "Language", "语言"},
+		{menuIndexSettings, "Settings", "设置"},
+		{menuIndexTools, "Tools", "工具"},
+		{menuIndexMacro, "Macro", "宏"},
+		{menuIndexWindow, "Window", "窗口"},
+		{menuIndexHelp, "Help", "帮助"},
+		{menuIndexSelection, "Selection", "选择"},
+		{menuIndexHash, "Hash", "哈希"},
+		{menuIndexEcosystem, "Extensions & Ecosystem", "扩展与生态"},
 	}
 	for _, mc := range menuCats {
 		if slices.Contains(menuCommands[mc.idx], id) {
@@ -191,7 +201,10 @@ func (state *model) shortcutCategoryLabel(id string) string {
 	case shortcuts.CommandPalette, shortcuts.QuickSwitcher:
 		return state.tr("Navigate", "导航")
 	}
-	if strings.Contains(id, "Multi-Select") || strings.Contains(id, "Multi-select") || strings.Contains(id, "Duplicate Line") || strings.Contains(id, "Move Line") {
+	if strings.Contains(id, "Multi-Select") || strings.Contains(id, "Multi-select") {
+		return state.tr("Selection", "选择")
+	}
+	if strings.Contains(id, "Duplicate Line") || strings.Contains(id, "Move Line") {
 		return state.tr("Edit", "编辑")
 	}
 	switch {
@@ -352,6 +365,7 @@ func (state *model) updateShortcutFor(mapper *shortcutMapper, action gfx.ID) {
 	mapper.conflictID, mapper.failed, mapper.pending = "", false, false
 	mapper.warning = state.systemConflictWarning(state.shortcuts.Binding(mapper.selected))
 	mapper.message = state.tr("Shortcuts saved", "快捷键已保存")
+	state.syncNativeMenuBar()
 }
 
 func (state *model) shortcutMapperKey(event gfx.KeyEvent, printable bool) gfx.EventResult {

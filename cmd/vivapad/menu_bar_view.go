@@ -77,7 +77,31 @@ func (state *model) submenuBackKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
+func (state *model) resetLanguageMenuFilter() {
+	if state.languageFilter != nil && state.languageFilter.String() != "" {
+		state.languageFilter = text.NewEditor("")
+	}
+	state.languageOffset = 0
+}
+
+func (state *model) hasLegacyLayer3SubmenuOpen() bool {
+	return state.recentOpen || state.charsetMenuOpen || state.lineMenuOpen || state.insertDateOpen ||
+		state.hashMenuOpen || state.productivityMenu != "" || state.sessionMenuOpen || state.caseMenuOpen ||
+		state.commentMenuOpen || state.eolMenuOpen || state.blankMenuOpen || state.copyPathsMenuOpen ||
+		state.pasteSpecialOpen || state.onSelectionMenuOpen || state.readOnlyMenuOpen || state.bookmarkMenuOpen ||
+		state.changeHistoryMenuOpen || state.markJumpMenuOpen || state.styleMenuMode != "" ||
+		state.closeMultipleMenuOpen || state.containingMenuOpen || state.autoMenuOpen || state.selectedSearchMenuOpen
+}
+
+func (state *model) openMenuLayers() (dismissLayer, panelLayer, childLayer uint16) {
+	if state.menuOpen == menuIndexView || state.hasLegacyLayer3SubmenuOpen() {
+		return 1, 2, 3
+	}
+	return 7, 8, 9
+}
+
 func (state *model) closeAllMenuSubmenus() {
+	state.resetLanguageMenuFilter()
 	state.pasteSpecialOpen = false
 	state.recentOpen, state.lineMenuOpen, state.caseMenuOpen, state.sessionMenuOpen, state.bookmarkMenuOpen, state.changeHistoryMenuOpen, state.closeMultipleMenuOpen, state.containingMenuOpen, state.autoMenuOpen, state.selectedSearchMenuOpen, state.blankMenuOpen, state.copyPathsMenuOpen, state.readOnlyMenuOpen, state.onSelectionMenuOpen, state.multiAllMenuOpen, state.multiNextMenuOpen = false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false
 	state.markJumpMenuOpen = false
@@ -128,7 +152,7 @@ func menuDividerBefore(menu, index int) bool {
 	case menuIndexFile:
 		return cmd == "Save" || cmd == "Reload from Disk" || cmd == "Close All" || cmd == "Open Folder as Workspace..." || cmd == "Print..." || cmd == "Exit"
 	case menuIndexEdit:
-		return cmd == "Cut" || cmd == "Duplicate Line" || cmd == "Line Operations" || cmd == readOnlyCurrentCommand || cmd == "Comment/Uncomment" || cmd == "On Selection"
+		return cmd == "Cut" || cmd == "Duplicate Line" || cmd == "Line Operations" || cmd == readOnlyCurrentCommand || cmd == "Comment/Uncomment" || cmd == "On Selection" || cmd == readOnlyAllCommand || cmd == characterPanelCommand
 	case menuIndexSearch:
 		return cmd == "Replace..." || cmd == "Go to Line..." || cmd == "Mark..." || cmd == "Bookmark"
 	case menuIndexView:
@@ -195,7 +219,11 @@ func (state *model) paintMenuBar(canvas *gfx.Canvas, width float32) {
 		item := gfx.Rect{X: x, Y: 1, Width: itemWidth, Height: 24}
 		id := menuScope.At(index)
 		enabled := index < len(menuCommands) && len(menuCommands[index]) > 0 && menuCommands[index][0] != ""
-		if state.menuOpen == index || hovered == id && enabled {
+		activeAnchor := state.menuOpen >= 0 && menuBarAnchorIndex(state.menuOpen) == index
+		if activeAnchor {
+			canvas.PushLayer(2)
+		}
+		if activeAnchor || hovered == id && enabled {
 			canvas.Rounded(item.Inset(gfx.All(2)), 5, palette.toolbarHover)
 		}
 		color := palette.text
@@ -216,6 +244,9 @@ func (state *model) paintMenuBar(canvas *gfx.Canvas, width float32) {
 				state.selectTopMenu(index)
 			}
 		}
+		if activeAnchor {
+			canvas.PopLayer()
+		}
 		x += itemWidth
 	}
 	state.lastMenuHover = hovered
@@ -228,7 +259,7 @@ func (state *model) paintMenuBar(canvas *gfx.Canvas, width float32) {
 		canvas.HitWithOptions(menuOverflowID, button, state.tr("More menus", "更多菜单"), gfx.HitOptions{Role: gfx.RoleButton, Hint: state.tr("Show hidden menus", "显示隐藏菜单")})
 		if canvas.Clicked(menuOverflowID) {
 			state.menuOpen, state.menuOverflowOpen = -1, !state.menuOverflowOpen
-			state.windowSortMenuOpen = false
+			state.closeAllMenuSubmenus()
 		}
 	} else {
 		state.menuOverflowOpen = false
@@ -240,27 +271,13 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 	if state.menuOpen < 0 || state.menuOpen >= len(menuCommands) || menuHidden(state.menuOpen) {
 		return
 	}
+	dismissLayer, panelLayer, _ := state.openMenuLayers()
 	canvas.SetEscapeTarget(menuDismissID)
-	canvas.PushLayer(1)
+	canvas.PushLayer(dismissLayer)
 	canvas.HitWithOptions(menuDismissID, gfx.Rect{Y: menuHeight, Width: size.Width, Height: size.Height - menuHeight}, state.preferenceText("Close menu"), gfx.HitOptions{Role: gfx.RoleButton})
 	if canvas.Clicked(menuDismissID) {
-		state.pasteSpecialOpen = false
-		state.menuOpen, state.recentOpen, state.lineMenuOpen, state.caseMenuOpen, state.sessionMenuOpen, state.bookmarkMenuOpen, state.changeHistoryMenuOpen, state.closeMultipleMenuOpen, state.containingMenuOpen, state.autoMenuOpen, state.selectedSearchMenuOpen, state.blankMenuOpen, state.copyPathsMenuOpen, state.readOnlyMenuOpen, state.onSelectionMenuOpen, state.multiAllMenuOpen, state.multiNextMenuOpen = -1, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false
-		state.insertDateOpen = false
-		state.markJumpMenuOpen = false
-		state.styleMenuMode = ""
-		state.hashMenuOpen = false
-		state.productivityMenu = ""
-		state.symbolMenuOpen = false
-		state.viewTabMenuOpen = false
-		state.themeMenuOpen = false
-		state.namedBrowserMenuOpen = false
-		state.foldMenuOpen = false
-		state.windowSortMenuOpen = false
-		state.commentMenuOpen = false
-		state.eolMenuOpen = false
-		state.charsetMenuOpen = false
-		state.savedMacroMenuOpen = false
+		state.menuOpen = -1
+		state.closeAllMenuSubmenus()
 		canvas.PopLayer()
 		return
 	}
@@ -360,7 +377,7 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 		}
 		rowHeight = max(minimum, available/float32(count))
 	}
-	canvas.PushLayer(2)
+	canvas.PushLayer(panelLayer)
 	canvas.PushOverlayClip(gfx.Rect{Width: size.Width, Height: size.Height})
 	height := float32(visible)*rowHeight + controls + backOffset + 8
 	panel := gfx.Rect{X: x, Y: menuHeight, Width: width, Height: height}
@@ -511,7 +528,8 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 		state.paintCharsetMenu(canvas, size, x+width)
 	}
 	if state.savedMacroMenuOpen && state.menuOpen == 8 {
-		state.paintSavedMacroMenu(canvas, size, x+width)
+		idx := max(0, slices.Index(commands, "Saved Macros"))
+		state.paintSavedMacroMenu(canvas, size, x+width, rows.Y+float32(idx)*rowHeight)
 	}
 	if state.lineMenuOpen && state.menuOpen == 1 {
 		state.paintLineMenu(canvas, size, x+width)
@@ -527,7 +545,7 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 		state.paintProductivityMenu(canvas, size, x, x+width, rows.Y+float32(index)*rowHeight)
 	}
 	if state.windowSortMenuOpen && state.menuOpen == 11 {
-		state.paintWindowSortMenu(canvas, size, x+width)
+		state.paintWindowSortMenu(canvas, size, x+width, rows.Y)
 	}
 	if state.sessionMenuOpen && state.menuOpen == 0 {
 		state.paintSessionMenu(canvas, size, x+width)
@@ -555,7 +573,15 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 		state.paintOnSelectionMenu(canvas, size, x+width)
 	}
 	if (state.multiAllMenuOpen || state.multiNextMenuOpen) && (state.menuOpen == 1 || state.menuOpen == 13) {
-		state.paintMultiSelectMenu(canvas, size, x+width)
+		targetCmd := "Multi-select Next"
+		if state.multiAllMenuOpen {
+			targetCmd = "Multi-select All"
+		}
+		idx := slices.Index(commands, targetCmd)
+		if state.menuOpen == menuIndexEdit {
+			idx -= state.editMenuOffset
+		}
+		state.paintMultiSelectMenu(canvas, size, x+width, rows.Y+float32(max(0, idx))*rowHeight)
 	}
 	if state.readOnlyMenuOpen && state.menuOpen == 1 {
 		state.paintReadOnlyMenu(canvas, size, x+width)
@@ -764,7 +790,8 @@ func (state *model) paintWindowSubmenu(canvas *gfx.Canvas, size gfx.Size, origin
 	state.windowRecentOffset = min(max(0, state.windowRecentOffset), max(0, count-visible))
 	height := fixed + controls + backOffset + float32(visible)*23
 	y := menuHeight
-	canvas.PushLayer(2)
+	_, panelLayer, _ := state.openMenuLayers()
+	canvas.PushLayer(panelLayer)
 	canvas.PushOverlayClip(gfx.Rect{Width: size.Width, Height: size.Height})
 	state.paintElevatedSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: height}, 8)
 	parentMenu := submenuParentMenu(menuIndexWindow)
@@ -861,21 +888,21 @@ func (state *model) paintWindowSubmenu(canvas *gfx.Canvas, size gfx.Size, origin
 		state.focusEditorOnTabClick(canvas)
 	}
 	if state.windowSortMenuOpen && state.menuOpen == menuIndexWindow {
-		state.paintWindowSortMenu(canvas, size, x+width)
+		state.paintWindowSortMenu(canvas, size, x+width, contentTop)
 	}
 }
 
-func (state *model) paintLanguageSubmenu(canvas *gfx.Canvas, size gfx.Size, origin float32) {
-	palette := state.palette()
+type indexedLanguageItem struct {
+	origIndex  int
+	spec       syntax.Language
+	moreToggle bool
+}
+
+func (state *model) filteredLanguageSubmenuItems() ([]syntax.Language, []indexedLanguageItem) {
 	allCommands := state.availableLanguageCommands()
 	filterEd := state.ensureLanguageFilter()
 	query := strings.ToLower(strings.TrimSpace(filterEd.String()))
-	type indexedLang struct {
-		origIndex  int
-		spec       syntax.Language
-		moreToggle bool
-	}
-	commands := make([]indexedLang, 0, len(allCommands)+1)
+	commands := make([]indexedLanguageItem, 0, len(allCommands)+1)
 	obscureCount := 0
 	for i, spec := range allCommands {
 		if query != "" {
@@ -885,7 +912,7 @@ func (state *model) paintLanguageSubmenu(canvas *gfx.Canvas, size gfx.Size, orig
 				!strings.Contains(strings.ToLower(spec.Mode), query) {
 				continue
 			}
-			commands = append(commands, indexedLang{origIndex: i, spec: spec})
+			commands = append(commands, indexedLanguageItem{origIndex: i, spec: spec})
 			continue
 		}
 		if syntax.IsObscureLanguageMode(spec.Mode) && !state.menuSelected(spec.Label) {
@@ -894,19 +921,31 @@ func (state *model) paintLanguageSubmenu(canvas *gfx.Canvas, size gfx.Size, orig
 				continue
 			}
 		}
-		commands = append(commands, indexedLang{origIndex: i, spec: spec})
+		commands = append(commands, indexedLanguageItem{origIndex: i, spec: spec})
 	}
 	if query == "" && obscureCount > 0 {
 		toggleLabel := state.tr("More Languages…", "更多语言…")
 		if state.showMoreLanguages {
 			toggleLabel = state.tr("Hide Niche Languages", "收起冷门语言")
 		}
-		commands = append(commands, indexedLang{
+		commands = append(commands, indexedLanguageItem{
 			origIndex:  -1,
 			spec:       syntax.Language{Label: toggleLabel},
 			moreToggle: true,
 		})
 	}
+	return allCommands, commands
+}
+
+func (state *model) languageSubmenuItemCount() int {
+	_, items := state.filteredLanguageSubmenuItems()
+	return len(items)
+}
+
+func (state *model) paintLanguageSubmenu(canvas *gfx.Canvas, size gfx.Size, origin float32) {
+	palette := state.palette()
+	filterEd := state.ensureLanguageFilter()
+	allCommands, commands := state.filteredLanguageSubmenuItems()
 	width := min(float32(256), size.Width-8)
 	x := min(origin, size.Width-width-4)
 	backOffset := submenuBackRowHeight
@@ -932,7 +971,8 @@ func (state *model) paintLanguageSubmenu(canvas *gfx.Canvas, size gfx.Size, orig
 	}
 	height := float32(rowsShown+1)*rowHeight + controls + filterH + backOffset + 8
 	y := menuHeight
-	canvas.PushLayer(2)
+	_, panelLayer, _ := state.openMenuLayers()
+	canvas.PushLayer(panelLayer)
 	canvas.PushOverlayClip(gfx.Rect{Width: size.Width, Height: size.Height})
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	state.paintElevatedSurface(canvas, panel, 8)
@@ -1051,7 +1091,8 @@ func (state *model) paintRunSubmenu(canvas *gfx.Canvas, size gfx.Size, origin fl
 	state.runMenuOffset = min(max(0, state.runMenuOffset), max(0, count-visible))
 	height := float32(visible)*rowHeight + controls + backOffset + 8
 	y := menuHeight
-	canvas.PushLayer(2)
+	_, panelLayer, _ := state.openMenuLayers()
+	canvas.PushLayer(panelLayer)
 	canvas.PushOverlayClip(gfx.Rect{Width: size.Width, Height: size.Height})
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	state.paintElevatedSurface(canvas, panel, 8)

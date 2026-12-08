@@ -27,11 +27,13 @@ var (
 )
 
 type statusPopup struct {
-	kind            gfx.ID
-	anchor          gfx.Rect
-	doc             *document.Document
-	offset, visible int
-	filter          *text.Editor
+	kind                      gfx.ID
+	anchor                    gfx.Rect
+	doc                       *document.Document
+	offset, visible, selected int
+	rawFilter                 string
+	scrollToSelected          bool
+	filter                    *text.Editor
 }
 
 var quickEncodings = []string{"UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE", "GB18030", "Windows-1252"}
@@ -98,6 +100,101 @@ func (state *model) filteredStatusLanguages(all []string, rawQuery string) []str
 		}
 	}
 	return matched
+}
+
+func (state *model) statusPopupAllItems() ([]string, string) {
+	popup := &state.statusPopup
+	allItems, title := popup.choices()
+	if popup.kind == statusLanguageID && len(state.udls) > 0 {
+		allItems = make([]string, 0, len(quickLanguages)+len(state.udls))
+		for _, definition := range state.udls {
+			allItems = append(allItems, udlLabelPrefix+definition.Name)
+		}
+		allItems = append(allItems, quickLanguages...)
+	}
+	return allItems, title
+}
+
+func (state *model) statusPopupItems() ([]string, string) {
+	allItems, title := state.statusPopupAllItems()
+	if state.statusPopup.kind == statusLanguageID {
+		filterEd := state.ensureStatusLanguageFilter()
+		return state.filteredStatusLanguages(allItems, filterEd.String()), title
+	}
+	return allItems, title
+}
+
+func (state *model) syncStatusLanguageSelection(items []string) {
+	popup := &state.statusPopup
+	if popup.kind != statusLanguageID {
+		return
+	}
+	raw := ""
+	if popup.filter != nil {
+		raw = popup.filter.String()
+	}
+	if raw != popup.rawFilter {
+		popup.rawFilter = raw
+		popup.selected = 0
+		popup.offset = 0
+		popup.scrollToSelected = false
+	}
+	if len(items) == 0 {
+		popup.selected = 0
+		popup.offset = 0
+		popup.scrollToSelected = false
+		return
+	}
+	popup.selected = min(max(0, popup.selected), len(items)-1)
+}
+
+func (state *model) statusPopupKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if state.statusPopup.kind != statusLanguageID || event.Target != statusLanguageFilterID {
+		return gfx.EventResult{}, false
+	}
+	if event.Modifiers != 0 {
+		return gfx.EventResult{}, false
+	}
+	switch event.Key {
+	case gfx.KeyUp, gfx.KeyDown, gfx.KeyEnter:
+		if event.Release {
+			return gfx.EventResult{Handled: true}, true
+		}
+	default:
+		return gfx.EventResult{}, false
+	}
+	items, _ := state.statusPopupItems()
+	state.syncStatusLanguageSelection(items)
+	popup := &state.statusPopup
+	switch event.Key {
+	case gfx.KeyUp, gfx.KeyDown:
+		if len(items) == 0 {
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		}
+		step := 1
+		if event.Key == gfx.KeyUp {
+			step = -1
+		}
+		popup.selected = (popup.selected + step + len(items)) % len(items)
+		popup.scrollToSelected = true
+		if popup.visible > 0 {
+			if popup.selected < popup.offset {
+				popup.offset = popup.selected
+			} else if popup.selected >= popup.offset+popup.visible {
+				popup.offset = popup.selected - popup.visible + 1
+			}
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	case gfx.KeyEnter:
+		if len(items) == 0 {
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		}
+		chosen := items[popup.selected]
+		state.statusPopup = statusPopup{}
+		state.command(chosen)
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}, true
+	}
+	return gfx.EventResult{}, false
 }
 
 func scrollListStep(event gfx.ScrollEvent) int {
@@ -207,14 +304,7 @@ func (state *model) paintStatusPopup(canvas *gfx.Canvas, size gfx.Size) {
 		return
 	}
 	popup := &state.statusPopup
-	allItems, title := popup.choices()
-	if popup.kind == statusLanguageID && len(state.udls) > 0 {
-		allItems = make([]string, 0, len(quickLanguages)+len(state.udls))
-		for _, definition := range state.udls {
-			allItems = append(allItems, udlLabelPrefix+definition.Name)
-		}
-		allItems = append(allItems, quickLanguages...)
-	}
+	allItems, title := state.statusPopupAllItems()
 	if len(allItems) == 0 || popup.doc != state.space.Current() || state.editorCommandFocusBlocked() || state.distractionFree || state.postIt.active {
 		*popup = statusPopup{}
 		return
@@ -227,6 +317,7 @@ func (state *model) paintStatusPopup(canvas *gfx.Canvas, size gfx.Size) {
 		filterH = 30
 		filterEd = state.ensureStatusLanguageFilter()
 		items = state.filteredStatusLanguages(allItems, filterEd.String())
+		state.syncStatusLanguageSelection(items)
 	}
 	const rowHeight = float32(23)
 	maxPopupH := min(size.Height-statusHeight-12, float32(344))
@@ -239,6 +330,14 @@ func (state *model) paintStatusPopup(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	popup.visible = visible
 	maximum := max(0, len(items)-visible)
+	if popup.scrollToSelected && visible > 0 {
+		if popup.selected < popup.offset {
+			popup.offset = popup.selected
+		} else if popup.selected >= popup.offset+visible {
+			popup.offset = popup.selected - visible + 1
+		}
+		popup.scrollToSelected = false
+	}
 	popup.offset = min(max(0, popup.offset), maximum)
 	rowsShown := visible
 	if len(items) == 0 {
@@ -254,9 +353,9 @@ func (state *model) paintStatusPopup(canvas *gfx.Canvas, size gfx.Size) {
 	y := max(4, size.Height-statusHeight-height-3)
 	palette := state.palette()
 	canvas.SetEscapeTarget(statusDismissID)
-	canvas.PushLayer(3)
+	canvas.PushLayer(7)
 	canvas.HitWithOptions(statusDismissID, gfx.Rect{Width: size.Width, Height: size.Height - statusHeight}, state.preferenceText("Dismiss status menu"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
-	canvas.PushLayer(4)
+	canvas.PushLayer(8)
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	state.paintElevatedSurface(canvas, panel, 8)
 	canvas.HitWithOptions(statusMenuID, panel, state.preferenceText(title), gfx.HitOptions{Role: gfx.RoleMenu, SkipFocus: true})
@@ -271,6 +370,7 @@ func (state *model) paintStatusPopup(canvas *gfx.Canvas, size gfx.Size) {
 			Label:           state.tr("Filter languages", "筛选语言"),
 			Placeholder:     state.tr("Search language...", "搜索语言…"),
 			Value:           filterEd.String(),
+			NavigationKeys:  true,
 			PlatformEditing: canvas.Focused() == statusLanguageFilterID,
 		})
 	}
@@ -302,11 +402,16 @@ func (state *model) paintStatusPopup(canvas *gfx.Canvas, size gfx.Size) {
 		smallLabel(canvas, state.tr("No matching languages", "无匹配语言"), emptyBounds.Inset(gfx.Insets{Left: 9}), palette.muted, 11)
 	} else {
 		for row := range visible {
-			command := items[popup.offset+row]
+			itemIdx := popup.offset + row
+			command := items[itemIdx]
 			id := statusChoiceScope.At(row)
 			bounds := gfx.Rect{X: x + 4, Y: y + 4 + filterH + controls/2 + float32(row)*rowHeight, Width: width - 8, Height: rowHeight}
-			if canvas.Hovered() == id || canvas.FocusVisible() == id {
+			keySelected := isLang && itemIdx == popup.selected && canvas.Focused() == statusLanguageFilterID
+			if keySelected || canvas.Hovered() == id || canvas.FocusVisible() == id {
 				canvas.Rounded(bounds, 5, palette.hover)
+			}
+			if keySelected {
+				canvas.Rounded(gfx.Rect{X: bounds.X + 2, Y: bounds.Y + 5, Width: 2, Height: rowHeight - 10}, 1, palette.accent)
 			}
 			checked := state.menuSelected(command)
 			if checked {
@@ -317,7 +422,7 @@ func (state *model) paintStatusPopup(canvas *gfx.Canvas, size gfx.Size) {
 				display = state.displayLanguageLabel(command)
 			}
 			smallLabel(canvas, canvas.FitLine(display, 11, gfx.WeightRegular, width-36), gfx.Rect{X: x + 27, Y: bounds.Y, Width: width - 33, Height: rowHeight}, palette.text, 11)
-			canvas.HitWithOptions(id, bounds, command, gfx.HitOptions{Role: gfx.RoleMenuItem, Checked: checked, Hint: display})
+			canvas.HitWithOptions(id, bounds, command, gfx.HitOptions{Role: gfx.RoleMenuItem, Checked: checked, Selected: isLang && itemIdx == popup.selected, Hint: display})
 			if canvas.Clicked(id) {
 				selected = command
 			}

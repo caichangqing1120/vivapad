@@ -9,6 +9,10 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"github.com/vivaui/viva/text"
+	"vivapad/internal/macro"
+	"vivapad/internal/runcommand"
+	"vivapad/internal/shortcuts"
 )
 
 func collectMenuSpecCommands(spec menuBarSpec) (commands map[string]bool, labels []string) {
@@ -373,4 +377,263 @@ func TestCaptureUnifiedMenuScreenshotsWhenRequested(t *testing.T) {
 		clickID(t, s.Driver(), menuScope.At(menuIndexView))
 		clickID(t, s.Driver(), menuItemScope.At(slices.Index(menuCommands[menuIndexView], languageSubmenuCommand)))
 	})
+}
+
+func TestUnifiedMenuSpecRestoresGlobalReadOnlyAndFullSettingsParity(t *testing.T) {
+	state, driver := startDriver(t)
+	if err := driver.Resize(1280, 800); err != nil {
+		t.Fatal(err)
+	}
+
+	darwinCmds, _ := collectMenuSpecCommands(state.buildUnifiedMenuSpec(menuTargetDarwin))
+	inWindowCmds, _ := collectMenuSpecCommands(state.buildUnifiedMenuSpec(menuTargetInWindow))
+	tableCmds := collectInWindowMenuCommands(defaultMenuCommands(runtime.GOOS))
+
+	required := []string{
+		"Read-Only on Current Document",
+		"Read-Only for All Documents",
+		"Clear Read-Only for All Documents",
+		"Date Time Format...",
+		"Change History: Margin",
+		"Change History: Indicator",
+		"Change History: Both",
+		"Change History: Off",
+	}
+	for _, cmd := range required {
+		if !darwinCmds[cmd] {
+			t.Errorf("macOS unified menu spec missing %q", cmd)
+		}
+		if !inWindowCmds[cmd] {
+			t.Errorf("in-window unified menu spec missing %q", cmd)
+		}
+		if !tableCmds[cmd] {
+			t.Errorf("in-window menuCommands table missing %q", cmd)
+		}
+	}
+
+	// Verify Command Palette reaches both global read-only commands and executes them end-to-end.
+	docA := state.space.Current()
+	docB := state.space.NewDocument()
+	state.openCommandPalette(shortcuts.CommandPalette, editorID)
+	state.commandPalette.input = text.NewEditor("Read-Only for All Documents")
+	state.commandPalette.needsRefresh = true
+	state.invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if len(state.commandPalette.matches) == 0 || state.commandPalette.matches[0].command != "Read-Only for All Documents" {
+		t.Fatalf("Command Palette missing Read-Only for All Documents: %+v", state.commandPalette.matches)
+	}
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !state.isReadOnly(docA) || !state.isReadOnly(docB) {
+		t.Fatal("Command Palette Read-Only for All Documents did not mark open docs read-only")
+	}
+
+	state.openCommandPalette(shortcuts.CommandPalette, editorID)
+	state.commandPalette.input = text.NewEditor("取消所有文档只读")
+	state.commandPalette.needsRefresh = true
+	state.invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if len(state.commandPalette.matches) == 0 || state.commandPalette.matches[0].command != "Clear Read-Only for All Documents" {
+		t.Fatalf("Command Palette missing Clear Read-Only for All Documents: %+v", state.commandPalette.matches)
+	}
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if state.isReadOnly(docA) || state.isReadOnly(docB) {
+		t.Fatal("Command Palette Clear Read-Only for All Documents did not clear read-only state")
+	}
+}
+
+func TestMenuSubmenuOffsetsWheelTargetsLanguageFilterResetAndLayering(t *testing.T) {
+	state, driver := startDriver(t)
+	if err := driver.Resize(1280, 800); err != nil {
+		t.Fatal(err)
+	}
+	state.namedMacros = []macro.Named{{Name: "DemoMacro", Steps: []macro.Step{{Kind: macro.TextStep, Text: "x"}}}}
+	for i := range 24 {
+		state.namedRuns = append(state.namedRuns, runcommand.Named{Name: "RunItem", Template: "echo"})
+		_ = i
+	}
+
+	findHit := func(id gfx.ID) (gfx.Hit, bool) {
+		for _, h := range driver.Snapshot().Hits {
+			if h.ID == id {
+				return h, true
+			}
+		}
+		return gfx.Hit{}, false
+	}
+
+	// 1. Selection -> Multi-select All aligns with parent row at 1280x800 instead of dropping to bottom.
+	clickID(t, driver, menuScope.At(menuIndexSelection))
+	multiAllIdx := slices.Index(menuCommands[menuIndexSelection], "Multi-select All")
+	parentHit, ok := findHit(menuItemScope.At(multiAllIdx))
+	if !ok {
+		t.Fatal("missing Multi-select All parent row")
+	}
+	clickID(t, driver, menuItemScope.At(multiAllIdx))
+	childPanel, ok := findHit(multiSelectAllScope.At(len(multiSelectModes)))
+	if !ok {
+		t.Fatal("missing Multi-select All submenu panel")
+	}
+	if childPanel.Bounds.Y != parentHit.Bounds.Y {
+		t.Fatalf("Multi-select All submenu Y = %v, want aligned with parent row Y = %v", childPanel.Bounds.Y, parentHit.Bounds.Y)
+	}
+	if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
+		t.Fatalf("Multi-select All layout problems: %+v", problems)
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Tools -> Macro -> Saved Macros includes 26px Back-row offset and aligns with parent row.
+	clickID(t, driver, menuScope.At(menuIndexTools))
+	clickID(t, driver, menuItemScope.At(slices.Index(menuCommands[menuIndexTools], macroSubmenuCommand)))
+	savedIdx := slices.Index(menuCommands[menuIndexMacro], "Saved Macros")
+	savedParentHit, ok := findHit(menuItemScope.At(savedIdx))
+	if !ok {
+		t.Fatal("missing Saved Macros parent row")
+	}
+	clickID(t, driver, menuItemScope.At(savedIdx))
+	savedPanelHit, ok := findHit(savedMacroPanelID)
+	if !ok {
+		t.Fatal("missing Saved Macros submenu panel")
+	}
+	if savedPanelHit.Bounds.Y != savedParentHit.Bounds.Y {
+		t.Fatalf("Saved Macros submenu Y = %v, want aligned with parent row Y = %v", savedPanelHit.Bounds.Y, savedParentHit.Bounds.Y)
+	}
+	if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
+		t.Fatalf("Saved Macros submenu layout problems: %+v", problems)
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. View -> Window & Tabs -> Sort By includes 26px Back-row offset and aligns with Sort By row.
+	clickID(t, driver, menuScope.At(menuIndexView))
+	clickID(t, driver, menuItemScope.At(slices.Index(menuCommands[menuIndexView], windowSubmenuCommand)))
+	sortParentHit, ok := findHit(menuItemScope.At(0))
+	if !ok {
+		t.Fatal("missing Sort By parent row")
+	}
+	clickID(t, driver, menuItemScope.At(0))
+	sortPanelHit, ok := findHit(windowSortPanelID)
+	if !ok {
+		t.Fatal("missing Sort By submenu panel")
+	}
+	if sortPanelHit.Bounds.Y != sortParentHit.Bounds.Y {
+		t.Fatalf("Window Sort By submenu Y = %v, want aligned with parent row Y = %v", sortPanelHit.Bounds.Y, sortParentHit.Bounds.Y)
+	}
+	if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
+		t.Fatalf("Window Sort By submenu layout problems: %+v", problems)
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. View -> Language wheel over menuBackID / languageFilterID / udlManagerID + filter reset on Back & Escape.
+	if err := driver.Resize(1280, 420); err != nil {
+		t.Fatal(err)
+	}
+	clickID(t, driver, menuScope.At(menuIndexView))
+	clickID(t, driver, menuItemScope.At(slices.Index(menuCommands[menuIndexView], languageSubmenuCommand)))
+	for _, hoverTarget := range []gfx.ID{menuBackID, languageFilterID, udlManagerID} {
+		state.languageOffset = 0
+		state.invalidator.Invalidate()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		h, ok := findHit(hoverTarget)
+		if !ok {
+			t.Fatalf("Language submenu missing target %v", hoverTarget)
+		}
+		if err := driver.Scroll(gfx.ScrollEvent{X: h.Bounds.X + 10, Y: h.Bounds.Y + 6, DeltaY: 120}); err != nil {
+			t.Fatal(err)
+		}
+		if state.languageOffset == 0 {
+			t.Fatalf("wheel over %v in Language submenu did not scroll languageOffset", hoverTarget)
+		}
+	}
+	// Filter to 1 item ("rust"), wheel must clamp to filtered count (0 max offset), and Back clears filter & offset.
+	clickID(t, driver, languageFilterID)
+	if err := driver.Type("rust"); err != nil {
+		t.Fatal(err)
+	}
+	hFilter, _ := findHit(languageFilterID)
+	if err := driver.Scroll(gfx.ScrollEvent{X: hFilter.Bounds.X + 10, Y: hFilter.Bounds.Y + 6, DeltaY: 240}); err != nil {
+		t.Fatal(err)
+	}
+	maxWant := max(0, state.languageSubmenuItemCount()-state.languageVisible)
+	if state.languageOffset > maxWant {
+		t.Fatalf("filtered Language wheel offset = %d, exceeded filtered max %d", state.languageOffset, maxWant)
+	}
+	clickID(t, driver, menuBackID)
+	if state.menuOpen != menuIndexView || state.ensureLanguageFilter().String() != "" || state.languageOffset != 0 {
+		t.Fatalf("Back from Language did not clear filter/offset: filter=%q offset=%d", state.ensureLanguageFilter().String(), state.languageOffset)
+	}
+	// Re-enter Language, type filter, press Escape -> clears filter and offset.
+	clickID(t, driver, menuItemScope.At(slices.Index(menuCommands[menuIndexView], languageSubmenuCommand)))
+	clickID(t, driver, languageFilterID)
+	if err := driver.Type("python"); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if state.menuOpen != -1 || state.ensureLanguageFilter().String() != "" || state.languageOffset != 0 {
+		t.Fatalf("Escape from Language did not clear filter/offset: menu=%d filter=%q offset=%d", state.menuOpen, state.ensureLanguageFilter().String(), state.languageOffset)
+	}
+
+	// 5. Tools -> Run wheel over menuBackID and runOpenID scrolls runMenuOffset.
+	clickID(t, driver, menuScope.At(menuIndexTools))
+	clickID(t, driver, menuItemScope.At(slices.Index(menuCommands[menuIndexTools], runSubmenuCommand)))
+	for _, hoverTarget := range []gfx.ID{menuBackID, runOpenID} {
+		state.runMenuOffset = 0
+		state.invalidator.Invalidate()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		h, ok := findHit(hoverTarget)
+		if !ok {
+			t.Fatalf("Run submenu missing target %v", hoverTarget)
+		}
+		if err := driver.Scroll(gfx.ScrollEvent{X: h.Bounds.X + 10, Y: h.Bounds.Y + 6, DeltaY: 120}); err != nil {
+			t.Fatal(err)
+		}
+		if state.runMenuOffset == 0 {
+			t.Fatalf("wheel over %v in Run submenu did not scroll runMenuOffset", hoverTarget)
+		}
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	// 6. Top-level dropdown menu renders on Layer >= 8 above modeless floating panels (Layer <= 6).
+	if err := driver.Resize(1280, 800); err != nil {
+		t.Fatal(err)
+	}
+	state.filesDialogOpen = true
+	state.menuOpen = menuIndexTools
+	state.invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	hItem, ok := findHit(menuItemScope.At(0))
+	if !ok || hItem.Layer < 8 {
+		t.Fatalf("dropdown menu hit layer = %d (found=%t), want >= 8 above floating windows", hItem.Layer, ok)
+	}
 }

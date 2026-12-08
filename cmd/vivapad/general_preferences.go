@@ -402,6 +402,7 @@ func (state *model) resetPreferences() {
 		return
 	}
 	state.applyPreferences(defaults)
+	state.syncNativeMenuBar()
 	state.stopAutomaticUpdates()
 	state.openPrintPreferenceFields()
 	state.preferencesNotice = state.tr("Default preferences restored", "已恢复默认设置")

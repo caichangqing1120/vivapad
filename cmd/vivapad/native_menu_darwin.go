@@ -7,6 +7,7 @@ package main
 #cgo LDFLAGS: -framework Cocoa
 #import <Cocoa/Cocoa.h>
 #import <objc/runtime.h>
+#include <stdint.h>
 #include <stdlib.h>
 
 extern void vivapadAppMenuPreferencesCallback(void);
@@ -40,42 +41,76 @@ static inline id vivapad_ensure_app_menu_target(void) {
     return target;
 }
 
-static inline void vivapad_install_app_preferences(const char *titleUTF8) {
-    if (NSApp == nil || titleUTF8 == NULL) {
-        return;
-    }
-    NSMenu *mainMenu = [NSApp mainMenu];
-    if (mainMenu == nil || [mainMenu numberOfItems] == 0) {
-        return;
-    }
-    NSMenu *appMenu = [[mainMenu itemAtIndex:0] submenu];
-    if (appMenu == nil) {
-        return;
-    }
-    for (NSInteger i = [appMenu numberOfItems] - 1; i >= 0; i--) {
-        NSInteger tag = [[appMenu itemAtIndex:i] tag];
-        if (tag == kVivaPadPrefsItemTag || tag == kVivaPadPrefsSepTag) {
-            [appMenu removeItemAtIndex:i];
+static inline void vivapad_install_app_preferences(const char *titleUTF8, const char *keyUTF8, uint32_t modifierMask) {
+    @autoreleasepool {
+        if (NSApp == nil || titleUTF8 == NULL) {
+            return;
         }
+        NSMenu *mainMenu = [NSApp mainMenu];
+        if (mainMenu == nil || [mainMenu numberOfItems] == 0) {
+            return;
+        }
+        NSMenu *appMenu = [[mainMenu itemAtIndex:0] submenu];
+        if (appMenu == nil) {
+            return;
+        }
+        for (NSInteger i = [appMenu numberOfItems] - 1; i >= 0; i--) {
+            NSInteger tag = [[appMenu itemAtIndex:i] tag];
+            if (tag == kVivaPadPrefsItemTag || tag == kVivaPadPrefsSepTag) {
+                [appMenu removeItemAtIndex:i];
+            }
+        }
+        id target = vivapad_ensure_app_menu_target();
+        if (target == nil) {
+            return;
+        }
+        NSString *title = [NSString stringWithUTF8String:titleUTF8];
+        if (title == nil || [title length] == 0) {
+            title = @"Preferences...";
+        }
+        NSString *keyEq = @"";
+        if (keyUTF8 != NULL) {
+            NSString *parsed = [NSString stringWithUTF8String:keyUTF8];
+            if (parsed != nil) {
+                keyEq = parsed;
+            }
+        }
+        NSMenuItem *prefsItem = [[[NSMenuItem alloc] initWithTitle:title
+                                                            action:@selector(vivapadOpenPreferences:)
+                                                     keyEquivalent:keyEq] autorelease];
+        prefsItem.keyEquivalentModifierMask = (NSEventModifierFlags)modifierMask;
+        prefsItem.target = target;
+        prefsItem.tag = kVivaPadPrefsItemTag;
+        NSMenuItem *sepItem = [NSMenuItem separatorItem];
+        sepItem.tag = kVivaPadPrefsSepTag;
+        [appMenu insertItem:sepItem atIndex:0];
+        [appMenu insertItem:prefsItem atIndex:0];
     }
-    id target = vivapad_ensure_app_menu_target();
-    if (target == nil) {
-        return;
+}
+
+static inline char *vivapad_probe_app_preferences(void) {
+    @autoreleasepool {
+        if (NSApp == nil) {
+            return strdup("");
+        }
+        NSMenu *mainMenu = [NSApp mainMenu];
+        if (mainMenu == nil || [mainMenu numberOfItems] == 0) {
+            return strdup("");
+        }
+        NSMenu *appMenu = [[mainMenu itemAtIndex:0] submenu];
+        if (appMenu == nil) {
+            return strdup("");
+        }
+        NSMenuItem *item = [appMenu itemWithTag:kVivaPadPrefsItemTag];
+        if (item == nil) {
+            return strdup("");
+        }
+        NSString *info = [NSString stringWithFormat:@"%@|%@|%lu",
+                          item.title ?: @"",
+                          item.keyEquivalent ?: @"",
+                          (unsigned long)item.keyEquivalentModifierMask];
+        return strdup([info UTF8String]);
     }
-    NSString *title = [NSString stringWithUTF8String:titleUTF8];
-    if (title == nil || [title length] == 0) {
-        title = @"Preferences...";
-    }
-    NSMenuItem *prefsItem = [[[NSMenuItem alloc] initWithTitle:title
-                                                        action:@selector(vivapadOpenPreferences:)
-                                                 keyEquivalent:@","] autorelease];
-    prefsItem.keyEquivalentModifierMask = NSEventModifierFlagCommand;
-    prefsItem.target = target;
-    prefsItem.tag = kVivaPadPrefsItemTag;
-    NSMenuItem *sepItem = [NSMenuItem separatorItem];
-    sepItem.tag = kVivaPadPrefsSepTag;
-    [appMenu insertItem:sepItem atIndex:0];
-    [appMenu insertItem:prefsItem atIndex:0];
 }
 */
 import "C"
@@ -192,6 +227,47 @@ func (state *model) buildNativeMenus() ([]app.Menu, []menuSpecItem) {
 	return menus, spec.AppMenu
 }
 
+func darwinMenuModifiers(modifiers gfx.Modifiers) uint32 {
+	var out uint32
+	if modifiers&gfx.ModifierMeta != 0 {
+		out |= 1 << 20 // NSEventModifierFlagCommand
+	}
+	if modifiers&gfx.ModifierShift != 0 {
+		out |= 1 << 17 // NSEventModifierFlagShift
+	}
+	if modifiers&gfx.ModifierAlt != 0 {
+		out |= 1 << 19 // NSEventModifierFlagOption
+	}
+	if modifiers&gfx.ModifierControl != 0 {
+		out |= 1 << 18 // NSEventModifierFlagControl
+	}
+	return out
+}
+
+func darwinMenuKeyEquivalent(binding shortcuts.Chord) (string, uint32) {
+	chord := toKeymapChord(binding)
+	if chord.Char != 0 {
+		return strings.ToLower(string(chord.Char)), darwinMenuModifiers(chord.Modifiers)
+	}
+	if chord.Key >= gfx.KeyF1 && chord.Key <= gfx.KeyF12 {
+		fnRune := rune(0xF704 + int(chord.Key-gfx.KeyF1))
+		return string(fnRune), darwinMenuModifiers(chord.Modifiers)
+	}
+	return "", 0
+}
+
+func (state *model) bindDarwinAppMenuPreferences(cmd string) {
+	darwinAppMenuMu.Lock()
+	darwinAppMenuPreferences = func() {
+		if state.hasBlockingModal() {
+			return
+		}
+		state.command(cmd)
+		state.invalidator.Invalidate()
+	}
+	darwinAppMenuMu.Unlock()
+}
+
 func (state *model) installDarwinAppMenu(appMenu []menuSpecItem) {
 	if len(appMenu) == 0 {
 		return
@@ -202,15 +278,20 @@ func (state *model) installDarwinAppMenu(appMenu []menuSpecItem) {
 		title = state.preferenceText(item.Command)
 	}
 	cmd := item.Command
-	darwinAppMenuMu.Lock()
-	darwinAppMenuPreferences = func() {
-		state.command(cmd)
-		state.invalidator.Invalidate()
+	if cmd == "" {
+		cmd = "Preferences..."
 	}
-	darwinAppMenuMu.Unlock()
+	state.bindDarwinAppMenuPreferences(cmd)
+	var keyEq string
+	var modMask uint32
+	if state.shortcuts != nil {
+		keyEq, modMask = darwinMenuKeyEquivalent(state.shortcuts.Binding(cmd))
+	}
 	cTitle := C.CString(title)
 	defer C.free(unsafe.Pointer(cTitle))
-	C.vivapad_install_app_preferences(cTitle)
+	cKey := C.CString(keyEq)
+	defer C.free(unsafe.Pointer(cKey))
+	C.vivapad_install_app_preferences(cTitle, cKey, C.uint32_t(modMask))
 }
 
 func (state *model) syncNativeMenuBar() {
@@ -222,4 +303,10 @@ func (state *model) syncNativeMenuBar() {
 	if state.nativeMenuBar {
 		state.installDarwinAppMenu(appMenu)
 	}
+}
+
+func darwinProbeAppPreferences() string {
+	cstr := C.vivapad_probe_app_preferences()
+	defer C.free(unsafe.Pointer(cstr))
+	return C.GoString(cstr)
 }

@@ -29,7 +29,7 @@ func multiSelectModeForCommand(command string) (all bool, options document.Searc
 	return false, document.SearchOptions{}, false
 }
 
-func (state *model) paintMultiSelectMenu(canvas *gfx.Canvas, size gfx.Size, parentRight float32) {
+func (state *model) paintMultiSelectMenu(canvas *gfx.Canvas, size gfx.Size, parentRight, parentY float32) {
 	palette := state.palette()
 	all := state.multiAllMenuOpen
 	label := "Multi-select Next"
@@ -40,8 +40,12 @@ func (state *model) paintMultiSelectMenu(canvas *gfx.Canvas, size gfx.Size, pare
 	width := min(float32(286), size.Width-parentRight-4)
 	height := float32(len(multiSelectModes))*26 + 8
 	x := parentRight
-	y := max(menuHeight, size.Height-statusHeight-height-4)
-	canvas.PushLayer(3)
+	if parentY <= 0 {
+		parentY = menuHeight + 4
+	}
+	y := max(menuHeight, min(parentY, size.Height-statusHeight-height-4))
+	_, _, childLayer := state.openMenuLayers()
+	canvas.PushLayer(childLayer)
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	state.paintElevatedSurface(canvas, panel, 8)
 	canvas.HitWithOptions(scope.At(len(multiSelectModes)), panel, label, gfx.HitOptions{Role: gfx.RoleMenu})
