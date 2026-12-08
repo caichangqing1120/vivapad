@@ -12,7 +12,7 @@ require (
 	github.com/google/shlex v0.0.0-20191202100458-e7afc7fbc510
 	github.com/hexops/gotextdiff v1.0.3
 	github.com/rivo/uniseg v0.4.7
-	github.com/vivaui/viva v0.6.13-0.20261208121013-2b0ea6571b45
+	github.com/vivaui/viva v0.6.13-0.20261208154625-fd8310ccddb8
 	golang.org/x/image v0.48.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/text v0.44.0
