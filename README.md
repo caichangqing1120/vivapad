@@ -58,7 +58,7 @@ English | [简体中文](README.zh-CN.md)
 ## Installation
 
 ```sh
-# macOS / Linux (verifies SHA-256 and installs `vp`)
+# macOS / Linux — x64 & ARM64 (verifies SHA-256 and installs `vp`)
 curl -fsSL https://github.com/caichangqing1120/vivapad/releases/latest/download/install.sh | sh
 
 # macOS (Homebrew Cask)
@@ -66,7 +66,7 @@ brew install --cask https://github.com/caichangqing1120/vivapad/releases/latest/
 ```
 
 ```powershell
-# Windows (PowerShell / Scoop)
+# Windows — x64 & ARM64 (PowerShell / Scoop)
 irm https://github.com/caichangqing1120/vivapad/releases/latest/download/install.ps1 | iex
 scoop install https://github.com/caichangqing1120/vivapad/releases/latest/download/vivapad.json
 ```
@@ -91,6 +91,7 @@ vp --diff old.json new.json
 vp --merge pod-a.log pod-b.gz
 kubectl logs -f api-pod | vp -
 vp --json payload.json
+vp --register-shell              # Windows: register Explorer context menu (--unregister-shell to remove)
 ```
 
 ## Build & Performance Gate

@@ -79,7 +79,7 @@
 
 ## 安装
 
-- **macOS / Linux 一行安装（自动校验 SHA-256 并链接 `vp`）**：
+- **macOS / Linux 一行安装（支持 x64 & ARM64，自动校验 SHA-256 并链接 `vp`）**：
   ```sh
   curl -fsSL https://github.com/caichangqing1120/vivapad/releases/latest/download/install.sh | sh
   ```
@@ -87,13 +87,13 @@
   ```sh
   brew install --cask https://github.com/caichangqing1120/vivapad/releases/latest/download/vivapad.rb
   ```
-- **Windows（PowerShell 一行安装 / Scoop）**：
+- **Windows（支持 x64 & ARM64，PowerShell 一行安装 / Scoop）**：
   ```powershell
   irm https://github.com/caichangqing1120/vivapad/releases/latest/download/install.ps1 | iex
   # 或 Scoop：
   scoop install https://github.com/caichangqing1120/vivapad/releases/latest/download/vivapad.json
   ```
-- **Linux（`.deb`）**：
+- **Linux（`.deb`，`amd64` / `arm64`）**：
   ```sh
   sudo apt install ./vivapad_*.deb
   ```
@@ -120,6 +120,7 @@ vp --diff old.json new.json      # 双栏语义对比
 vp --merge pod-a.log pod-b.gz    # 多日志按时间戳合并成单条时间线
 kubectl logs -f api-pod | vp -   # 实时流式跟随标准输入
 vp --json payload.json           # 自动格式化并预览 JSON
+vp --register-shell              # Windows：注册资源管理器右键菜单（--unregister-shell 移除）
 ```
 
 ## 反馈与构建
