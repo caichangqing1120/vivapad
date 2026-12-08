@@ -3,11 +3,15 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/text"
 	"vivapad/internal/document"
+	"vivapad/internal/logmerge"
 )
 
 func TestModalRegistryConsistencyAcrossAllGates(t *testing.T) {
@@ -40,6 +44,9 @@ func TestModalRegistryConsistencyAcrossAllGates(t *testing.T) {
 		},
 		"shortcut-mapper": func(s *model) {
 			s.openShortcutMapper()
+		},
+		"update-prompt": func(s *model) {
+			s.updates.autoPrompt = true
 		},
 		"save-session-options": func(s *model) {
 			s.saveSessionOptionsOpen = true
@@ -114,9 +121,6 @@ func TestModalRegistryConsistencyAcrossAllGates(t *testing.T) {
 		},
 		"trash-confirm": func(s *model) {
 			s.pendingTrash = &trashRequest{doc: s.space.Current()}
-		},
-		"files-dialog": func(s *model) {
-			s.filesDialogOpen = true
 		},
 		"replace-confirm": func(s *model) {
 			s.replaceConfirmOpen = true
@@ -223,5 +227,244 @@ func TestModalRegistryRenamePlanAndModelessByteRange(t *testing.T) {
 	}
 	if modeless.blocksCloseRequest() {
 		t.Fatal("modeless byte-range panel should not block window close")
+	}
+
+	filesModeless := newModel()
+	filesModeless.openFilesDialog()
+	if filesModeless.hasBlockingModal() || filesModeless.hasFocusBlockingModal() || filesModeless.otherDialogOpen() || filesModeless.editorCommandFocusBlocked() {
+		t.Fatal("modeless Find in Files should not report as a blocking or focus-blocking modal")
+	}
+	if filesModeless.blocksFileDrop() || filesModeless.blocksShortcuts() || filesModeless.blocksCloseRequest() {
+		t.Fatal("modeless Find in Files should not block file drop, editor shortcuts, or window close")
+	}
+}
+
+func TestBlockingModalsRejectNativeTypeAndBackdropClickPenetration(t *testing.T) {
+	cases := []struct {
+		name  string
+		open  func(*model)
+		close func(*model)
+	}{
+		{
+			name:  "Feedback",
+			open:  func(s *model) { s.openFeedbackDialog() },
+			close: func(s *model) { s.closeFeedbackDialog() },
+		},
+		{
+			name:  "LogMerge",
+			open:  func(s *model) { s.openLogMergeDialog() },
+			close: func(s *model) { s.closeLogMergeDialog() },
+		},
+		{
+			name:  "SharePack",
+			open:  func(s *model) { s.openSharePackDialog() },
+			close: func(s *model) { s.closeSharePackDialog() },
+		},
+		{
+			name:  "Onboarding",
+			open:  func(s *model) { s.openOnboardingDialog() },
+			close: func(s *model) { s.closeOnboardingDialog() },
+		},
+		{
+			name:  "Extensions",
+			open:  func(s *model) { s.openExtensionsDialog() },
+			close: func(s *model) { s.closeExtensionsDialog() },
+		},
+		{
+			name: "UpdatePrompt",
+			open: func(s *model) { s.updates.autoPrompt = true },
+			close: func(s *model) {
+				s.updates.autoPrompt = false
+				s.updates.downgradePrompt = false
+			},
+		},
+		{
+			name: "DowngradePrompt",
+			open: func(s *model) { s.updates.downgradePrompt = true },
+			close: func(s *model) {
+				s.updates.autoPrompt = false
+				s.updates.downgradePrompt = false
+			},
+		},
+		{
+			name:  "Help",
+			open:  func(s *model) { s.openHelp(aboutHelp) },
+			close: func(s *model) { s.closeHelp() },
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			state := newModel()
+			doc := state.space.Current()
+			doc.Editor.Insert("ORIGINAL\n")
+			session, err := headless.Open(newConfig(state), nil, headless.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			driver := session.Driver()
+			if err := driver.Resize(1280, 800); err != nil {
+				t.Fatal(err)
+			}
+			clickID(t, driver, editorID)
+
+			// Locate the top toolbar Word Wrap button (outside every centered modal card)
+			// while idle so we can click its exact coordinates through the backdrop once the modal opens.
+			beforeWrap := state.wrap
+			var wrapBtnHit gfx.Hit
+			foundToolbarBtn := false
+			for _, h := range driver.Snapshot().Hits {
+				if h.ID == toolbarWrapID {
+					wrapBtnHit = h
+					foundToolbarBtn = true
+					break
+				}
+			}
+			if !foundToolbarBtn {
+				t.Fatal("missing toolbarWrapID button hit in idle snapshot")
+			}
+
+			tc.open(state)
+			state.invalidator.Invalidate()
+			if err := driver.Pump(); err != nil {
+				t.Fatal(err)
+			}
+			if shotDir := os.Getenv("VIVAPAD_MODAL_AUDIT_SHOT_DIR"); shotDir != "" {
+				if err := os.MkdirAll(shotDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := session.Screenshot(filepath.Join(shotDir, "modal-"+tc.name+".png")); err != nil && !strings.Contains(err.Error(), "no offscreen renderer") {
+					t.Fatalf("screenshot %s: %v", tc.name, err)
+				}
+			}
+
+			// 1. Direct resolveTextInput gate check even if a platform message arrives
+			// targeting editorID before focus moves.
+			if got := state.resolveTextInput(app.TextInputContext{ID: editorID}); got != nil {
+				t.Fatalf("%s: resolveTextInput(editorID) = %+v, want nil", tc.name, got)
+			}
+
+			// 2. Real driver.Type("LEAK") and driver.Compose("LEAK") must never mutate underlying doc.
+			_ = driver.Type("LEAK")
+			_ = driver.Compose("LEAK")
+			if doc.Editor.String() != "ORIGINAL\n" {
+				t.Fatalf("%s leaked native typing into underlying document: got %q", tc.name, doc.Editor.String())
+			}
+
+			// 3. Layout check at both 1280x800 and 640x400.
+			for _, sz := range []struct{ w, h int }{{1280, 800}, {640, 400}} {
+				if err := driver.Resize(sz.w, sz.h); err != nil {
+					t.Fatal(err)
+				}
+				state.invalidator.Invalidate()
+				if err := driver.Pump(); err != nil {
+					t.Fatal(err)
+				}
+				if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
+					t.Fatalf("%s layout issues at %dx%d: %+v", tc.name, sz.w, sz.h, problems)
+				}
+			}
+			if err := driver.Resize(1280, 800); err != nil {
+				t.Fatal(err)
+			}
+			state.invalidator.Invalidate()
+			if err := driver.Pump(); err != nil {
+				t.Fatal(err)
+			}
+			if shotDir := os.Getenv("VIVAPAD_MODAL_AUDIT_SHOT_DIR"); shotDir != "" {
+				if err := os.MkdirAll(shotDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := session.Screenshot(filepath.Join(shotDir, "modal-"+tc.name+".png")); err != nil && !strings.Contains(err.Error(), "no offscreen renderer") {
+					t.Fatalf("screenshot %s: %v", tc.name, err)
+				}
+			}
+
+			// 4. Backdrop and panel hits must exist, and clicking toolbar button outside the card must not penetrate.
+			snap := driver.Snapshot()
+			if !snapshotHasHit(snap, dialogBackdropID) {
+				t.Fatalf("%s missing dialogBackdropID fullscreen hit", tc.name)
+			}
+			tx := wrapBtnHit.Bounds.X + wrapBtnHit.Bounds.Width/2
+			ty := wrapBtnHit.Bounds.Y + wrapBtnHit.Bounds.Height/2
+			if err := driver.Click(tx, ty); err != nil {
+				t.Fatal(err)
+			}
+			if state.wrap != beforeWrap {
+				t.Fatalf("%s backdrop click penetrated to toolbarWrapID button: wrap=%v->%v", tc.name, beforeWrap, state.wrap)
+			}
+			if !state.hasBlockingModal() {
+				t.Fatalf("%s unexpectedly closed on backdrop click", tc.name)
+			}
+			_ = driver.Type("LEAK")
+			if doc.Editor.String() != "ORIGINAL\n" {
+				t.Fatalf("%s leaked typing after backdrop click: got %q", tc.name, doc.Editor.String())
+			}
+
+			tc.close(state)
+		})
+	}
+}
+
+func TestLogMergeBusyBlocksCloseAndBeginModalShellForcesHits(t *testing.T) {
+	state, driver := startDriver(t)
+	state.openLogMergeDialog()
+	state.logMergeUI.sources = []logmerge.Source{
+		{Label: "a.log", Path: "/tmp/a.log"},
+		{Label: "b.log", Path: "/tmp/b.log"},
+	}
+	state.logMergeUI.busy = true
+	state.invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Clicking header X, Cancel, Remove, backdrop, or pressing Escape while busy must NOT close or mutate sources.
+	clickID(t, driver, mergeCloseID)
+	clickID(t, driver, mergeCancelID)
+	clickID(t, driver, mergeDelScope.At(0))
+	if err := driver.Click(20, 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !state.logMergeUI.open || len(state.logMergeUI.sources) != 2 {
+		t.Fatalf("busy logMergeUI allowed close or source mutation: open=%v sources=%d", state.logMergeUI.open, len(state.logMergeUI.sources))
+	}
+
+	// Once busy clears, Escape closes cleanly.
+	state.logMergeUI.busy = false
+	state.invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if state.logMergeUI.open {
+		t.Fatal("expected Escape to close logMergeUI once busy=false")
+	}
+
+	// Verify beginModalShell unconditionally registers dialogBackdropID and defaultModalPanelID even when BackdropLabel and PanelID are omitted.
+	var canvas gfx.Canvas
+	_, cleanup, _ := state.beginModalShell(&canvas, gfx.Size{Width: 800, Height: 600}, modalShellSpec{
+		Width:  320,
+		Height: 200,
+	})
+	cleanup()
+	hasBackdrop, hasPanel := false, false
+	for _, h := range canvas.Hits() {
+		if h.ID == dialogBackdropID {
+			hasBackdrop = true
+		}
+		if h.ID == defaultModalPanelID {
+			hasPanel = true
+		}
+	}
+	if !hasBackdrop || !hasPanel {
+		t.Fatalf("beginModalShell missing mandatory hits: backdrop=%v panel=%v", hasBackdrop, hasPanel)
 	}
 }

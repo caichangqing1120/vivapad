@@ -408,3 +408,137 @@ func TestFocusSettlementStateMachine(t *testing.T) {
 		t.Fatalf("after immediate settle: requested=%v armed=%v focusReq=%v", requested, armed, immediateCanvas.FocusRequest())
 	}
 }
+
+func TestActionQueueFrameHandoffFixes(t *testing.T) {
+	t.Run("non-event-pass-drain-invalidates", func(t *testing.T) {
+		state, driver := startDriver(t)
+		ran := false
+
+		// Enqueue an action inside a simulated normal paint pass and verify endPaintFrame
+		// drains it AND triggers state.invalidator.Invalidate() so Wakes() receives a signal.
+		drainWakeChannel := func() {
+			for {
+				select {
+				case <-driver.Wakes():
+				default:
+					return
+				}
+			}
+		}
+		drainWakeChannel()
+
+		var canvas gfx.Canvas
+		state.beginPaintFrame()
+		state.enqueueAction("post-paint-ui-update", func() {
+			ran = true
+			state.notice = "updated after paint"
+		})
+		state.endPaintFrame(&canvas)
+
+		if !ran {
+			t.Fatal("expected non-event-pass endPaintFrame to drain pending action")
+		}
+		select {
+		case <-driver.Wakes():
+		default:
+			t.Fatal("expected endPaintFrame to call Invalidate() when drainActions() > 0")
+		}
+	})
+
+	t.Run("event-pass-unarmed-pending-arms-afterpaint", func(t *testing.T) {
+		state := newModel()
+		t.Cleanup(state.releaseActionQueue)
+
+		// Establish baseline fingerprint so shouldRunPostPaintMaintenance is false.
+		state.runMaintenancePass()
+
+		// Queue an action without a canvas reference before beginPaintFrame resets afterPaintArmed.
+		ran := false
+		state.enqueueAction("pre-queued", func() {
+			ran = true
+		})
+
+		var canvas gfx.Canvas
+		canvas.BeginEventPass(fullscreenRestoreID, gfx.ClickInfo{})
+		state.beginPaintFrame()
+		state.endPaintFrame(&canvas)
+		canvas.EndEventPass()
+
+		if ran {
+			t.Fatal("pending action ran before RunAfterPaint")
+		}
+		if !canvas.RunAfterPaint() {
+			t.Fatal("expected endPaintFrame in EventPass to arm canvas.AfterPaint for pre-queued pending action")
+		}
+		if !ran {
+			t.Fatal("expected RunAfterPaint to drain pre-queued pending action")
+		}
+	})
+
+	t.Run("second-autosave-fingerprint-change-invalidates-dirty-dot", func(t *testing.T) {
+		dir := t.TempDir()
+		sessionPath := filepath.Join(dir, "config", "session.json")
+		filePath := filepath.Join(dir, "notes.txt")
+		if err := os.WriteFile(filePath, []byte("base"), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		state := newStartupModel([]string{filePath}, sessionPath)
+		state.autoSave.mode = "afterDelay"
+		state.autoSave.delayMs = 500
+
+		session, err := headless.Open(newConfig(state), nil, headless.Options{Scale: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		driver := session.Driver()
+		doc := state.space.Current()
+
+		// First edit + first afterDelay auto-save (sets state.notice = "Auto-saved notes.txt").
+		clickID(t, driver, editorID)
+		if err := driver.Type(" one"); err != nil {
+			t.Fatal(err)
+		}
+		state.runMaintenancePass()
+		state.autoSave.lastEditAt[doc] = time.Now().Add(-700 * time.Millisecond)
+		state.runMaintenancePass()
+		if doc.Dirty() {
+			t.Fatalf("expected first afterDelay auto-save to clear dirty state: notice=%q", state.notice)
+		}
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Second edit on the SAME file while state.notice is already "Auto-saved notes.txt".
+		if err := driver.Type(" two"); err != nil {
+			t.Fatal(err)
+		}
+		if !doc.Dirty() {
+			t.Fatal("expected second edit to mark document dirty")
+		}
+		state.runMaintenancePass()
+		for {
+			select {
+			case <-driver.Wakes():
+			default:
+				goto drained
+			}
+		}
+	drained:
+		// Backdate lastEditAt past delayMs and run post-paint maintenance with repaint=true:
+		// notice stays identical ("Auto-saved notes.txt"), only doc.Dirty()/DiskDigest() in fingerprint changes!
+		state.autoSave.lastEditAt[doc] = time.Now().Add(-700 * time.Millisecond)
+		if !state.runMaintenancePassWithRepaint(true) {
+			t.Fatal("expected runMaintenancePassWithRepaint(true) to execute")
+		}
+		if doc.Dirty() {
+			t.Fatal("expected second afterDelay auto-save to clear doc.Dirty()")
+		}
+		select {
+		case <-driver.Wakes():
+		default:
+			t.Fatal("expected runMaintenancePassWithRepaint(true) to trigger Invalidate() when maintenanceFingerprint changes on second auto-save")
+		}
+	})
+}

@@ -16,6 +16,8 @@ import (
 	"vivapad/internal/updater"
 )
 
+var autoPromptPanelID = tree.ID(page, "auto-update-prompt-panel")
+
 func (state *model) paintUpdatePreferences(canvas *gfx.Canvas, body gfx.Rect) {
 	panel, palette := &state.updates, state.palette()
 	if panel.buildRows == nil {
@@ -415,6 +417,11 @@ func (state *model) paintAutomaticUpdatePrompt(canvas *gfx.Canvas, size gfx.Size
 	defer canvas.PopLayer()
 	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, gfx.RGBA(0, 0, 0, 0.30))
 	canvas.HitWithOptions(dialogBackdropID, gfx.Rect{Width: size.Width, Height: size.Height}, title, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
+	canvas.PushLayer(6)
+	defer canvas.PopLayer()
+	canvas.PushFocusScope(autoPromptPanelID)
+	canvas.TrapFocus(autoPromptPanelID)
+	defer canvas.PopFocusScope()
 
 	width := min(float32(476), size.Width-28)
 	baseHeight := float32(168)
@@ -425,6 +432,7 @@ func (state *model) paintAutomaticUpdatePrompt(canvas *gfx.Canvas, size gfx.Size
 	x, y := (size.Width-width)/2, (size.Height-height)/2
 	box := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	state.paintDialogSurface(canvas, box)
+	canvas.HitWithOptions(autoPromptPanelID, box, title, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
 
 	closeBtn := gfx.Rect{X: x + width - 40, Y: y + 12, Width: 26, Height: 26}
 	if state.paintDialogHeaderClose(canvas, autoHeaderCloseID, closeBtn, cancelLabel) {

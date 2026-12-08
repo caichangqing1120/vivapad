@@ -229,11 +229,20 @@ func (state *model) endPaintFrame(canvas *gfx.Canvas) {
 				state.runMaintenancePassWithRepaint(true)
 			})
 		}
+		if len(q.pending) > 0 && !q.afterPaintArmed {
+			q.afterPaintArmed = true
+			canvas.AfterPaint(func() {
+				q.afterPaintArmed = false
+				state.drainActions()
+			})
+		}
 		return
 	}
 
 	if len(q.pending) > 0 {
-		state.drainActions()
+		if state.drainActions() > 0 {
+			state.invalidator.Invalidate()
+		}
 	}
 
 	if q.ranBeforePaint && !q.maintenanceQueued {
@@ -301,6 +310,7 @@ func (state *model) runMaintenancePassWithRepaint(invalidateOnChange bool) bool 
 	}
 	q.maintenanceQueued = false
 
+	beforeFingerprint := state.maintenanceFingerprint()
 	var beforeDocs int
 	var beforeCurrent any
 	if state.space != nil {
@@ -317,13 +327,15 @@ func (state *model) runMaintenancePassWithRepaint(invalidateOnChange bool) bool 
 	state.tickAutoSave()
 	state.snapshotRecovery()
 
+	afterFingerprint := state.maintenanceFingerprint()
 	q.lastMaintAt = state.nowTime()
 	q.maintenanceEpoch++
-	q.lastFingerprint = state.maintenanceFingerprint()
+	q.lastFingerprint = afterFingerprint
 	q.hasFingerprint = true
 
 	if invalidateOnChange && state.space != nil {
-		if len(state.space.Documents) != beforeDocs ||
+		if afterFingerprint != beforeFingerprint ||
+			len(state.space.Documents) != beforeDocs ||
 			state.space.Current() != beforeCurrent ||
 			state.notice != beforeNotice ||
 			state.toast.message != beforeToast {

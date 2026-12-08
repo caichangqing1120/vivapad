@@ -89,6 +89,8 @@ type State struct {
 	ReplaceHistory        []string          `json:"replace_history,omitempty"`
 	AutoSaveMode          string            `json:"auto_save_mode,omitempty"`
 	AutoSaveDelayMs       int               `json:"auto_save_delay_ms,omitempty"`
+	OnboardingDismissed   bool              `json:"onboarding_dismissed,omitempty"`
+	KeymapPreset          string            `json:"keymap_preset,omitempty"`
 	Print                 printing.Settings `json:"print_settings"`
 	WebSearch             websearch.Config  `json:"web_search,omitzero"`
 }
@@ -193,6 +195,11 @@ func (state State) validate() error {
 	}
 	if state.AutoSaveDelayMs != 0 && (state.AutoSaveDelayMs < 500 || state.AutoSaveDelayMs > 30000) {
 		return fmt.Errorf("invalid auto-save delay %d", state.AutoSaveDelayMs)
+	}
+	switch state.KeymapPreset {
+	case "", "notepad++", "vscode", "sublime", "jetbrains":
+	default:
+		return fmt.Errorf("invalid keymap preset %q", state.KeymapPreset)
 	}
 	if err := state.Print.Validate(); err != nil {
 		return err

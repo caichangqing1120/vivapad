@@ -17,6 +17,7 @@ import (
 const mergeLogsCommand = "Merge Logs by Time..."
 
 var (
+	mergePanelID   = tree.ID(page, "log-merge-panel")
 	mergeCloseID   = tree.ID(page, "log-merge-close")
 	mergeAddID     = tree.ID(page, "log-merge-add")
 	mergeAddOpenID = tree.ID(page, "log-merge-add-open")
@@ -55,6 +56,9 @@ func (state *model) openLogMergeDialog() {
 
 func (state *model) closeLogMergeDialog() {
 	if state.logMergeUI != nil {
+		if state.logMergeUI.busy {
+			return
+		}
 		state.logMergeUI.open = false
 	}
 	state.invalidator.Invalidate()
@@ -189,14 +193,17 @@ func (state *model) paintLogMergeDialog(canvas *gfx.Canvas, size gfx.Size) {
 	w := min(float32(580), max(330, size.Width-36))
 	h := min(float32(390), max(260, size.Height-36))
 	box, closeShell, closed := state.beginModalShell(canvas, size, modalShellSpec{
+		PanelID:       mergePanelID,
 		EscapeID:      mergeCloseID,
 		HeaderCloseID: mergeCloseID,
+		BackdropLabel: state.tr("Merge Logs", "合并日志"),
 		Title:         state.tr("Merge Logs by Timestamp", "多文件按时间戳合并（时间线排障）"),
 		Subtitle:      state.tr("Supports plain .log/.txt and .gz archives. Stack traces stay attached to parent lines.", "支持 .log / .txt 与 .gz 压缩日志流式 k 路合并，多行堆栈自动跟随所属记录。"),
 		Width:         w,
 		Height:        h,
 		BaseLayer:     4,
-		SingleLayer:   true,
+		TrapFocus:     true,
+		CloseDisabled: ui.busy,
 		OnClose:       state.closeLogMergeDialog,
 	})
 	if closed {
@@ -259,11 +266,12 @@ func (state *model) paintLogMergeDialog(canvas *gfx.Canvas, size gfx.Size) {
 			}
 			delRect := gfx.Rect{X: listBox.X + listBox.Width - 28, Y: ry + 4, Width: 20, Height: 20}
 			delID := mergeDelScope.At(i)
-			if canvas.Hovered() == delID {
+			if !ui.busy && canvas.Hovered() == delID {
 				canvas.Rounded(delRect, 4, palette.hover)
 			}
 			canvas.DrawIcon(closeIcon, centeredIconBounds(delRect, 10), palette.muted)
-			if hitButton(canvas, delID, delRect, state.tr("Remove", "移除")) {
+			canvas.HitWithOptions(delID, delRect, state.tr("Remove", "移除"), gfx.HitOptions{Role: gfx.RoleButton, Disabled: ui.busy})
+			if !ui.busy && canvas.Clicked(delID) {
 				removeIdx = i
 			}
 		}
@@ -286,7 +294,7 @@ func (state *model) paintLogMergeDialog(canvas *gfx.Canvas, size gfx.Size) {
 	if state.paintDialogButton(canvas, mergeRunID, gfx.Rect{X: box.X + w - 144, Y: footerY, Width: 124, Height: 30}, runLabel, true, ui.busy || len(ui.sources) < 2) {
 		state.runLogMergeAsync()
 	}
-	if state.paintDialogButton(canvas, mergeCancelID, gfx.Rect{X: box.X + w - 220, Y: footerY, Width: 68, Height: 30}, state.tr("Cancel", "取消"), false, false) {
+	if state.paintDialogButton(canvas, mergeCancelID, gfx.Rect{X: box.X + w - 220, Y: footerY, Width: 68, Height: 30}, state.tr("Cancel", "取消"), false, ui.busy) {
 		state.closeLogMergeDialog()
 	}
 }

@@ -14,11 +14,13 @@ import (
 const onboardingCommand = "Quick Setup Guide..."
 
 var (
+	onboardingPanelID       = tree.ID(page, "onboarding-panel")
 	onboardingCloseID       = tree.ID(page, "onboarding-close")
 	onboardingDoneID        = tree.ID(page, "onboarding-done")
 	onboardingImportNppID   = tree.ID(page, "onboarding-import-npp")
 	onboardingInstallCLIID  = tree.ID(page, "onboarding-install-cli")
 	onboardingImportThemeID = tree.ID(page, "onboarding-import-theme")
+	onboardingTipBarID      = tree.ID(page, "onboarding-tip-bar")
 	onboardingTipOpenID     = tree.ID(page, "onboarding-tip-open")
 	onboardingTipDismissID  = tree.ID(page, "onboarding-tip-dismiss")
 	onboardingKeymapScope   = tree.Sub(page, tree.Name("onboarding-keymap"))
@@ -45,6 +47,9 @@ func (state *model) openOnboardingDialog() {
 	state.onboarding.activeKeymap = km
 	state.onboarding.activeTheme = th
 	state.onboarding.tipDismissed = true
+	if state.preferencesPath != "" {
+		_ = state.savePreferences()
+	}
 	state.invalidator.Invalidate()
 }
 
@@ -103,6 +108,7 @@ func (state *model) paintFirstRunOnboardingTip(canvas *gfx.Canvas, size gfx.Size
 	defer canvas.PopLayer()
 	canvas.Elevate(bar, 10, gfx.ShadowSM)
 	canvas.RoundedBorder(bar, 10, 1, surface.accentBorder, surface.card)
+	canvas.HitWithOptions(onboardingTipBarID, bar, msg, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
 
 	dot := gfx.Rect{X: bar.X + padX, Y: bar.Y + (barH-8)/2, Width: 8, Height: 8}
 	canvas.Rounded(dot, 4, surface.accent)
@@ -139,6 +145,10 @@ func (state *model) paintFirstRunOnboardingTip(canvas *gfx.Canvas, size gfx.Size
 
 func (state *model) closeOnboardingDialog() {
 	state.onboarding.open = false
+	state.onboarding.tipDismissed = true
+	if state.preferencesPath != "" {
+		_ = state.savePreferences()
+	}
 	state.invalidator.Invalidate()
 }
 
@@ -167,6 +177,9 @@ func (state *model) applyKeymapPresetByID(id string) {
 	}
 	state.activeKeymapPreset = id
 	state.onboarding.activeKeymap = id
+	if state.preferencesPath != "" {
+		_ = state.savePreferences()
+	}
 	preset, _ := shortcuts.PresetByID(id)
 	if len(cleared) > 0 {
 		state.showToast(fmt.Sprintf(
@@ -186,30 +199,30 @@ func (state *model) paintOnboardingDialog(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	palette := state.palette()
 	surface := state.settingsColors()
-	canvas.PushLayer(4)
-	defer canvas.PopLayer()
-	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, gfx.RGBA(15, 23, 42, 0.42))
-
 	w := min(float32(680), max(340, size.Width-32))
 	h := min(float32(382), max(300, size.Height-32))
-	box := gfx.Rect{X: (size.Width - w) / 2, Y: (size.Height - h) / 2, Width: w, Height: h}
-	state.paintDialogSurface(canvas, box)
-
-	// Header
 	title := state.tr("Welcome to VivaPad · Quick Setup", "欢迎使用 VivaPad · 30 秒快速上手")
 	sub := state.tr("The fastest way to open any text — from a quick note to a 10 GB log.", "打开任何文本的最快方式：从一行草稿到 10 GB 日志，零等待、零丢失、零遥测。")
-	canvas.Label(canvas.FitLine(title, state.interfaceSize(16), gfx.WeightSemibold, w-76),
-		gfx.Rect{X: box.X + 24, Y: box.Y + 18, Width: w - 76, Height: 26},
-		gfx.TextStyle{Size: state.interfaceSize(16), Weight: gfx.WeightSemibold, Color: palette.text})
-	canvas.Label(canvas.FitLine(sub, state.interfaceSize(11.5), gfx.WeightRegular, w-76),
-		gfx.Rect{X: box.X + 24, Y: box.Y + 44, Width: w - 76, Height: 18},
-		gfx.TextStyle{Size: state.interfaceSize(11.5), Color: palette.muted})
-	if state.paintDialogHeaderClose(canvas, onboardingCloseID, gfx.Rect{X: box.X + w - 46, Y: box.Y + 16, Width: 28, Height: 28}, state.tr("Close", "关闭")) {
-		state.closeOnboardingDialog()
+	box, closeShell, closed := state.beginModalShell(canvas, size, modalShellSpec{
+		PanelID:       onboardingPanelID,
+		EscapeID:      onboardingCloseID,
+		HeaderCloseID: onboardingCloseID,
+		BackdropLabel: state.tr("Quick Setup", "快速上手"),
+		Title:         title,
+		Subtitle:      sub,
+		Width:         w,
+		Height:        h,
+		BaseLayer:     4,
+		BackdropColor: gfx.RGBA(15, 23, 42, 0.42),
+		TrapFocus:     true,
+		OnClose:       state.closeOnboardingDialog,
+	})
+	if closed {
 		return
 	}
+	defer closeShell()
 
-	y := box.Y + 76
+	y := box.Y + 68
 	// 1. Keymap Preset Picker
 	canvas.Label(state.tr("1. Keymap Preset", "1. 选择快捷键预设"),
 		gfx.Rect{X: box.X + 24, Y: y, Width: w - 48, Height: 20},

@@ -128,6 +128,11 @@ func (state *model) resolveTextInput(context app.TextInputContext) *app.TextInpu
 			return nil
 		}
 	}
+	if modal := state.activeBlockingModal(); modal != nil {
+		if modal.inputTarget == nil || !modal.inputTarget(state, context.ID) {
+			return nil
+		}
+	}
 	if palette := state.commandPalette; palette != nil {
 		if context.ID == paletteInputID {
 			return &app.TextInput{Editor: palette.input}
@@ -275,9 +280,6 @@ func (state *model) resolveTextInput(context app.TextInputContext) *app.TextInpu
 	}
 	if input := state.statusLanguageTextInput(context.ID); input != nil {
 		return input
-	}
-	if state.filesDialogOpen && !state.filesDialogField(context.ID) {
-		return nil
 	}
 	if state.tabPicker.open {
 		if context.ID == tabPickerInputID {

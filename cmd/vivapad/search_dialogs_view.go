@@ -46,6 +46,9 @@ func (state *model) paintSearch(canvas *gfx.Canvas, width, y float32) {
 	canvas.Elevate(card, 9, gfx.ShadowXS)
 	canvas.RoundedBorder(card, 9, 1, surface.border, surface.card)
 	collapsed := state.searchReplaceCollapsed()
+	if collapsed && state.searchAssist.popover == searchPopoverReplaceHistory {
+		state.searchAssist.popover = searchPopoverNone
+	}
 	showNLBtn := width >= 780
 	extraBtnsW := float32(0)
 	if showNLBtn {
@@ -76,7 +79,15 @@ func (state *model) paintSearch(canvas *gfx.Canvas, width, y float32) {
 	if canvas.Clicked(searchToggleReplaceID) {
 		state.setSearchReplaceCollapsed(!collapsed)
 		collapsed = state.searchReplaceCollapsed()
-		if !collapsed && state.query.String() != "" {
+		if collapsed {
+			if state.searchAssist.popover == searchPopoverReplaceHistory {
+				state.searchAssist.popover = searchPopoverNone
+			}
+			switch canvas.Focused() {
+			case replacementID, replaceNewlineBtnID, replaceHistoryBtnID, replaceID, replaceAllID, replaceOpenID:
+				canvas.RequestFocus(queryID)
+			}
+		} else if state.query.String() != "" {
 			canvas.RequestFocus(replacementID)
 		}
 	}
@@ -288,7 +299,7 @@ func (state *model) paintFilesDialog(canvas *gfx.Canvas, size gfx.Size) {
 	canvas.SetEscapeTarget(filesCancelID)
 	// True modeless floating window: do not register a fullscreen backdrop so the
 	// user can continue clicking and scrolling the editor behind/around the dialog.
-	canvas.PushLayer(6)
+	canvas.PushLayer(2)
 	width, height, shift := min(560, size.Width-32), float32(346), float32(0)
 	if size.Width >= 920 {
 		width = min(640, size.Width-32)

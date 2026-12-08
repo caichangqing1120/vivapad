@@ -86,6 +86,9 @@ func (state *model) applyPreferences(stored preferences.State) {
 	state.searchAssist.replaceHistory = append([]string(nil), stored.ReplaceHistory...)
 	state.autoSave.mode = stored.AutoSaveMode
 	state.autoSave.delayMs = stored.AutoSaveDelayMs
+	state.onboarding.tipDismissed = stored.OnboardingDismissed
+	state.activeKeymapPreset = stored.KeymapPreset
+	state.onboarding.activeKeymap = stored.KeymapPreset
 }
 
 func (state *model) savePreferences() error {
@@ -135,6 +138,8 @@ func (state *model) currentPreferences() preferences.State {
 		ReplaceHistory:        append([]string(nil), state.searchAssist.replaceHistory...),
 		AutoSaveMode:          state.autoSave.normalizedMode(),
 		AutoSaveDelayMs:       state.autoSave.delayMs,
+		OnboardingDismissed:   state.onboarding.tipDismissed,
+		KeymapPreset:          state.activeKeymapPreset,
 		Print:                 state.printSettings,
 		WebSearch:             state.webSearch,
 	}

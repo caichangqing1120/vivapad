@@ -182,3 +182,179 @@ func TestSearchDialogsKeepHitIDsIntact(t *testing.T) {
 	}
 	_ = gfx.Rect{}
 }
+
+func TestFindInFilesModelessEditorTypeCopyPasteAndSearch(t *testing.T) {
+	dir := t.TempDir()
+	targetFile := filepath.Join(dir, "code.go")
+	if err := os.WriteFile(targetFile, []byte("package main\n// unique_token_42\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	state, driver := startDriver(t)
+	if err := driver.Resize(1280, 800); err != nil {
+		t.Fatal(err)
+	}
+	doc := state.space.Current()
+	doc.Editor.Insert("seed\n")
+
+	// 1. Open Find in Files and verify it is truly modeless on Layer 2.
+	state.command("Find in Files...")
+	state.filesRoot = text.NewEditor(dir)
+	state.filesPattern = text.NewEditor("*.go")
+	pumpSearchUI(t, state, driver)
+
+	if state.hasBlockingModal() || state.editorCommandFocusBlocked() || state.blocksFileDrop() || state.blocksShortcuts() {
+		t.Fatal("Find in Files must not activate any blocking modal gate")
+	}
+	var canvas gfx.Canvas
+	state.paintFilesDialog(&canvas, gfx.Size{Width: 1280, Height: 800})
+	for _, h := range canvas.Hits() {
+		if h.ID == filesSheetID && h.Layer != 2 {
+			t.Fatalf("filesSheetID layer = %d, want 2", h.Layer)
+		}
+	}
+
+	// 2. Click exposed main editor while Find in Files stays open, type text, select and Cmd/Ctrl+C copy!
+	if err := driver.Click(160, 260); err != nil {
+		t.Fatal(err)
+	}
+	if !state.filesDialogOpen || driver.Snapshot().Focused != editorID {
+		t.Fatalf("expected editorID focus with Find in Files open: open=%t focused=%v", state.filesDialogOpen, driver.Snapshot().Focused)
+	}
+	if err := driver.SelectText(0, doc.Editor.RuneCount()); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Type("unique_token_42"); err != nil {
+		t.Fatalf("driver.Type on editorID while Find in Files open failed: %v", err)
+	}
+	if doc.Editor.String() != "unique_token_42" {
+		t.Fatalf("editor content = %q, want %q", doc.Editor.String(), "unique_token_42")
+	}
+	if err := driver.SelectText(0, doc.Editor.RuneCount()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := driver.ShortcutChord(primary(), 'c'); err != nil {
+		t.Fatalf("Cmd/Ctrl+C in editor failed: %v", err)
+	}
+	if got := driver.Clipboard(); got != "unique_token_42" {
+		t.Fatalf("clipboard after Cmd/Ctrl+C = %q, want %q", got, "unique_token_42")
+	}
+
+	// Right-click on main editor works while Find in Files is open, and Escape dismisses context menu first.
+	if err := driver.ClickButton(160, 260, gfx.PointerButtonSecondary); err != nil {
+		t.Fatal(err)
+	}
+	if !state.editorContext.state.IsOpen() {
+		t.Fatal("expected right-click context menu on editor to open while Find in Files is open")
+	}
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if state.editorContext.state.IsOpen() || !state.filesDialogOpen {
+		t.Fatalf("first Escape should close context menu only: ctx=%t files=%t", state.editorContext.state.IsOpen(), state.filesDialogOpen)
+	}
+
+	// 3. Click queryID inside Find in Files, paste via Cmd/Ctrl+V, toggle Alt+C/W/R, and press Enter to search!
+	clickID(t, driver, queryID)
+	if state.query.RuneCount() > 0 {
+		if err := driver.SelectText(0, state.query.RuneCount()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := driver.ShortcutChord(primary(), 'v'); err != nil {
+		t.Fatalf("Cmd/Ctrl+V in files queryID failed: %v", err)
+	}
+	if state.query.String() != "unique_token_42" {
+		t.Fatalf("pasted query = %q, want %q", state.query.String(), "unique_token_42")
+	}
+
+	beforeCase := state.searchOptions.MatchCase
+	if _, err := driver.ShortcutChord(gfx.ModifierAlt, 'c'); err != nil {
+		t.Fatal(err)
+	}
+	if state.searchOptions.MatchCase == beforeCase {
+		t.Fatal("Alt+C did not toggle MatchCase inside Find in Files")
+	}
+	state.searchOptions.MatchCase = false
+
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	waitMonitorState(t, driver, func() bool { return !state.filesSearching })
+	if !state.resultsOpen || len(state.fileResults.Matches) != 1 {
+		t.Fatalf("Find in Files search after paste: open=%t matches=%d msg=%q", state.resultsOpen, len(state.fileResults.Matches), state.filesMessage)
+	}
+
+	// 4. Re-open Find in Files while results dock is visible and verify typing into resultsFilterID works!
+	state.command("Find in Files...")
+	pumpSearchUI(t, state, driver)
+	clickID(t, driver, resultsFilterID)
+	if err := driver.Type("code"); err != nil {
+		t.Fatalf("typing into resultsFilterID while Find in Files open failed: %v", err)
+	}
+	if state.ensureResultsFilter().String() != "code" {
+		t.Fatalf("resultsFilter = %q, want %q", state.ensureResultsFilter().String(), "code")
+	}
+
+	// Escape closes Find in Files cleanly.
+	clickID(t, driver, queryID)
+	if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+		t.Fatal(err)
+	}
+	if state.filesDialogOpen {
+		t.Fatal("Escape did not close Find in Files")
+	}
+}
+
+func TestSearchCollapseReplaceRowRestoresQueryFocusAndClosesReplaceHistory(t *testing.T) {
+	state, driver := startDriver(t)
+	state.recordReplaceHistory("old_replacement")
+
+	if _, err := driver.ShortcutChord(primary(), 'h'); err != nil {
+		t.Fatal(err)
+	}
+	if !state.searchOpen || state.searchReplaceCollapsed() {
+		t.Fatalf("expected expanded Replace bar: open=%t collapsed=%t", state.searchOpen, state.searchReplaceCollapsed())
+	}
+
+	// 1. Focus replacementID and click collapse chevron -> focus must move safely to queryID.
+	clickID(t, driver, replacementID)
+	if driver.Snapshot().Focused != replacementID {
+		t.Fatalf("focused = %v, want replacementID", driver.Snapshot().Focused)
+	}
+	clickID(t, driver, searchToggleReplaceID)
+	if !state.searchReplaceCollapsed() {
+		t.Fatal("expected Replace row to collapse")
+	}
+	if driver.Snapshot().Focused != queryID {
+		t.Fatalf("focused after collapsing Replace row from replacementID = %v, want queryID", driver.Snapshot().Focused)
+	}
+
+	// 2. Verify collapsing Replace row via toggle click also closes searchPopoverReplaceHistory.
+	state.setSearchReplaceCollapsed(false)
+	state.searchAssist.popover = searchPopoverReplaceHistory
+	var canvas gfx.Canvas
+	canvas.BeginEventPass(searchToggleReplaceID, gfx.ClickInfo{})
+	state.paintSearch(&canvas, 1280, 96)
+	canvas.EndEventPass()
+	if !state.searchReplaceCollapsed() || state.searchAssist.popover != searchPopoverNone {
+		t.Fatalf("collapse toggle did not clear searchPopoverReplaceHistory: collapsed=%t popover=%v",
+			state.searchReplaceCollapsed(), state.searchAssist.popover)
+	}
+
+	// 3. Switching from expanded Replace (with Replace History open) to collapsed Find via Primary+F also clears popover.
+	state.setSearchReplaceCollapsed(false)
+	pumpSearchUI(t, state, driver)
+	clickID(t, driver, replaceHistoryBtnID)
+	if state.searchAssist.popover != searchPopoverReplaceHistory {
+		t.Fatalf("popover = %v, want searchPopoverReplaceHistory", state.searchAssist.popover)
+	}
+	if _, err := driver.ShortcutChord(primary(), 'f'); err != nil {
+		t.Fatal(err)
+	}
+	pumpSearchUI(t, state, driver)
+	if !state.searchReplaceCollapsed() || state.searchAssist.popover != searchPopoverNone {
+		t.Fatalf("Primary+F collapse kept Replace History popover open: collapsed=%t popover=%v",
+			state.searchReplaceCollapsed(), state.searchAssist.popover)
+	}
+}

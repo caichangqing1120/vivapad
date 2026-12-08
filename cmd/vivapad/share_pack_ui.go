@@ -21,6 +21,7 @@ const (
 )
 
 var (
+	sharePanelID        = tree.ID(page, "share-pack-panel")
 	shareCloseID        = tree.ID(page, "share-pack-close")
 	shareToggleThemesID = tree.ID(page, "share-pack-inc-themes")
 	shareToggleRulesID  = tree.ID(page, "share-pack-inc-rules")
@@ -219,14 +220,16 @@ func (state *model) paintSharePackDialog(canvas *gfx.Canvas, size gfx.Size) {
 		subtitle = state.tr("Single-file bundle for chat sharing & serverless sync.", "单文件群内分享包与无服务同步。")
 	}
 	box, closeShell, closed := state.beginModalShell(canvas, size, modalShellSpec{
+		PanelID:       sharePanelID,
 		EscapeID:      shareCloseID,
 		HeaderCloseID: shareCloseID,
+		BackdropLabel: state.tr("Share Pack & Sync", "分享包与配置同步"),
 		Title:         state.tr("Share Pack, Language Packs & Config Sync", "群内分享包 · 语言包 · 无服务配置同步"),
 		Subtitle:      subtitle,
 		Width:         w,
 		Height:        h,
 		BaseLayer:     4,
-		SingleLayer:   true,
+		TrapFocus:     true,
 		OnClose:       state.closeSharePackDialog,
 	})
 	if closed {

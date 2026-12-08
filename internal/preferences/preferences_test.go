@@ -250,6 +250,27 @@ func TestV11MigratesPillar1DefaultsAndPreservesCustomFontInV12(t *testing.T) {
 	}
 }
 
+func TestOnboardingDismissedAndKeymapPresetRoundTripAndValidation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	for _, preset := range []string{"notepad++", "vscode", "sublime", "jetbrains"} {
+		stored := Default()
+		stored.OnboardingDismissed = true
+		stored.KeymapPreset = preset
+		if err := Save(path, stored); err != nil {
+			t.Fatalf("Save(%s): %v", preset, err)
+		}
+		reloaded, err := Load(path)
+		if err != nil || !reloaded.OnboardingDismissed || reloaded.KeymapPreset != preset {
+			t.Fatalf("Load(%s) = %+v, err=%v", preset, reloaded, err)
+		}
+	}
+	invalid := Default()
+	invalid.KeymapPreset = "emacs-unknown"
+	if err := Save(path, invalid); err == nil {
+		t.Fatal("expected invalid keymap preset to be rejected")
+	}
+}
+
 func TestPrivateSettingsRejectInvalidPrintConfiguration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	for _, changed := range []func(*printing.Settings){

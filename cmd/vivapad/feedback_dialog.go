@@ -17,6 +17,7 @@ const (
 )
 
 var (
+	feedbackPanelID  = tree.ID(page, "feedback-dialog-panel")
 	feedbackCloseID  = tree.ID(page, "feedback-dialog-close")
 	feedbackCopyID   = tree.ID(page, "feedback-dialog-copy")
 	feedbackIssueID  = tree.ID(page, "feedback-dialog-issue")
@@ -77,18 +78,20 @@ func (state *model) paintFeedbackDialog(canvas *gfx.Canvas, size gfx.Size) {
 	w := min(float32(560), max(320, size.Width-40))
 	h := min(float32(390), max(260, size.Height-40))
 	box, closeShell, closed := state.beginModalShell(canvas, size, modalShellSpec{
+		PanelID:       feedbackPanelID,
 		EscapeID:      feedbackCloseID,
 		HeaderCloseID: feedbackCloseID,
+		BackdropLabel: state.tr("Feedback", "反馈"),
 		Title:         state.tr("Send Feedback & Diagnostics", "反馈问题与诊断信息"),
 		Subtitle: state.tr(
 			"Privacy-safe diagnostics: excludes all document contents, filenames, and paths. Paste directly in chat or GitHub Issues.",
 			"不含任何文件内容、文件名和本地路径，一键复制后可直接发到交流群或提交 GitHub Issue。",
 		),
-		Width:       w,
-		Height:      h,
-		BaseLayer:   4,
-		SingleLayer: true,
-		OnClose:     state.closeFeedbackDialog,
+		Width:     w,
+		Height:    h,
+		BaseLayer: 4,
+		TrapFocus: true,
+		OnClose:   state.closeFeedbackDialog,
 	})
 	if closed {
 		return

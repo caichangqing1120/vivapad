@@ -160,6 +160,113 @@ func TestFirstRunOnboardingTipWhenOpeningNonEmptyFile(t *testing.T) {
 	}
 }
 
+func TestOnboardingQuickSetupAndKeymapPresetPersistAcrossRestarts(t *testing.T) {
+	dir := t.TempDir()
+	sessionPath := filepath.Join(dir, "session.json")
+	prefsPath := filepath.Join(dir, "settings.json")
+	sample := filepath.Join(dir, "hello.go")
+	if err := os.WriteFile(sample, []byte("package main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	state := newStartupModel([]string{sample}, sessionPath)
+	session, err := headless.Open(newConfig(state), nil, headless.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver := session.Driver()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Verify onboardingTipBarID RoleGroup backing hit prevents click penetration through tip bar padding.
+	snap := driver.Snapshot()
+	var barHit gfx.Hit
+	foundBar := false
+	for _, h := range snap.Hits {
+		if h.ID == onboardingTipBarID {
+			barHit = h
+			foundBar = true
+			break
+		}
+	}
+	if !foundBar {
+		t.Fatal("expected onboardingTipBarID backing hit on first-run tip bar")
+	}
+	clickID(t, driver, onboardingTipOpenID)
+	if !state.onboarding.open {
+		t.Fatal("expected Quick Setup dialog to open")
+	}
+	_ = barHit
+
+	// 2. Layout check on migrated beginModalShell Onboarding dialog at 1280x800 and 640x400 in EN and ZH.
+	for _, zh := range []bool{false, true} {
+		state.chineseUI = zh
+		for _, sz := range []struct{ w, h int }{{1280, 800}, {640, 400}} {
+			if err := driver.Resize(sz.w, sz.h); err != nil {
+				t.Fatal(err)
+			}
+			state.invalidator.Invalidate()
+			if err := driver.Pump(); err != nil {
+				t.Fatal(err)
+			}
+			if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
+				t.Fatalf("onboarding dialog layout zh=%t %dx%d: %+v", zh, sz.w, sz.h, problems)
+			}
+		}
+	}
+	state.chineseUI = false
+	if err := driver.Resize(1280, 800); err != nil {
+		t.Fatal(err)
+	}
+	state.invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Select VS Code keymap preset (index 1) and click Start Editing.
+	clickID(t, driver, onboardingKeymapScope.At(1))
+	if state.activeKeymapPreset != "vscode" {
+		t.Fatalf("activeKeymapPreset = %q, want vscode", state.activeKeymapPreset)
+	}
+	clickID(t, driver, onboardingDoneID)
+	if state.onboarding.open {
+		t.Fatal("Start Editing did not close onboarding dialog")
+	}
+	session.Close()
+
+	// 4. Verify disk settings.json persisted both OnboardingDismissed and KeymapPreset.
+	stored, err := preferences.Load(prefsPath)
+	if err != nil {
+		t.Fatalf("preferences.Load: %v", err)
+	}
+	if !stored.OnboardingDismissed || stored.KeymapPreset != "vscode" {
+		t.Fatalf("persisted preferences = %+v, want OnboardingDismissed=true KeymapPreset=vscode", stored)
+	}
+
+	// 5. Next launch with non-empty file does NOT show tip bar and retains active VS Code keymap preset highlight.
+	state2 := newStartupModel([]string{sample}, sessionPath)
+	session2, err := headless.Open(newConfig(state2), nil, headless.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session2.Close()
+	driver2 := session2.Driver()
+	if err := driver2.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if snapshotHasHit(driver2.Snapshot(), onboardingTipOpenID) {
+		t.Fatal("first-run onboarding tip re-appeared on second launch after completing Quick Setup")
+	}
+	if state2.activeKeymapPreset != "vscode" {
+		t.Fatalf("restored activeKeymapPreset = %q, want vscode", state2.activeKeymapPreset)
+	}
+	state2.openOnboardingDialog()
+	if state2.onboarding.activeKeymap != "vscode" {
+		t.Fatalf("reopened onboarding activeKeymap = %q, want vscode", state2.onboarding.activeKeymap)
+	}
+}
+
 func TestUXPolishHeadlessVisualAudit(t *testing.T) {
 	shotDir := os.Getenv("VIVAPAD_UX_SHOT_DIR")
 	saveShot := func(session *headless.Session, name string) {

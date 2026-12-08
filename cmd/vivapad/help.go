@@ -161,12 +161,15 @@ func (state *model) paintHelp(canvas *gfx.Canvas, size gfx.Size) {
 	width := min(float32(536), size.Width-24)
 	height := min(float32(114+len(rows)*25), size.Height-24)
 	x, y := (size.Width-width)/2, (size.Height-height)/2
+	viewport := gfx.Rect{Width: size.Width, Height: size.Height}
+	canvas.SetEscapeTarget(helpCloseID)
+	canvas.PushLayer(4)
+	canvas.Fill(viewport, gfx.RGBA(0, 0, 0, 0.25))
+	canvas.HitWithOptions(dialogBackdropID, viewport, title, gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
+	canvas.PushLayer(5)
 	canvas.PushFocusScope(helpDialogID)
 	canvas.TrapFocus(helpDialogID)
 	canvas.SetInitialFocus(helpCloseID)
-	canvas.SetEscapeTarget(helpCloseID)
-	canvas.PushLayer(4)
-	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, gfx.RGBA(0, 0, 0, 0.25))
 	bounds := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	state.paintDialogSurface(canvas, bounds)
 	canvas.HitWithOptions(helpDialogID, bounds, title, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
@@ -194,6 +197,7 @@ func (state *model) paintHelp(canvas *gfx.Canvas, size gfx.Size) {
 	if button(helpCloseID, state.tr("Close", "关闭"), x+width-106) {
 		state.closeHelp()
 	}
-	canvas.PopLayer()
 	canvas.PopFocusScope()
+	canvas.PopLayer()
+	canvas.PopLayer()
 }

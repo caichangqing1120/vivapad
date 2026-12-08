@@ -66,6 +66,9 @@ func init() {
 				s.closeHexView()
 				s.invalidator.Invalidate()
 			},
+			inputTarget: func(s *model, target gfx.ID) bool {
+				return s.hexTextInput(target) != nil
+			},
 			shortcutHandler: func(s *model, event gfx.KeyEvent) gfx.EventResult {
 				return s.hexKey(event, true)
 			},
@@ -179,6 +182,9 @@ func init() {
 			blocksShortcuts: true,
 			blocksClose:     true,
 			closeAction:     func(s *model) { s.closeShortcutMapper() },
+			inputTarget: func(s *model, target gfx.ID) bool {
+				return s.mapper != nil && !s.mapper.capturing && target == mapperSearchID
+			},
 			shortcutHandler: func(s *model, event gfx.KeyEvent) gfx.EventResult {
 				return s.shortcutMapperKey(event, true)
 			},
@@ -188,6 +194,37 @@ func init() {
 					res.Handled = true
 				}
 				return res, true
+			},
+		},
+		{
+			name:     "update-prompt",
+			priority: modalPriorityOverlay,
+			active: func(s *model) bool {
+				return s.updates.downgradePrompt || (s.updates.autoPrompt && !s.otherDialogOpen() && s.menuOpen < 0)
+			},
+			blocksFocus:     false, // Checked explicitly in editorDialogOpen / editorCommandFocusBlocked.
+			blocksFileDrop:  true,
+			blocksShortcuts: true,
+			blocksClose:     true,
+			closeNotice: func(s *model) string {
+				if s.updates.downgradePrompt {
+					return s.tr("Confirm or cancel downgrade before exiting", "请先确认或取消降级后再退出")
+				}
+				return s.tr("Install or dismiss the update prompt before exiting", "请先处理更新提示后再退出")
+			},
+			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
+				if event.Key == gfx.KeyEscape && !event.Release {
+					if s.updates.downgradePrompt {
+						s.updates.downgradePrompt = false
+					} else {
+						s.updates.autoPrompt = false
+					}
+					return gfx.EventResult{Handled: true, Repaint: true}, true
+				}
+				if event.Target == editorID || event.Target == rightEditorID {
+					return gfx.EventResult{Handled: true}, true
+				}
+				return gfx.EventResult{}, true
 			},
 		},
 		{
@@ -362,8 +399,10 @@ func init() {
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
 				if event.Key == gfx.KeyEscape && !event.Release {
-					s.closeLogMergeDialog()
-					return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
+					if s.logMergeUI != nil && !s.logMergeUI.busy {
+						s.closeLogMergeDialog()
+						return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
+					}
 				}
 				return gfx.EventResult{Handled: true}, true
 			},
@@ -757,51 +796,6 @@ func init() {
 			},
 		},
 		{
-			name:            "files-dialog",
-			priority:        modalPriorityDialog,
-			active:          func(s *model) bool { return s.filesDialogOpen },
-			blocksFocus:     true,
-			blocksFileDrop:  true,
-			blocksShortcuts: true,
-			blocksClose:     false,
-			inputTarget:     func(s *model, target gfx.ID) bool { return s.filesDialogField(target) },
-			shortcutHandler: func(s *model, event gfx.KeyEvent) gfx.EventResult {
-				if s.filesDialogField(event.Target) {
-					if res, ok := s.handleSearchFieldOptionChord(event); ok {
-						return res
-					}
-					plainText := event.Key == gfx.KeyUnknown && event.Text != "" && event.Modifiers&^gfx.ModifierShift == 0
-					inputMethodToggle := event.Modifiers == gfx.ModifierControl &&
-						(event.Key == gfx.KeySpace || event.Key == gfx.KeyUnknown && event.Text == " ")
-					if plainText || inputMethodToggle {
-						return gfx.EventResult{}
-					}
-				}
-				return gfx.EventResult{Handled: true}
-			},
-			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape {
-					s.cancelFilesDialog()
-					return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
-				}
-				if event.Key == gfx.KeyEnter && s.filesDialogField(event.Target) {
-					if s.filesReplaceMode {
-						s.startReplacePreview()
-					} else {
-						s.startFileSearch()
-					}
-					return gfx.EventResult{Handled: true, Repaint: true}, true
-				}
-				if s.filesDialogField(event.Target) {
-					return gfx.EventResult{}, true
-				}
-				if event.Target == editorID || event.Target == rightEditorID {
-					return gfx.EventResult{Handled: true}, true
-				}
-				return gfx.EventResult{}, true
-			},
-		},
-		{
 			name:            "replace-confirm",
 			priority:        modalPriorityDialog,
 			active:          func(s *model) bool { return s.replaceConfirmOpen },
@@ -983,6 +977,17 @@ func (state *model) applyModalClose(desc *modalDescriptor) {
 	state.invalidator.Invalidate()
 }
 
+func isFilesDialogTarget(target gfx.ID) bool {
+	switch target {
+	case filesSheetID, filesHeaderCloseID, queryID, replacementID, filesRootID, filesPatternID,
+		filesBrowseID, filesUnicodeID, filesGB18030ID, filesWindowsID, filesRecursiveID,
+		matchCaseID, wholeWordID, regexID, searchEngineBadgeID, searchErrorHintID,
+		replacePreviewID, filesSearchID, filesCancelID:
+		return true
+	}
+	return false
+}
+
 func (state *model) dispatchModalShortcut(event gfx.KeyEvent, priority modalPriority) (gfx.EventResult, bool) {
 	for i := range modalRegistry {
 		desc := &modalRegistry[i]
@@ -997,6 +1002,38 @@ func (state *model) dispatchModalShortcut(event gfx.KeyEvent, priority modalPrio
 		}
 		return gfx.EventResult{Handled: true}, true
 	}
+	if priority == modalPriorityDialog && state.filesDialogOpen {
+		inputMethodToggle := event.Modifiers == gfx.ModifierControl &&
+			(event.Key == gfx.KeySpace || event.Key == gfx.KeyUnknown && event.Text == " ")
+		if isFilesDialogTarget(event.Target) {
+			if state.filesDialogField(event.Target) {
+				if res, ok := state.handleSearchFieldOptionChord(event); ok {
+					return res, true
+				}
+				if binding, ok := eventShortcut(event); ok {
+					cmd := findShortcut(state.shortcuts, binding)
+					orig := findShortcut(defaultShortcuts, binding)
+					if nativeEditShortcut(cmd) || nativeEditShortcut(orig) {
+						return gfx.EventResult{}, true
+					}
+					switch cmd {
+					case "Find...", "Replace...", "Find in Files...", "Replace in Files...", "Mark...", "Go to Line...":
+						return gfx.EventResult{}, false
+					}
+				}
+				plainText := event.Key == gfx.KeyUnknown && event.Text != "" && event.Modifiers&^gfx.ModifierShift == 0
+				if plainText || inputMethodToggle {
+					return gfx.EventResult{}, true
+				}
+			}
+			return gfx.EventResult{Handled: true}, true
+		}
+		if inputMethodToggle {
+			if binding, ok := eventShortcut(event); !ok || findShortcut(state.shortcuts, binding) == "" {
+				return gfx.EventResult{Handled: true}, true
+			}
+		}
+	}
 	return gfx.EventResult{}, false
 }
 
@@ -1010,6 +1047,22 @@ func (state *model) dispatchModalKey(event gfx.KeyEvent, priority modalPriority)
 			return desc.keyHandler(state, event)
 		}
 		return gfx.EventResult{Handled: true}, true
+	}
+	if priority == modalPriorityDialog && state.filesDialogOpen {
+		if state.filesDialogField(event.Target) {
+			if res, ok := state.handleSearchFieldOptionChord(event); ok {
+				return res, true
+			}
+		}
+		if event.Key != gfx.KeyEscape && state.wordCompletion == nil &&
+			(event.Target == editorID || event.Target == rightEditorID || event.Target == resultsPaneID || event.Target.Scope() == resultScope) {
+			state.filesDialogOpen = false
+			res := state.handleEditorAndDialogBodyKey(event)
+			if !state.markDialogOpen && !state.searchOpen && !state.goToOpen {
+				state.filesDialogOpen = true
+			}
+			return res, true
+		}
 	}
 	return gfx.EventResult{}, false
 }
