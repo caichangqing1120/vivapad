@@ -282,3 +282,84 @@ func TestUnregisterRemovesExplorerContextAndApplicationKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestRegisterShellRegistersPortableExecutableAndCleansLegacy(t *testing.T) {
+	prefix := fmt.Sprintf(`Software\VivaPadAssociationRegisterShellTest%d`, os.Getpid())
+	t.Cleanup(func() { deleteTreeRecursive(registry.CURRENT_USER, prefix) })
+
+	// Seed legacy .bat OpenWithProgids pollution to confirm RegisterShell cleans it.
+	seed := []entry{
+		{Path: `Software\Classes\.bat\OpenWithProgids`, Name: legacyTextProgID},
+		{Path: `Software\Classes\Applications\vivapad.exe\SupportedTypes`, Name: ".bat"},
+	}
+	if _, err := writeEntriesIfChanged(registry.CURRENT_USER, prefix, seed); err != nil {
+		t.Fatal(err)
+	}
+
+	portableExe := filepath.Join(t.TempDir(), "vivapad.exe")
+	if err := os.WriteFile(portableExe, []byte("exe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if isInstalledExecutable(portableExe) {
+		t.Fatal("precondition failed: portable executable unexpectedly detected as installed")
+	}
+
+	notified := 0
+	if err := registerShellAt(registry.CURRENT_USER, prefix, portableExe, func() error {
+		notified++
+		return nil
+	}); err != nil {
+		t.Fatalf("registerShellAt failed: %v", err)
+	}
+	if notified != 1 {
+		t.Fatalf("notify count = %d, want 1", notified)
+	}
+
+	// Second identical call should be idempotent and not notify again.
+	if err := registerShellAt(registry.CURRENT_USER, prefix, portableExe, func() error {
+		notified++
+		return nil
+	}); err != nil {
+		t.Fatalf("second registerShellAt failed: %v", err)
+	}
+	if notified != 1 {
+		t.Fatalf("second registerShellAt notified unexpectedly: count=%d", notified)
+	}
+
+	// Explorer context menu command must point to portableExe.
+	cmdKey, err := registry.OpenKey(registry.CURRENT_USER, joinRegistryPath(prefix, `Software\Classes\*\shell\VivaPad\command`), registry.QUERY_VALUE)
+	if err != nil {
+		t.Fatalf("missing explorer context menu command: %v", err)
+	}
+	gotCmd, _, err := cmdKey.GetStringValue("")
+	_ = cmdKey.Close()
+	if err != nil || gotCmd != `"`+portableExe+`" "%1"` {
+		t.Fatalf("context menu command = %q, err=%v", gotCmd, err)
+	}
+
+	// SupportedTypes must include .txt and never include blocked extensions like .bat or .ps1.
+	supKey, err := registry.OpenKey(registry.CURRENT_USER, joinRegistryPath(prefix, `Software\Classes\Applications\vivapad.exe\SupportedTypes`), registry.QUERY_VALUE)
+	if err != nil {
+		t.Fatalf("missing SupportedTypes key: %v", err)
+	}
+	defer supKey.Close()
+	if _, _, err := supKey.GetValue(".txt", nil); err != nil {
+		t.Fatalf("expected .txt in SupportedTypes: %v", err)
+	}
+	for ext := range blockedExecutableExtensions {
+		if _, _, err := supKey.GetValue(ext, nil); !errors.Is(err, registry.ErrNotExist) {
+			t.Fatalf("blocked extension %q must not exist in SupportedTypes: err=%v", ext, err)
+		}
+	}
+
+	// Legacy .bat OpenWithProgids pollution must be removed.
+	batKey, err := registry.OpenKey(registry.CURRENT_USER, joinRegistryPath(prefix, `Software\Classes\.bat\OpenWithProgids`), registry.QUERY_VALUE)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, valErr := batKey.GetValue(legacyTextProgID, nil)
+	_ = batKey.Close()
+	if !errors.Is(valErr, registry.ErrNotExist) {
+		t.Fatalf("legacy %s still present under .bat\\OpenWithProgids: err=%v", legacyTextProgID, valErr)
+	}
+}

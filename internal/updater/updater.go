@@ -29,6 +29,7 @@ type Engine struct {
 	installed    func() (string, string, error)
 	install      func(update.InstallOptions, func()) error
 	managed      func() bool
+	managedInfo  func() ManagedInfo
 }
 
 type Candidate struct {
@@ -107,12 +108,31 @@ func NewForChannel(configDir, current, installedChannel, channel, feedURL, publi
 	if err != nil {
 		return nil, err
 	}
-	return &Engine{client: client, http: httpClient, feedURL: feedURL, current: current, channel: channel, crossChannel: crossChannel, dir: filepath.Join(configDir, "updates"), installed: installedPayload, install: update.Install, managed: managedByPackageManager}, nil
+	return &Engine{client: client, http: httpClient, feedURL: feedURL, current: current, channel: channel, crossChannel: crossChannel, dir: filepath.Join(configDir, "updates"), installed: installedPayload, install: update.Install, managed: managedByPackageManager, managedInfo: detectPackageManager}, nil
+}
+
+func (engine *Engine) managedError() error {
+	if engine.managedInfo != nil {
+		if info := engine.managedInfo(); info.Managed {
+			return formatManagedExternallyError(info, update.ErrManagedExternally)
+		}
+	}
+	if engine.managed != nil && engine.managed() {
+		return update.ErrManagedExternally
+	}
+	return nil
+}
+
+func formatManagedExternallyError(info ManagedInfo, base error) error {
+	if info.Command != "" {
+		return fmt.Errorf("Use your system package manager (%s) to update VivaPad: %w", info.Command, base)
+	}
+	return fmt.Errorf("Use your system package manager to update VivaPad: %w", base)
 }
 
 func (engine *Engine) Check(ctx context.Context) (*Candidate, error) {
-	if engine.managed != nil && engine.managed() {
-		return nil, update.ErrManagedExternally
+	if err := engine.managedError(); err != nil {
+		return nil, err
 	}
 	feed, err := engine.client.Check(ctx)
 	if err != nil || feed == nil {
@@ -228,7 +248,11 @@ func (engine *Engine) Install(prepared *Prepared, quit func()) error {
 	}
 	err := engine.install(options, quit)
 	if errors.Is(err, update.ErrManagedExternally) {
-		return fmt.Errorf("Use your system package manager to update VivaPad: %w", err)
+		var info ManagedInfo
+		if engine.managedInfo != nil {
+			info = engine.managedInfo()
+		}
+		return formatManagedExternallyError(info, err)
 	}
 	return err
 }

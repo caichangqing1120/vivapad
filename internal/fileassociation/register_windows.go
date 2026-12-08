@@ -3,6 +3,7 @@ package fileassociation
 import (
 	"errors"
 	"os"
+	"strings"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -16,13 +17,38 @@ func Register() error {
 	return registerAt(registry.CURRENT_USER, "", program, notifyShellAssociationsChanged)
 }
 
+// RegisterShell explicitly registers VivaPad's Explorer context menu and
+// Applications\vivapad.exe SupportedTypes in HKCU for the current executable
+// without requiring an NSIS uninstaller alongside it (e.g. Scoop or
+// install.ps1 installs). It never writes per-extension OpenWithProgids,
+// excludes all blocked executable/script extensions, and cleans up legacy
+// pollution.
+func RegisterShell() error {
+	program, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return registerShellAt(registry.CURRENT_USER, "", program, notifyShellAssociationsChanged)
+}
+
 func registerAt(root registry.Key, prefix, program string, notify func() error) error {
+	return registerAtMode(root, prefix, program, false, notify)
+}
+
+func registerShellAt(root registry.Key, prefix, program string, notify func() error) error {
+	if strings.TrimSpace(program) == "" {
+		return errors.New("empty executable path")
+	}
+	return registerAtMode(root, prefix, program, true, notify)
+}
+
+func registerAtMode(root registry.Key, prefix, program string, force bool, notify func() error) error {
 	var errs []error
 	changed, err := cleanupLegacyAt(root, prefix)
 	if err != nil {
 		errs = append(errs, err)
 	}
-	if isInstalledExecutable(program) {
+	if force || isInstalledExecutable(program) {
 		ctxChanged, err := writeEntriesIfChanged(root, prefix, explorerContextEntries(program))
 		if err != nil {
 			errs = append(errs, err)

@@ -3,6 +3,7 @@ package fileassociation
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -102,5 +103,29 @@ func TestIsInstalledExecutableDetectsUninstaller(t *testing.T) {
 	}
 	if !isInstalledExecutable(installedExe) {
 		t.Fatal("directory containing Uninstall.exe should be treated as installed")
+	}
+}
+
+func TestBlockedExecutableExtensionsExhaustive(t *testing.T) {
+	if len(blockedExecutableExtensions) < 20 {
+		t.Fatalf("expected at least 20 blocked executable extensions, got %d", len(blockedExecutableExtensions))
+	}
+	entries := applicationEntries(`C:\Users\demo\scoop\apps\vivapad\current\vivapad.exe`)
+	for _, e := range entries[2:] {
+		if isBlockedExtension(e.Name) {
+			t.Fatalf("blocked extension %q leaked into applicationEntries", e.Name)
+		}
+	}
+}
+
+func TestNonWindowsShellRegistrationIsNoOp(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("real HKCU registration is covered by isolated registry prefix tests on Windows")
+	}
+	if err := RegisterShell(); err != nil {
+		t.Fatalf("RegisterShell() on %s = %v, want nil", runtime.GOOS, err)
+	}
+	if err := Unregister(); err != nil {
+		t.Fatalf("Unregister() on %s = %v, want nil", runtime.GOOS, err)
 	}
 }

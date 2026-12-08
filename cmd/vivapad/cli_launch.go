@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,13 +24,15 @@ type launchTarget struct {
 }
 
 type launchPlan struct {
-	targets      []launchTarget
-	tearoffDraft string
-	help         bool
-	diff         bool
-	merge        bool
-	formatJSON   bool
-	readStdin    bool
+	targets         []launchTarget
+	tearoffDraft    string
+	help            bool
+	registerShell   bool
+	unregisterShell bool
+	diff            bool
+	merge           bool
+	formatJSON      bool
+	readStdin       bool
 }
 
 func fileExistsOnDisk(path string) bool {
@@ -73,6 +76,12 @@ func parseLaunchPlan(args []string, exists func(string) bool) launchPlan {
 			case "--json", "--format":
 				plan.formatJSON = true
 				continue
+			case "--register-shell":
+				plan.registerShell = true
+				continue
+			case "--unregister-shell":
+				plan.unregisterShell = true
+				continue
 			case "-":
 				plan.readStdin = true
 				continue
@@ -81,6 +90,25 @@ func parseLaunchPlan(args []string, exists func(string) bool) launchPlan {
 		plan.targets = append(plan.targets, splitTargetLocation(arg, exists))
 	}
 	return plan
+}
+
+func runShellRegistrationCommand(plan launchPlan, registerFn, unregisterFn func() error) (bool, error) {
+	if !plan.registerShell && !plan.unregisterShell {
+		return false, nil
+	}
+	if plan.registerShell && plan.unregisterShell {
+		return true, errors.New("--register-shell and --unregister-shell cannot be used together")
+	}
+	if plan.registerShell {
+		if registerFn == nil {
+			return true, nil
+		}
+		return true, registerFn()
+	}
+	if unregisterFn == nil {
+		return true, nil
+	}
+	return true, unregisterFn()
 }
 
 func splitTargetLocation(raw string, exists func(string) bool) launchTarget {

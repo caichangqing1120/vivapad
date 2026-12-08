@@ -1,12 +1,15 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"vivapad/internal/cliinstall"
+	"vivapad/internal/fileassociation"
 )
 
 func TestParseLaunchPlanFlagsAndLineTargets(t *testing.T) {
@@ -103,5 +106,71 @@ func TestFormatCLIInstallNotice(t *testing.T) {
 	}, true, home)
 	if !strings.Contains(zhErr, "permission denied") || !strings.Contains(zhErr, "手动") {
 		t.Fatalf("unexpected error fallback notice: %q", zhErr)
+	}
+}
+
+func TestCLIShellRegistrationFlags(t *testing.T) {
+	regPlan := parseLaunchPlan([]string{"--register-shell"}, func(string) bool { return false })
+	if !regPlan.registerShell || regPlan.unregisterShell || len(regPlan.targets) != 0 {
+		t.Fatalf("unexpected --register-shell plan: %+v", regPlan)
+	}
+
+	unregPlan := parseLaunchPlan([]string{"--unregister-shell"}, func(string) bool { return false })
+	if !unregPlan.unregisterShell || unregPlan.registerShell || len(unregPlan.targets) != 0 {
+		t.Fatalf("unexpected --unregister-shell plan: %+v", unregPlan)
+	}
+
+	litPlan := parseLaunchPlan([]string{"--", "--register-shell"}, func(string) bool { return false })
+	if litPlan.registerShell || len(litPlan.targets) != 1 || litPlan.targets[0].path != "--register-shell" {
+		t.Fatalf("literal filename after -- was wrongly parsed as flag: %+v", litPlan)
+	}
+
+	var regCalls, unregCalls int
+	handled, err := runShellRegistrationCommand(regPlan, func() error {
+		regCalls++
+		return nil
+	}, func() error {
+		unregCalls++
+		return nil
+	})
+	if !handled || err != nil || regCalls != 1 || unregCalls != 0 {
+		t.Fatalf("register command = (%t, %v), reg=%d unreg=%d", handled, err, regCalls, unregCalls)
+	}
+
+	wantErr := errors.New("registry denied")
+	handled, err = runShellRegistrationCommand(unregPlan, func() error {
+		regCalls++
+		return nil
+	}, func() error {
+		unregCalls++
+		return wantErr
+	})
+	if !handled || !errors.Is(err, wantErr) || regCalls != 1 || unregCalls != 1 {
+		t.Fatalf("unregister command = (%t, %v), reg=%d unreg=%d", handled, err, regCalls, unregCalls)
+	}
+
+	bothPlan := parseLaunchPlan([]string{"--register-shell", "--unregister-shell"}, func(string) bool { return false })
+	if handled, err := runShellRegistrationCommand(bothPlan, nil, nil); !handled || err == nil {
+		t.Fatalf("conflicting shell flags = (%t, %v), want handled error", handled, err)
+	}
+
+	normalPlan := parseLaunchPlan([]string{"notes.txt"}, func(string) bool { return false })
+	if handled, err := runShellRegistrationCommand(normalPlan, nil, nil); handled || err != nil {
+		t.Fatalf("normal launch plan = (%t, %v), want (false, nil)", handled, err)
+	}
+
+	if runtime.GOOS != "windows" {
+		if handled, err := runShellRegistrationCommand(regPlan, fileassociation.RegisterShell, fileassociation.Unregister); !handled || err != nil {
+			t.Fatalf("non-Windows --register-shell = (%t, %v), want (true, nil)", handled, err)
+		}
+		if handled, err := runShellRegistrationCommand(unregPlan, fileassociation.RegisterShell, fileassociation.Unregister); !handled || err != nil {
+			t.Fatalf("non-Windows --unregister-shell = (%t, %v), want (true, nil)", handled, err)
+		}
+	}
+}
+
+func TestLaunchUsageIncludesShellFlags(t *testing.T) {
+	if !strings.Contains(launchUsage, "--register-shell") || !strings.Contains(launchUsage, "--unregister-shell") {
+		t.Fatalf("launchUsage missing shell registration flags:\n%s", launchUsage)
 	}
 }

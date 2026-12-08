@@ -56,6 +56,12 @@ func main() {
 		}
 		return
 	}
+	if handled, err := runShellRegistrationCommand(plan, fileassociation.RegisterShell, fileassociation.Unregister); handled {
+		if err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	liveColdStdin := false
 	if (plan.readStdin || (len(plan.targets) == 0 && stdinIsPiped())) && !plan.formatJSON && !independent {
 		sessionPath, _ := defaultSessionPath()
@@ -218,14 +224,17 @@ func (state *model) bindWindowModeControls(window *app.Window) {
 const launchUsage = `Usage: vivapad [options] [--] [file[:line[:col]] ...]
        vivapad --diff <left> <right>
        vivapad --merge <log1> <log2> [log3.gz ...]
+       vivapad --register-shell | --unregister-shell
        vivapad -h | --help
 
 Options:
-  --diff        Open two files side by side in Compare view
-  --merge       Merge multiple .log / .gz files into one timestamped timeline
-  --json        Pretty-print opened JSON or piped stdin
-  --new-window  Start an independent VivaPad window
-  -             Stream piped standard input into an auto-following scratch tab
+  --diff              Open two files side by side in Compare view
+  --merge             Merge multiple .log / .gz files into one timestamped timeline
+  --json              Pretty-print opened JSON or piped stdin
+  --new-window        Start an independent VivaPad window
+  --register-shell    Register Windows Explorer context menu and Open With types
+  --unregister-shell  Remove Windows Explorer context menu and Open With registration
+  -                   Stream piped standard input into an auto-following scratch tab
 
 Open files in the active VivaPad window (or start one). With no arguments,
 reopen the previous session if available. Use -- before a filename starting

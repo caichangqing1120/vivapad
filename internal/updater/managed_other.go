@@ -1,5 +1,5 @@
-//go:build !linux
+//go:build !linux && !darwin && !windows
 
 package updater
 
-func managedByPackageManager() bool { return false }
+func detectPackageManager() ManagedInfo { return ManagedInfo{} }

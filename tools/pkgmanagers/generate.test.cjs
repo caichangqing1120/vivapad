@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 
 const { generateManifests, parseSha256Sums } = require('./generate.cjs');
 const { syncPackageRepos } = require('./sync-tap.cjs');
@@ -36,8 +37,13 @@ test('generateManifests writes Cask, Scoop, Winget, install.sh, and install.ps1'
     }
 
     assert.match(outputs['vivapad.rb'], /cask "vivapad" do/);
+    assert.match(outputs['vivapad.rb'], /depends_on macos: ">= :monterey"/);
     assert.match(outputs['vivapad.rb'], /com\.apple\.quarantine/);
     assert.match(outputs['vivapad.rb'], /target: "vp"/);
+
+    // Ensure Homebrew Cask macOS requirement stays aligned with viva.toml min_system = "12.0".
+    const vivaToml = fs.readFileSync(path.resolve(__dirname, '../../viva.toml'), 'utf8');
+    assert.match(vivaToml, /min_system\s*=\s*"12\.0"/);
 
     const scoop = JSON.parse(outputs['vivapad.json']);
     assert.equal(scoop.version, version);
@@ -46,16 +52,32 @@ test('generateManifests writes Cask, Scoop, Winget, install.sh, and install.ps1'
       ['vivapad.exe', 'vivapad'],
       ['vivapad.exe', 'vp'],
     ]);
+    assert.ok(Array.isArray(scoop.post_install) && scoop.post_install.some((line) => line.includes('--register-shell')));
+    assert.ok(Array.isArray(scoop.pre_uninstall) && scoop.pre_uninstall.some((line) => line.includes('--unregister-shell')));
 
     assert.match(outputs['vivapad-winget.yaml'], /InstallerType: nullsoft/);
     assert.match(outputs['vivapad-winget.yaml'], new RegExp('4'.repeat(64)));
 
-    // One-line installers pin SHA-256 digests and remove quarantine / Zone.Identifier.
+    // One-line installers pin SHA-256 digests, remove quarantine / Zone.Identifier,
+    // install Linux .desktop entry, and handle Windows process shutdown, Start Menu, and uninstall.ps1.
     assert.match(outputs['install.sh'], /com\.apple\.quarantine/);
     assert.match(outputs['install.sh'], new RegExp('1'.repeat(64)));
     assert.match(outputs['install.sh'], new RegExp('5'.repeat(64)));
+    assert.match(outputs['install.sh'], /vivapad\.desktop/);
+    assert.match(outputs['install.sh'], /\[Desktop Entry\]/);
+    if (process.platform !== 'win32') {
+      execFileSync('sh', ['-n', path.join(dir, 'install.sh')]);
+    }
+
     assert.match(outputs['install.ps1'], /Unblock-File/);
     assert.match(outputs['install.ps1'], new RegExp('3'.repeat(64)));
+    assert.match(outputs['install.ps1'], /Get-Process -Name 'vivapad'/);
+    assert.match(outputs['install.ps1'], /CloseMainWindow/);
+    assert.match(outputs['install.ps1'], /Start Menu\\Programs/);
+    assert.match(outputs['install.ps1'], /VivaPad\.lnk/);
+    assert.match(outputs['install.ps1'], /uninstall\.ps1/);
+    assert.match(outputs['install.ps1'], /--register-shell/);
+    assert.match(outputs['install.ps1'], /--unregister-shell/);
 
     // Verify syncPackageRepos pushes Casks/vivapad.rb and bucket/vivapad.json via Contents API.
     const calls = [];

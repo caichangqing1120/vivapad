@@ -42,7 +42,7 @@ function generateHomebrewCask({ version, repo, darwinArm64Sha, darwinAmd64Sha })
   desc "Fast, lightweight cross-platform native text and log editor"
   homepage "https://github.com/${repo}"
 
-  depends_on macos: ">= :ventura"
+  depends_on macos: ">= :monterey"
 
   app "VivaPad.app"
   binary "#{appdir}/VivaPad.app/Contents/MacOS/vivapad", target: "vp"
@@ -78,6 +78,12 @@ function generateScoopManifest({ version, repo, windowsZipSha }) {
       ['vivapad.exe', 'vp'],
     ],
     shortcuts: [['vivapad.exe', 'VivaPad']],
+    post_install: [
+      'Write-Host "Tip: Run \'vivapad --register-shell\' to enable the Windows Explorer \'Edit with VivaPad\' context menu." -ForegroundColor Cyan',
+    ],
+    pre_uninstall: [
+      'if ($cmd -ne \'update\' -and (Test-Path "$dir\\vivapad.exe")) { & "$dir\\vivapad.exe" --unregister-shell }',
+    ],
     checkver: 'github',
     autoupdate: {
       architecture: {
@@ -205,7 +211,33 @@ case "$OS" in
     mkdir -p "$BIN_DIR"
     install -m 0755 "$BIN_PATH" "\${BIN_DIR}/vivapad"
     ln -sf "\${BIN_DIR}/vivapad" "\${BIN_DIR}/vp"
-    echo "Installed VivaPad v\${VERSION} to \${BIN_DIR}/vivapad (alias: vp)."
+    APPS_DIR="\${XDG_DATA_HOME:-\${HOME}/.local/share}/applications"
+    mkdir -p "$APPS_DIR"
+    ICON_NAME="accessories-text-editor"
+    ICON_SRC="$(find "\${TMP_DIR}/extracted" -type f \\( -name 'vivapad.png' -o -name 'vivapad-icon.png' \\) | head -n 1 || true)"
+    if [ -n "$ICON_SRC" ]; then
+      ICON_DIR="\${XDG_DATA_HOME:-\${HOME}/.local/share}/icons/hicolor/256x256/apps"
+      mkdir -p "$ICON_DIR"
+      install -m 0644 "$ICON_SRC" "\${ICON_DIR}/vivapad.png"
+      ICON_NAME="vivapad"
+    fi
+    cat > "\${APPS_DIR}/vivapad.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=VivaPad
+GenericName=Text Editor
+Comment=Fast, lightweight cross-platform native text and log editor
+Exec="\${BIN_DIR}/vivapad" %F
+Icon=\${ICON_NAME}
+Terminal=false
+Categories=Utility;TextEditor;Development;
+MimeType=text/plain;text/markdown;application/json;application/xml;text/csv;
+StartupWMClass=VivaPad
+EOF
+    if command -v update-desktop-database >/dev/null 2>&1; then
+      update-desktop-database "$APPS_DIR" 2>/dev/null || true
+    fi
+    echo "Installed VivaPad v\${VERSION} to \${BIN_DIR}/vivapad (alias: vp) and desktop entry \${APPS_DIR}/vivapad.desktop."
     ;;
   *)
     echo "Unsupported OS: $OS (use install.ps1 on Windows)" >&2
@@ -239,6 +271,29 @@ try {
   }
 
   $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\\VivaPad'
+  $Running = @(Get-Process -Name 'vivapad' -ErrorAction SilentlyContinue)
+  if ($Running.Count -gt 0) {
+    Write-Host "VivaPad is currently running ($($Running.Count) process(es)); requesting graceful shutdown..."
+    foreach ($Proc in $Running) {
+      try {
+        if ($Proc.MainWindowHandle -ne 0) {
+          $null = $Proc.CloseMainWindow()
+        }
+      } catch {}
+    }
+    $Deadline = (Get-Date).AddSeconds(5)
+    while ((Get-Date) -lt $Deadline) {
+      if (@(Get-Process -Name 'vivapad' -ErrorAction SilentlyContinue).Count -eq 0) { break }
+      Start-Sleep -Milliseconds 250
+    }
+    $Remaining = @(Get-Process -Name 'vivapad' -ErrorAction SilentlyContinue)
+    if ($Remaining.Count -gt 0) {
+      Write-Host "Stopping remaining VivaPad process(es)..."
+      $Remaining | Stop-Process -Force -ErrorAction SilentlyContinue
+      Start-Sleep -Milliseconds 300
+    }
+  }
+
   if (Test-Path $InstallDir) {
     Remove-Item -Path $InstallDir -Recurse -Force
   }
@@ -249,8 +304,93 @@ try {
     Unblock-File -Path $_.FullName -ErrorAction SilentlyContinue
   }
 
+  $ExePath = Join-Path $InstallDir 'vivapad.exe'
   $VpShim = Join-Path $InstallDir 'vp.cmd'
-  Set-Content -Path $VpShim -Value "@echo off` + "`r`n" + `\"%~dp0vivapad.exe\" %*` + "`r`n" + `" -Encoding ASCII
+  Set-Content -Path $VpShim -Value ("@echo off` + "`r`n" + `" + '"%~dp0vivapad.exe" %*' + "` + "`r`n" + `") -Encoding ASCII
+
+  $StartMenuDir = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs'
+  $StartMenuShortcut = Join-Path $StartMenuDir 'VivaPad.lnk'
+  try {
+    New-Item -ItemType Directory -Path $StartMenuDir -Force | Out-Null
+    $WshShell = New-Object -ComObject WScript.Shell
+    $Shortcut = $WshShell.CreateShortcut($StartMenuShortcut)
+    $Shortcut.TargetPath = $ExePath
+    $Shortcut.WorkingDirectory = $InstallDir
+    $Shortcut.IconLocation = "$ExePath,0"
+    $Shortcut.Description = 'VivaPad - Fast, lightweight cross-platform native text and log editor'
+    $Shortcut.Save()
+  } catch {
+    Write-Warning "Could not create Start Menu shortcut: $_"
+  }
+
+  try {
+    if (Test-Path $ExePath) {
+      & $ExePath --register-shell
+    }
+  } catch {
+    Write-Warning "Could not register Explorer shell integration: $_"
+  }
+
+  $UninstallScript = Join-Path $InstallDir 'uninstall.ps1'
+  $UninstallContent = @'
+# VivaPad uninstaller for Windows (PowerShell)
+$ErrorActionPreference = 'Stop'
+
+$InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\\VivaPad'
+$ExePath = Join-Path $InstallDir 'vivapad.exe'
+$StartMenuShortcut = Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs\\VivaPad.lnk'
+
+$Running = @(Get-Process -Name 'vivapad' -ErrorAction SilentlyContinue)
+if ($Running.Count -gt 0) {
+  Write-Host "Stopping running VivaPad process(es)..."
+  foreach ($Proc in $Running) {
+    try {
+      if ($Proc.MainWindowHandle -ne 0) {
+        $null = $Proc.CloseMainWindow()
+      }
+    } catch {}
+  }
+  $Deadline = (Get-Date).AddSeconds(5)
+  while ((Get-Date) -lt $Deadline) {
+    if (@(Get-Process -Name 'vivapad' -ErrorAction SilentlyContinue).Count -eq 0) { break }
+    Start-Sleep -Milliseconds 250
+  }
+  $Remaining = @(Get-Process -Name 'vivapad' -ErrorAction SilentlyContinue)
+  if ($Remaining.Count -gt 0) {
+    $Remaining | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 300
+  }
+}
+
+if (Test-Path $ExePath) {
+  try {
+    & $ExePath --unregister-shell
+  } catch {
+    Write-Warning "Could not unregister Explorer shell integration: $_"
+  }
+}
+
+if (Test-Path $StartMenuShortcut) {
+  Remove-Item -Path $StartMenuShortcut -Force -ErrorAction SilentlyContinue
+}
+
+$UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+if ($UserPath) {
+  $Parts = @($UserPath -split ';' | Where-Object { $_ -ne '' -and $_ -ne $InstallDir })
+  [Environment]::SetEnvironmentVariable('Path', ($Parts -join ';'), 'User')
+}
+
+if ((Get-Location).Path -like "$InstallDir*") {
+  Set-Location ([System.IO.Path]::GetTempPath())
+}
+
+if (Test-Path $InstallDir) {
+  Remove-Item -Path $InstallDir -Recurse -Force
+}
+
+Write-Host "Uninstalled VivaPad from $InstallDir."
+'@
+  Set-Content -Path $UninstallScript -Value $UninstallContent -Encoding UTF8
 
   $UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
   $Parts = @()
@@ -261,7 +401,7 @@ try {
     $env:Path = "$env:Path;$InstallDir"
   }
 
-  Write-Host "Installed VivaPad v$Version to $InstallDir ('vivapad' and 'vp' are ready)."
+  Write-Host "Installed VivaPad v$Version to $InstallDir ('vivapad' and 'vp' are ready; run '$UninstallScript' to uninstall)."
 } finally {
   Remove-Item -Path $TempDir -Recurse -Force -ErrorAction SilentlyContinue
 }
