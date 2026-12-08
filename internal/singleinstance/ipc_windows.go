@@ -5,6 +5,7 @@ package singleinstance
 import (
 	"bufio"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -14,14 +15,87 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
+
+const (
+	mutexAcquireTimeout = 5 * time.Second
+	mutexCloseTimeout   = 2 * time.Second
+)
+
+var errMutexTimeout = errors.New("singleinstance: timed out waiting for Windows startup mutex")
 
 func platformEndpointPath(configDir string) string {
 	return filepath.Join(configDir, "vivapad-ipc.lock")
+}
+
+func endpointMutexName(endpoint string) string {
+	normalized := strings.ToLower(filepath.Clean(endpoint))
+	sum := sha256.Sum256([]byte(normalized))
+	return fmt.Sprintf("Local\\VivaPadSingleInstance-%x", sum[:16])
+}
+
+// acquireEndpointMutex acquires a per-endpoint Win32 named mutex using
+// CreateMutexW + WaitForSingleObject to serialize probe/bind/lockfile writes
+// across concurrently launched VivaPad processes.
+//
+// The calling goroutine is pinned to its OS thread while holding the mutex
+// because Win32 mutex ownership is thread-affine.
+func acquireEndpointMutex(endpoint string, timeout time.Duration) (func(), error) {
+	namePtr, err := windows.UTF16PtrFromString(endpointMutexName(endpoint))
+	if err != nil {
+		return nil, err
+	}
+	handle, err := windows.CreateMutex(nil, false, namePtr)
+	if handle == 0 || (err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS)) {
+		if handle != 0 {
+			_ = windows.CloseHandle(handle)
+		}
+		return nil, fmt.Errorf("singleinstance: CreateMutexW failed: %w", err)
+	}
+
+	waitMS := uint32(mutexAcquireTimeout / time.Millisecond)
+	if timeout > 0 {
+		ms := timeout / time.Millisecond
+		if ms <= 0 {
+			ms = 1
+		}
+		if ms >= windows.INFINITE {
+			ms = windows.INFINITE - 1
+		}
+		waitMS = uint32(ms)
+	}
+
+	runtime.LockOSThread()
+	event, waitErr := windows.WaitForSingleObject(handle, waitMS)
+	switch event {
+	case windows.WAIT_OBJECT_0, windows.WAIT_ABANDONED:
+		var once sync.Once
+		return func() {
+			once.Do(func() {
+				_ = windows.ReleaseMutex(handle)
+				_ = windows.CloseHandle(handle)
+				runtime.UnlockOSThread()
+			})
+		}, nil
+	case uint32(windows.WAIT_TIMEOUT):
+		_ = windows.CloseHandle(handle)
+		runtime.UnlockOSThread()
+		return nil, errMutexTimeout
+	default:
+		_ = windows.CloseHandle(handle)
+		runtime.UnlockOSThread()
+		if waitErr != nil {
+			return nil, fmt.Errorf("singleinstance: WaitForSingleObject failed: %w", waitErr)
+		}
+		return nil, fmt.Errorf("singleinstance: WaitForSingleObject returned 0x%x", event)
+	}
 }
 
 // Server listens for secondary VivaPad CLI launches on loopback TCP authenticated by a private token file.
@@ -54,12 +128,39 @@ func readLockFile(endpoint string) (port string, token string, ok bool) {
 	return p, tok, true
 }
 
+func writeLockFileAtomic(endpoint, port, token string) error {
+	dir := filepath.Dir(endpoint)
+	file, err := os.CreateTemp(dir, ".vivapad-ipc-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := file.Name()
+	defer os.Remove(tmpPath)
+	if _, err := file.WriteString(port + "\n" + token + "\n"); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, endpoint)
+}
+
 // TrySend attempts to deliver req to a running VivaPad instance described by endpoint.
 func TrySend(endpoint string, req LaunchRequest) (bool, error) {
 	if endpoint == "" {
 		return false, nil
 	}
+	release, err := acquireEndpointMutex(endpoint, mutexAcquireTimeout)
+	if err != nil {
+		return false, nil
+	}
 	port, token, ok := readLockFile(endpoint)
+	release()
 	if !ok {
 		return false, nil
 	}
@@ -95,6 +196,12 @@ func Listen(endpoint string, handle func(LaunchRequest)) (*Server, error) {
 	if err := os.MkdirAll(filepath.Dir(endpoint), 0700); err != nil {
 		return nil, err
 	}
+	release, err := acquireEndpointMutex(endpoint, mutexAcquireTimeout)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	if port, _, ok := readLockFile(endpoint); ok {
 		probe, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", port), 200*time.Millisecond)
 		if err == nil {
@@ -119,13 +226,7 @@ func Listen(endpoint string, handle func(LaunchRequest)) (*Server, error) {
 		_ = ln.Close()
 		return nil, splitErr
 	}
-	tmp := endpoint + ".tmp"
-	if err := os.WriteFile(tmp, []byte(port+"\n"+token+"\n"), 0600); err != nil {
-		_ = ln.Close()
-		return nil, err
-	}
-	if err := os.Rename(tmp, endpoint); err != nil {
-		_ = os.Remove(tmp)
+	if err := writeLockFileAtomic(endpoint, port, token); err != nil {
 		_ = ln.Close()
 		return nil, err
 	}
@@ -182,7 +283,14 @@ func (s *Server) Close() error {
 	s.once.Do(func() {
 		closeErr = s.ln.Close()
 		s.wg.Wait()
-		_ = os.Remove(s.endpoint)
+		if release, err := acquireEndpointMutex(s.endpoint, mutexCloseTimeout); err == nil {
+			defer release()
+			if _, tok, ok := readLockFile(s.endpoint); !ok || tok == s.token {
+				_ = os.Remove(s.endpoint)
+			}
+		} else {
+			_ = os.Remove(s.endpoint)
+		}
 	})
 	return closeErr
 }

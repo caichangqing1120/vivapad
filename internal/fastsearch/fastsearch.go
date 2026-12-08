@@ -6,14 +6,13 @@ import (
 	"errors"
 	"io"
 	"regexp"
-	"regexp/syntax"
 	"runtime"
 	"sort"
-	"strings"
 	"sync"
 	"sync/atomic"
-	"unicode"
 	"unicode/utf8"
+
+	"vivapad/internal/searchspec"
 )
 
 const (
@@ -70,27 +69,28 @@ func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string
 		limit = 5000
 	}
 
+	specOpts := searchspec.Options{
+		MatchCase: opts.MatchCase,
+		WholeWord: opts.WholeWord,
+		Regex:     opts.Regex,
+	}
+
 	var (
 		re          *regexp.Regexp
 		foldRe      *regexp.Regexp
+		canResume   bool
 		prefilter   []byte
 		literalFold []byte
 		literalRaw  []byte
 		asciiOnly   bool
 	)
 	if opts.Regex {
-		pat := query
-		if opts.WholeWord {
-			pat = `\b(?:` + pat + `)\b`
-		}
-		if !opts.MatchCase {
-			pat = `(?i)` + pat
-		}
 		var err error
-		re, err = regexp.Compile(pat)
+		re, err = searchspec.CompileRegexp(query, specOpts)
 		if err != nil {
 			return Result{}, err
 		}
+		canResume = searchspec.RegexCanResumeOnSuffix(re)
 		if opts.MatchCase {
 			if lit := ExtractRequiredLiteral(query); len(lit) >= 2 {
 				prefilter = []byte(lit)
@@ -103,12 +103,8 @@ func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string
 			if asciiOnly {
 				literalFold = asciiLowerCopy(literalRaw)
 			}
-			pat := `(?i)` + regexp.QuoteMeta(query)
-			if opts.WholeWord {
-				pat = `(?i)\b(?:` + regexp.QuoteMeta(query) + `)\b`
-			}
 			var err error
-			foldRe, err = regexp.Compile(pat)
+			foldRe, err = searchspec.CompileRegexp(query, specOpts)
 			if err != nil {
 				return Result{}, err
 			}
@@ -185,17 +181,28 @@ func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string
 				logicalLen := int(min(int64(len(buf)), ch.end-ch.start))
 				outs[ch.idx].newlines = bytes.Count(buf[:logicalLen], []byte{'\n'})
 
+				var (
+					prevRune rune
+					hasPrev  bool
+					nextRune rune
+					hasNext  bool
+				)
+				if opts.WholeWord {
+					prevRune, hasPrev = readEdgeRuneBefore(r, ch.start)
+					nextRune, hasNext = readEdgeRuneAfter(r, ch.start+int64(len(buf)), size)
+				}
+
 				var hits []Match
 				var hitLimit bool
 				if opts.Regex {
 					if len(prefilter) > 0 && !bytes.Contains(buf, prefilter) {
 						continue
 					}
-					hits, hitLimit = scanRegexChunk(buf, logicalLen, ch.start, re, limit)
+					hits, hitLimit = scanRegexChunk(buf, logicalLen, ch.start, re, opts.WholeWord, canResume, prevRune, hasPrev, nextRune, hasNext, limit)
 				} else if !opts.MatchCase && (!asciiOnly || !isASCII(buf)) {
-					hits, hitLimit = scanRegexChunk(buf, logicalLen, ch.start, foldRe, limit)
+					hits, hitLimit = scanFoldLiteralChunk(buf, logicalLen, ch.start, foldRe, opts.WholeWord, prevRune, hasPrev, nextRune, hasNext, limit)
 				} else {
-					hits, hitLimit = scanLiteralChunk(buf, logicalLen, ch.start, literalRaw, literalFold, opts.MatchCase, opts.WholeWord, limit)
+					hits, hitLimit = scanLiteralChunk(buf, logicalLen, ch.start, literalRaw, literalFold, opts.MatchCase, opts.WholeWord, prevRune, hasPrev, nextRune, hasNext, limit)
 				}
 				outs[ch.idx].matches = hits
 				outs[ch.idx].truncated = hitLimit
@@ -254,55 +261,56 @@ func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string
 // ExtractRequiredLiteral extracts the longest fixed literal substring required by a regex
 // pattern for SIMD bytes.Index chunk prefiltering.
 func ExtractRequiredLiteral(pattern string) string {
-	parsed, err := syntax.Parse(pattern, syntax.Perl)
-	if err != nil {
-		return ""
-	}
-	parsed = parsed.Simplify()
-	return longestRequiredLiteral(parsed)
+	return searchspec.ExtractRequiredLiteral(pattern)
 }
 
-func longestRequiredLiteral(re *syntax.Regexp) string {
-	switch re.Op {
-	case syntax.OpLiteral:
-		if re.Flags&syntax.FoldCase != 0 {
-			return ""
-		}
-		return string(re.Rune)
-	case syntax.OpCapture:
-		if len(re.Sub) == 1 {
-			return longestRequiredLiteral(re.Sub[0])
-		}
-	case syntax.OpConcat:
-		best := ""
-		var run strings.Builder
-		flush := func() {
-			if run.Len() > len(best) {
-				best = run.String()
-			}
-			run.Reset()
-		}
-		for _, sub := range re.Sub {
-			if sub.Op == syntax.OpLiteral && sub.Flags&syntax.FoldCase == 0 {
-				run.WriteString(string(sub.Rune))
-				continue
-			}
-			flush()
-			if cand := longestRequiredLiteral(sub); len(cand) > len(best) {
-				best = cand
-			}
-		}
-		flush()
-		return best
-	case syntax.OpPlus:
-		if len(re.Sub) == 1 {
-			return longestRequiredLiteral(re.Sub[0])
-		}
+func readEdgeRuneBefore(r io.ReaderAt, offset int64) (rune, bool) {
+	if offset <= 0 {
+		return 0, false
 	}
-	return ""
+	n := min(offset, int64(utf8.UTFMax))
+	var tmp [utf8.UTFMax]byte
+	got, err := r.ReadAt(tmp[:n], offset-n)
+	if got <= 0 || (err != nil && !errors.Is(err, io.EOF)) {
+		return 0, false
+	}
+	rn, width := utf8.DecodeLastRune(tmp[:got])
+	return rn, width > 0
 }
 
-func scanLiteralChunk(buf []byte, logicalLen int, baseOffset int64, raw, fold []byte, matchCase, wholeWord bool, limit int) ([]Match, bool) {
+func readEdgeRuneAfter(r io.ReaderAt, offset, size int64) (rune, bool) {
+	if offset >= size {
+		return 0, false
+	}
+	n := min(size-offset, int64(utf8.UTFMax))
+	var tmp [utf8.UTFMax]byte
+	got, err := r.ReadAt(tmp[:n], offset)
+	if got <= 0 || (err != nil && !errors.Is(err, io.EOF)) {
+		return 0, false
+	}
+	rn, width := utf8.DecodeRune(tmp[:got])
+	return rn, width > 0
+}
+
+func buildMatch(buf []byte, baseOffset int64, s, e, relLine int) Match {
+	lineStart := bytes.LastIndexByte(buf[:s], '\n') + 1
+	lineEnd := bytes.IndexByte(buf[s:], '\n')
+	if lineEnd < 0 {
+		lineEnd = len(buf)
+	} else {
+		lineEnd += s
+	}
+	previewBytes := truncateUTF8Bytes(bytes.TrimSuffix(buf[lineStart:lineEnd], []byte{'\r'}), maxPreviewBytes)
+	return Match{
+		Line:    relLine,
+		Column:  utf8.RuneCount(buf[lineStart:s]) + 1,
+		Offset:  baseOffset + int64(s),
+		End:     baseOffset + int64(e),
+		Preview: string(previewBytes),
+	}
+}
+
+func scanLiteralChunk(buf []byte, logicalLen int, baseOffset int64, raw, fold []byte, matchCase, wholeWord bool, prevRune rune, hasPrev bool, nextRune rune, hasNext bool, limit int) ([]Match, bool) {
 	haystack := buf
 	needle := raw
 	if !matchCase {
@@ -327,47 +335,46 @@ func scanLiteralChunk(buf []byte, logicalLen int, baseOffset int64, raw, fold []
 			break
 		}
 		endInBuf := absInBuf + len(needle)
-		if !wholeWord || hasWordBoundaries(buf, absInBuf, endInBuf) {
-			if len(hits) >= limit {
-				truncated = true
-				break
-			}
-			relLine += bytes.Count(buf[lastLinePos:absInBuf], []byte{'\n'})
-			lineStart := bytes.LastIndexByte(buf[:absInBuf], '\n') + 1
-			lastLinePos = absInBuf
-			lineEnd := bytes.IndexByte(buf[absInBuf:], '\n')
-			if lineEnd < 0 {
-				lineEnd = len(buf)
-			} else {
-				lineEnd += absInBuf
-			}
-			previewBytes := truncateUTF8Bytes(bytes.TrimSuffix(buf[lineStart:lineEnd], []byte{'\r'}), maxPreviewBytes)
-			hits = append(hits, Match{
-				Line:    relLine,
-				Column:  utf8.RuneCount(buf[lineStart:absInBuf]) + 1,
-				Offset:  baseOffset + int64(absInBuf),
-				End:     baseOffset + int64(endInBuf),
-				Preview: string(previewBytes),
-			})
+		if wholeWord && !searchspec.IsWholeWordBytesWithContext(buf, absInBuf, endInBuf, prevRune, hasPrev, nextRune, hasNext) {
+			_, w := utf8.DecodeRune(buf[absInBuf:])
+			pos = absInBuf + max(1, w)
+			continue
 		}
+		if len(hits) >= limit {
+			truncated = true
+			break
+		}
+		relLine += bytes.Count(buf[lastLinePos:absInBuf], []byte{'\n'})
+		lastLinePos = absInBuf
+		hits = append(hits, buildMatch(buf, baseOffset, absInBuf, endInBuf, relLine))
 		pos = absInBuf + max(1, len(needle))
 	}
 	return hits, truncated
 }
 
-func scanRegexChunk(buf []byte, logicalLen int, baseOffset int64, re *regexp.Regexp, limit int) ([]Match, bool) {
-	locs := re.FindAllIndex(buf, limit+1)
-	if len(locs) == 0 {
-		return nil, false
-	}
-	hits := make([]Match, 0, min(limit, len(locs)))
+func scanFoldLiteralChunk(buf []byte, logicalLen int, baseOffset int64, foldRe *regexp.Regexp, wholeWord bool, prevRune rune, hasPrev bool, nextRune rune, hasNext bool, limit int) ([]Match, bool) {
+	var hits []Match
 	relLine := 1
 	lastPos := 0
 	truncated := false
-	for _, loc := range locs {
-		s, e := loc[0], loc[1]
+	for pos := 0; pos < logicalLen; {
+		loc := foldRe.FindIndex(buf[pos:])
+		if loc == nil {
+			break
+		}
+		s, e := pos+loc[0], pos+loc[1]
 		if s >= logicalLen {
 			break
+		}
+		if s == e {
+			_, w := utf8.DecodeRune(buf[s:])
+			pos = s + max(1, w)
+			continue
+		}
+		if wholeWord && !searchspec.IsWholeWordBytesWithContext(buf, s, e, prevRune, hasPrev, nextRune, hasNext) {
+			_, w := utf8.DecodeRune(buf[s:])
+			pos = s + max(1, w)
+			continue
 		}
 		if len(hits) >= limit {
 			truncated = true
@@ -375,21 +382,74 @@ func scanRegexChunk(buf []byte, logicalLen int, baseOffset int64, re *regexp.Reg
 		}
 		relLine += bytes.Count(buf[lastPos:s], []byte{'\n'})
 		lastPos = s
-		lineStart := bytes.LastIndexByte(buf[:s], '\n') + 1
-		lineEnd := bytes.IndexByte(buf[s:], '\n')
-		if lineEnd < 0 {
-			lineEnd = len(buf)
-		} else {
-			lineEnd += s
+		hits = append(hits, buildMatch(buf, baseOffset, s, e, relLine))
+		pos = max(e, s+1)
+	}
+	return hits, truncated
+}
+
+func scanRegexChunk(buf []byte, logicalLen int, baseOffset int64, re *regexp.Regexp, wholeWord, canResume bool, prevRune rune, hasPrev bool, nextRune rune, hasNext bool, limit int) ([]Match, bool) {
+	var hits []Match
+	relLine := 1
+	lastPos := 0
+	truncated := false
+
+	record := func(s, e int) bool {
+		if s >= logicalLen {
+			return false
 		}
-		previewBytes := truncateUTF8Bytes(bytes.TrimSuffix(buf[lineStart:lineEnd], []byte{'\r'}), maxPreviewBytes)
-		hits = append(hits, Match{
-			Line:    relLine,
-			Column:  utf8.RuneCount(buf[lineStart:s]) + 1,
-			Offset:  baseOffset + int64(s),
-			End:     baseOffset + int64(e),
-			Preview: string(previewBytes),
-		})
+		if s == e {
+			return true
+		}
+		if wholeWord && !searchspec.IsWholeWordBytesWithContext(buf, s, e, prevRune, hasPrev, nextRune, hasNext) {
+			return true
+		}
+		if len(hits) >= limit {
+			truncated = true
+			return false
+		}
+		relLine += bytes.Count(buf[lastPos:s], []byte{'\n'})
+		lastPos = s
+		hits = append(hits, buildMatch(buf, baseOffset, s, e, relLine))
+		return true
+	}
+
+	if canResume {
+		const batchSize = 256
+		for pos := 0; pos < logicalLen; {
+			n := batchSize
+			if !wholeWord {
+				n = min(batchSize, limit-len(hits)+1)
+			}
+			locs := re.FindAllIndex(buf[pos:], n)
+			if len(locs) == 0 {
+				break
+			}
+			origin := pos
+			for _, loc := range locs {
+				if !record(origin+loc[0], origin+loc[1]) {
+					return hits, truncated
+				}
+			}
+			nextPos := origin + locs[len(locs)-1][1]
+			if nextPos <= pos {
+				_, w := utf8.DecodeRune(buf[pos:])
+				nextPos = pos + max(1, w)
+			}
+			pos = nextPos
+		}
+		return hits, truncated
+	}
+
+	rawLimit := -1
+	if !wholeWord && searchspec.RegexAlwaysConsumes(re) {
+		rawLimit = limit + 1
+	}
+	locs := re.FindAllIndex(buf, rawLimit)
+	for _, loc := range locs {
+		if !record(loc[0], loc[1]) {
+			break
+		}
 	}
 	return hits, truncated
 }
@@ -420,26 +480,6 @@ func alignNextNewline(r io.ReaderAt, pos, size int64) int64 {
 		}
 	}
 	return min(size, pos+(1<<20))
-}
-
-func hasWordBoundaries(buf []byte, start, end int) bool {
-	if start > 0 {
-		r, _ := utf8.DecodeLastRune(buf[:start])
-		if isWordRune(r) {
-			return false
-		}
-	}
-	if end < len(buf) {
-		r, _ := utf8.DecodeRune(buf[end:])
-		if isWordRune(r) {
-			return false
-		}
-	}
-	return true
-}
-
-func isWordRune(r rune) bool {
-	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 func isASCII(b []byte) bool {

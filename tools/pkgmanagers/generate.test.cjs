@@ -19,8 +19,11 @@ test('generateManifests writes Cask, Scoop, Winget, install.sh, and install.ps1'
       `${'2'.repeat(64)}  vivapad-${version}-darwin-amd64.zip`,
       `${'3'.repeat(64)}  vivapad-${version}-windows-amd64.zip`,
       `${'4'.repeat(64)}  vivapad-${version}-windows-amd64-setup.exe`,
+      `${'a'.repeat(64)}  vivapad-${version}-windows-arm64.zip`,
       `${'5'.repeat(64)}  vivapad-${version}-linux-amd64.tar.gz`,
       `${'6'.repeat(64)}  vivapad_${version}_amd64.deb`,
+      `${'b'.repeat(64)}  vivapad-${version}-linux-arm64.tar.gz`,
+      `${'c'.repeat(64)}  vivapad_${version}_arm64.deb`,
       `${'7'.repeat(64)}  latest.json`,
       `${'8'.repeat(64)}  latest.json.sig`,
     ].join('\n') + '\n';
@@ -48,6 +51,9 @@ test('generateManifests writes Cask, Scoop, Winget, install.sh, and install.ps1'
     const scoop = JSON.parse(outputs['vivapad.json']);
     assert.equal(scoop.version, version);
     assert.equal(scoop.architecture['64bit'].hash, '3'.repeat(64));
+    assert.equal(scoop.architecture.arm64.hash, 'a'.repeat(64));
+    assert.match(scoop.architecture.arm64.url, /windows-arm64\.zip$/);
+    assert.match(scoop.autoupdate.architecture.arm64.url, /windows-arm64\.zip$/);
     assert.deepEqual(scoop.bin, [
       ['vivapad.exe', 'vivapad'],
       ['vivapad.exe', 'vp'],
@@ -63,6 +69,9 @@ test('generateManifests writes Cask, Scoop, Winget, install.sh, and install.ps1'
     assert.match(outputs['install.sh'], /com\.apple\.quarantine/);
     assert.match(outputs['install.sh'], new RegExp('1'.repeat(64)));
     assert.match(outputs['install.sh'], new RegExp('5'.repeat(64)));
+    assert.match(outputs['install.sh'], /aarch64\|arm64\)/);
+    assert.match(outputs['install.sh'], /linux-arm64\.tar\.gz/);
+    assert.match(outputs['install.sh'], new RegExp('b'.repeat(64)));
     assert.match(outputs['install.sh'], /vivapad\.desktop/);
     assert.match(outputs['install.sh'], /\[Desktop Entry\]/);
     if (process.platform !== 'win32') {
@@ -71,6 +80,12 @@ test('generateManifests writes Cask, Scoop, Winget, install.sh, and install.ps1'
 
     assert.match(outputs['install.ps1'], /Unblock-File/);
     assert.match(outputs['install.ps1'], new RegExp('3'.repeat(64)));
+    assert.match(outputs['install.ps1'], new RegExp('a'.repeat(64)));
+    assert.match(outputs['install.ps1'], /OSArchitecture/);
+    assert.match(outputs['install.ps1'], /'ARM64'/);
+    assert.match(outputs['install.ps1'], /'AMD64'/);
+    assert.match(outputs['install.ps1'], /windows-arm64\.zip/);
+    assert.match(outputs['install.ps1'], /windows-amd64\.zip/);
     assert.match(outputs['install.ps1'], /Get-Process -Name 'vivapad'/);
     assert.match(outputs['install.ps1'], /CloseMainWindow/);
     assert.match(outputs['install.ps1'], /Start Menu\\Programs/);
@@ -109,4 +124,26 @@ test('generateManifests writes Cask, Scoop, Winget, install.sh, and install.ps1'
 
 test('parseSha256Sums rejects malformed checksum lines', () => {
   assert.throws(() => parseSha256Sums('not-a-valid-sha256  file.zip\n'), /Invalid SHA256SUMS/);
+});
+
+test('generateManifests requires linux/arm64 and windows/arm64 digests', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vivapad-pkgmgr-missing-'));
+  try {
+    const version = '1.0.0';
+    const incomplete = [
+      `${'1'.repeat(64)}  vivapad-${version}-darwin-arm64.zip`,
+      `${'2'.repeat(64)}  vivapad-${version}-darwin-amd64.zip`,
+      `${'3'.repeat(64)}  vivapad-${version}-windows-amd64.zip`,
+      `${'4'.repeat(64)}  vivapad-${version}-windows-amd64-setup.exe`,
+      `${'5'.repeat(64)}  vivapad-${version}-linux-amd64.tar.gz`,
+      `${'6'.repeat(64)}  vivapad_${version}_amd64.deb`,
+    ].join('\n') + '\n';
+    fs.writeFileSync(path.join(dir, 'SHA256SUMS'), incomplete, 'utf8');
+    assert.throws(
+      () => generateManifests({ dir, version, repo: 'caichangqing1120/vivapad' }),
+      /windows-arm64\.zip/
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

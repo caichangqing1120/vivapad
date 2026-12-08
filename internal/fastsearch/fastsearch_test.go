@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"unicode/utf8"
+
+	"vivapad/internal/searchspec"
 )
 
 func TestSearchReaderAtBoundaryOverlapAndPrefilter(t *testing.T) {
@@ -99,5 +102,94 @@ func TestSearchReaderAtUnicodeFoldEarlyCutoffAndCancel(t *testing.T) {
 	cancel()
 	if _, err := SearchReaderAt(cctx, bytes.NewReader(dense), int64(len(dense)), "hit", Options{}, nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestSearchReaderAtWholeWordParityWithDocumentSearch(t *testing.T) {
+	corpus := strings.Join([]string{
+		"这是测试文本 这是 测试 文本 foo(测试) 测试_后缀",
+		"foo foo_bar _foo foo123 (foo) foo-bar 中文foo foo中文 FOO",
+		"a==b == === !== ==c",
+		"cafe\u0301 cafe (cafe) Key Key_token (KEY)",
+		"xa b a b a",
+		"alpha_beta beta (beta) βeta 测试beta",
+	}, "\n") + "\n"
+
+	cases := []struct {
+		name      string
+		query     string
+		matchCase bool
+		regex     bool
+	}{
+		{"CJK literal case-sensitive", "测试", true, false},
+		{"CJK literal case-insensitive", "测试", false, false},
+		{"CJK regex", "测试", true, true},
+		{"English+underscore literal case-sensitive", "foo", true, false},
+		{"English+underscore literal case-insensitive", "foo", false, false},
+		{"English regex", "foo", false, true},
+		{"Punctuation literal", "==", true, false},
+		{"Punctuation regex", "==", true, true},
+		{"Combining mark boundary", "cafe", true, false},
+		{"Unicode Kelvin fold", "key", false, false},
+		{"Overlapping multi-word literal", "a b a", true, false},
+		{"Greek/CJK neighbor boundary", "beta", true, false},
+		{"Anchored regex whole word", `(?m)^foo`, true, true},
+	}
+
+	data := []byte(corpus)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			docSpans, err := searchspec.FindAllString(corpus, tc.query, searchspec.Options{
+				MatchCase: tc.matchCase,
+				WholeWord: true,
+				Regex:     tc.regex,
+			})
+			if err != nil {
+				t.Fatalf("searchspec.FindAllString: %v", err)
+			}
+			var want [][2]int64
+			for _, sp := range docSpans {
+				want = append(want, [2]int64{int64(sp.Start), int64(sp.End)})
+			}
+
+			// Test across multiple small chunk sizes to exercise cross-chunk whole-word edges.
+			for _, chunkBytes := range []int64{0, 17, 32, 64} {
+				res, err := SearchReaderAt(context.Background(), bytes.NewReader(data), int64(len(data)), tc.query, Options{
+					MatchCase:  tc.matchCase,
+					WholeWord:  true,
+					Regex:      tc.regex,
+					ChunkBytes: chunkBytes,
+					Workers:    4,
+				}, nil)
+				if err != nil {
+					t.Fatalf("SearchReaderAt(chunk=%d): %v", chunkBytes, err)
+				}
+				var got [][2]int64
+				for _, m := range res.Matches {
+					got = append(got, [2]int64{m.Offset, m.End})
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("chunk=%d mismatch:\n got=%v\nwant=%v", chunkBytes, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestSearchReaderAtWholeWordRegexRejectedBeforeLimit(t *testing.T) {
+	// Many non-whole-word occurrences followed by valid whole-word hits must not be cut off by limit.
+	text := strings.Repeat("foobar ", 50) + "foo " + strings.Repeat("barfoo ", 50) + "foo\n"
+	data := []byte(text)
+	res, err := SearchReaderAt(context.Background(), bytes.NewReader(data), int64(len(data)), "foo", Options{
+		MatchCase:  true,
+		WholeWord:  true,
+		Regex:      true,
+		MaxMatches: 2,
+	}, nil)
+	if err != nil {
+		t.Fatalf("SearchReaderAt: %v", err)
+	}
+	if len(res.Matches) != 2 || res.Truncated {
+		t.Fatalf("got %d matches (truncated=%v), want 2 non-truncated: %+v", len(res.Matches), res.Truncated, res.Matches)
 	}
 }

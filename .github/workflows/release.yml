@@ -60,7 +60,9 @@ jobs:
           - {runner: macos-15, target: darwin, arch: arm64}
           - {runner: macos-15-intel, target: darwin, arch: amd64}
           - {runner: windows-latest, target: windows, arch: amd64}
+          - {runner: windows-latest, target: windows, arch: arm64}
           - {runner: ubuntu-24.04, target: linux, arch: amd64}
+          - {runner: ubuntu-24.04, target: linux, arch: arm64}
     defaults:
       run:
         shell: bash
@@ -73,7 +75,7 @@ jobs:
           go-version-file: go.mod
       - run: node tools/github/check-public-files.cjs
       - name: Locate or install NSIS
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.arch == 'amd64'
         shell: pwsh
         run: |
           if (Get-Command makensis -ErrorAction SilentlyContinue) { exit 0 }
@@ -163,8 +165,12 @@ jobs:
             if [[ -n "$WINDOWS_CERTIFICATE" ]]; then
               go tool viva sign --target windows --program build/release/vivapad.exe
             fi
+            win_formats=zip
+            if [[ "$BUILD_ARCH" == amd64 ]]; then
+              win_formats=nsis,zip
+            fi
             go tool viva package -C build/release/config --target windows --arch "$BUILD_ARCH" \
-              --format nsis,zip --program build/release/vivapad.exe -o build/release/packages
+              --format "$win_formats" --program build/release/vivapad.exe -o build/release/packages
             unzip -t build/release/packages/*.zip
           else
             go tool viva package -C build/release/config --target linux --arch "$BUILD_ARCH" \
@@ -200,7 +206,7 @@ jobs:
           pattern: release-*
           path: build/release/current
           merge-multiple: true
-      - name: Verify four target packages and stable feed signature
+      - name: Verify six target packages and stable feed signature
         env:
           VIVA_UPDATE_KEY: ${{ secrets.VIVA_UPDATE_KEY }}
           VIVAPAD_UPDATE_PUBLIC_KEY: ${{ vars.VIVAPAD_UPDATE_PUBLIC_KEY }}
@@ -212,17 +218,20 @@ jobs:
             "vivapad-$version-darwin-amd64.zip" \
             "vivapad-$version-windows-amd64.zip" \
             "vivapad-$version-windows-amd64-setup.exe" \
+            "vivapad-$version-windows-arm64.zip" \
             "vivapad-$version-linux-amd64.tar.gz" \
-            "vivapad_${version}_amd64.deb"; do
+            "vivapad_${version}_amd64.deb" \
+            "vivapad-$version-linux-arm64.tar.gz" \
+            "vivapad_${version}_arm64.deb"; do
             test -s "$current/$asset"
           done
-          test "$(find "$current" -maxdepth 1 -type f | wc -l | tr -d ' ')" -eq 6
+          test "$(find "$current" -maxdepth 1 -type f | wc -l | tr -d ' ')" -eq 9
           bash scripts/build-update-feed.sh "$current" "$version" \
             "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE_TAG"
           node - "$current/latest.json" "$version" <<'NODE'
           const fs = require('node:fs');
           const feed = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
-          const targets = ['darwin/arm64', 'darwin/amd64', 'windows/amd64', 'linux/amd64'];
+          const targets = ['darwin/arm64', 'darwin/amd64', 'windows/amd64', 'windows/arm64', 'linux/amd64', 'linux/arm64'];
           if (feed.channel !== 'stable' || feed.latest.version !== process.argv[3]) throw Error('wrong stable feed');
           for (const target of targets) {
             const [os, arch] = target.split('/');
@@ -303,10 +312,24 @@ jobs:
           done
           wait
 
+          version=${GITHUB_REF_NAME#v}
+          for asset in \
+            "vivapad-$version-darwin-arm64.zip" \
+            "vivapad-$version-darwin-amd64.zip" \
+            "vivapad-$version-windows-amd64.zip" \
+            "vivapad-$version-windows-amd64-setup.exe" \
+            "vivapad-$version-windows-arm64.zip" \
+            "vivapad-$version-linux-amd64.tar.gz" \
+            "vivapad_${version}_amd64.deb" \
+            "vivapad-$version-linux-arm64.tar.gz" \
+            "vivapad_${version}_arm64.deb"; do
+            test -s "$current/$asset"
+          done
+
           sources=()
           for prior_tag in "${selected_tags[@]}"; do
             old=${prior_tag#v}
-            for target in darwin/arm64 darwin/amd64 windows/amd64 linux/amd64; do
+            for target in darwin/arm64 darwin/amd64 windows/amd64 windows/arm64 linux/amd64 linux/arm64; do
               ext=zip
               [[ "$target" != linux/* ]] || ext=tar.gz
               asset="vivapad-$old-${target/\//-}.$ext"
@@ -315,10 +338,20 @@ jobs:
               fi
             done
           done
-          bash scripts/build-update-feed.sh "$current" "${GITHUB_REF_NAME#v}" \
+          bash scripts/build-update-feed.sh "$current" "$version" \
             "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" "${sources[@]}"
+          node - "$current/latest.json" "$version" <<'NODE'
+          const fs = require('node:fs');
+          const feed = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          const targets = ['darwin/arm64', 'darwin/amd64', 'windows/amd64', 'windows/arm64', 'linux/amd64', 'linux/arm64'];
+          if (feed.channel !== 'stable' || feed.latest.version !== process.argv[3]) throw Error('wrong stable feed');
+          for (const target of targets) {
+            const [os, arch] = target.split('/');
+            if (!feed.latest.assets.some(asset => asset.os === os && asset.arch === arch)) throw Error(`missing ${target}`);
+          }
+          NODE
           (cd "$current" && sha256sum --check SHA256SUMS)
-          node tools/pkgmanagers/generate.cjs --dir "$current" --version "${GITHUB_REF_NAME#v}" --repo "$GITHUB_REPOSITORY"
+          node tools/pkgmanagers/generate.cjs --dir "$current" --version "$version" --repo "$GITHUB_REPOSITORY"
       - name: Publish immutable release assets
         env:
           GH_TOKEN: ${{ github.token }}

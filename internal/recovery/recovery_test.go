@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"vivapad/internal/document"
 )
@@ -336,6 +337,176 @@ func TestLoadExistingDistinguishesMissingEmptyAndCorrupt(t *testing.T) {
 	}
 	if _, exists, err := LoadExisting(path); !exists || err == nil {
 		t.Fatalf("corrupt recovery = (exists=%v, err=%v), want exists=true and error", exists, err)
+	}
+}
+
+func TestShardedRecoveryMigratesLegacyV9AndClearsTabsDir(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "recovery.json")
+	legacyV9 := `{"version":9,"active":1,"tabs":[{"name":"new 1","content":"alpha","tab_color":2},{"name":"new 2","content":"beta","pinned":true}]}`
+	if err := os.WriteFile(path, []byte(legacyV9), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil || len(loaded.Tabs) != 2 || loaded.Active != 1 || loaded.Tabs[0].TabColor != 2 || !loaded.Tabs[1].Pinned {
+		t.Fatalf("legacy v9 load = %+v, %v", loaded, err)
+	}
+
+	// Next Save upgrades seamlessly to v10 manifest + tabs/<id>.json shards.
+	if err := Save(path, loaded); err != nil {
+		t.Fatal(err)
+	}
+	rawManifest, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest diskManifest
+	if err := json.Unmarshal(rawManifest, &manifest); err != nil || manifest.Version != version || len(manifest.Shards) != 2 {
+		t.Fatalf("upgraded manifest = %+v, %v", manifest, err)
+	}
+	tabsDir := filepath.Join(dir, "tabs")
+	entries, err := os.ReadDir(tabsDir)
+	if err != nil || len(entries) != 2 {
+		t.Fatalf("tabs shard dir entries = %v, %v", entries, err)
+	}
+	reloaded, err := Load(path)
+	if err != nil || !reflect.DeepEqual(reloaded, loaded) {
+		t.Fatalf("reloaded sharded state = %+v, %v", reloaded, err)
+	}
+
+	// Clear must remove both manifest and tabs/ directory.
+	if err := Clear(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("manifest still exists after Clear: %v", err)
+	}
+	if _, err := os.Stat(tabsDir); !os.IsNotExist(err) {
+		t.Fatalf("tabs dir still exists after Clear: %v", err)
+	}
+}
+
+func TestShardedRecoveryIncrementalDirtyTabWriteAndPrune(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "recovery.json")
+	tabsDir := filepath.Join(dir, "tabs")
+
+	initial := State{
+		Active: 0,
+		Tabs: []Tab{
+			{Name: "unchanged.txt", Content: "stable content"},
+			{Name: "dirty.txt", Content: "version 1"},
+		},
+	}
+	if err := Save(path, initial); err != nil {
+		t.Fatal(err)
+	}
+	raw1, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m1 diskManifest
+	if err := json.Unmarshal(raw1, &m1); err != nil || len(m1.Shards) != 2 {
+		t.Fatalf("initial manifest = %+v, %v", m1, err)
+	}
+	unchangedShardPath := filepath.Join(tabsDir, m1.Shards[0].ID+".json")
+	oldDirtyShardPath := filepath.Join(tabsDir, m1.Shards[1].ID+".json")
+
+	// Backdate both shards so any rewrite would change ModTime noticeably.
+	past := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
+	if err := os.Chtimes(unchangedShardPath, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(oldDirtyShardPath, past, past); err != nil {
+		t.Fatal(err)
+	}
+
+	// Mutate only tab 1; tab 0 must NOT be rewritten.
+	updated := State{
+		Active: 1,
+		Tabs: []Tab{
+			initial.Tabs[0],
+			{Name: "dirty.txt", Content: "version 2 updated"},
+		},
+	}
+	if err := Save(path, updated); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(unchangedShardPath)
+	if err != nil {
+		t.Fatalf("unchanged shard disappeared: %v", err)
+	}
+	if !info.ModTime().Equal(past) {
+		t.Fatalf("unchanged tab shard was rewritten: modtime=%v, want %v", info.ModTime(), past)
+	}
+	if _, err := os.Stat(oldDirtyShardPath); !os.IsNotExist(err) {
+		t.Fatalf("orphaned shard was not pruned: %v", err)
+	}
+	got, err := Load(path)
+	if err != nil || !reflect.DeepEqual(got, updated) {
+		t.Fatalf("incremental load = %+v, %v", got, err)
+	}
+}
+
+func TestShardedRecoveryAllowsTotalAbove32MiBAndSkipsSingleOversizedTab(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "recovery.json")
+
+	// 3 tabs x 14 MiB = 42 MiB total (> 32 MiB global), each <= 32 MiB per-tab limit.
+	chunk := strings.Repeat("a", 14<<20)
+	multi := State{
+		Active: 2,
+		Tabs: []Tab{
+			{Name: "tab1.log", Content: chunk},
+			{Name: "tab2.log", Content: chunk + "b"},
+			{Name: "tab3.log", Content: chunk + "c"},
+		},
+	}
+	if err := Save(path, multi); err != nil {
+		t.Fatalf("multi-tab >32 MiB Save failed: %v", err)
+	}
+	loaded, err := Load(path)
+	if err != nil || len(loaded.Tabs) != 3 || loaded.Active != 2 || len(loaded.Tabs[2].Content) != len(chunk)+1 {
+		t.Fatalf("multi-tab >32 MiB Load mismatch: len=%d active=%d err=%v", len(loaded.Tabs), loaded.Active, err)
+	}
+
+	// Single oversized tab (>32 MiB) is skipped while sibling tabs are safely persisted.
+	mixed := State{
+		Active: 2,
+		Tabs: []Tab{
+			{Name: "keep1.txt", Content: "keep one"},
+			{Name: "huge.log", Content: strings.Repeat("z", 33<<20)},
+			{Name: "keep2.txt", Content: "keep two"},
+		},
+	}
+	if err := Save(path, mixed); err != nil {
+		t.Fatalf("mixed Save with one oversized tab failed: %v", err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("mixed Load failed: %v", err)
+	}
+	want := State{
+		Active: 1,
+		Tabs: []Tab{
+			{Name: "keep1.txt", Content: "keep one"},
+			{Name: "keep2.txt", Content: "keep two"},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("mixed recovery = %+v, want %+v", got, want)
+	}
+
+	// Reject unsupported future version and path traversal shard IDs.
+	for _, corrupt := range []string{
+		`{"version":11,"active":-1,"shards":[]}`,
+		`{"version":10,"active":0,"shards":[{"id":"../escape","size":10}]}`,
+	} {
+		if err := os.WriteFile(path, []byte(corrupt), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err == nil {
+			t.Fatalf("accepted corrupt manifest %s", corrupt)
+		}
 	}
 }
 

@@ -61,18 +61,33 @@ end
 `;
 }
 
-function generateScoopManifest({ version, repo, windowsZipSha }) {
+function generateScoopManifest({ version, repo, windowsZipSha, windowsArm64ZipSha }) {
+  const architecture = {
+    '64bit': {
+      url: `https://github.com/${repo}/releases/download/v${version}/vivapad-${version}-windows-amd64.zip`,
+      hash: windowsZipSha,
+    },
+  };
+  const autoupdateArch = {
+    '64bit': {
+      url: `https://github.com/${repo}/releases/download/v$version/vivapad-$version-windows-amd64.zip`,
+    },
+  };
+  if (windowsArm64ZipSha) {
+    architecture.arm64 = {
+      url: `https://github.com/${repo}/releases/download/v${version}/vivapad-${version}-windows-arm64.zip`,
+      hash: windowsArm64ZipSha,
+    };
+    autoupdateArch.arm64 = {
+      url: `https://github.com/${repo}/releases/download/v$version/vivapad-$version-windows-arm64.zip`,
+    };
+  }
   const manifest = {
     version,
     description: 'Fast, lightweight cross-platform native text and log editor',
     homepage: `https://github.com/${repo}`,
     license: 'Apache-2.0',
-    architecture: {
-      '64bit': {
-        url: `https://github.com/${repo}/releases/download/v${version}/vivapad-${version}-windows-amd64.zip`,
-        hash: windowsZipSha,
-      },
-    },
+    architecture,
     bin: [
       ['vivapad.exe', 'vivapad'],
       ['vivapad.exe', 'vp'],
@@ -86,11 +101,7 @@ function generateScoopManifest({ version, repo, windowsZipSha }) {
     ],
     checkver: 'github',
     autoupdate: {
-      architecture: {
-        '64bit': {
-          url: `https://github.com/${repo}/releases/download/v$version/vivapad-$version-windows-amd64.zip`,
-        },
-      },
+      architecture: autoupdateArch,
     },
   };
   return JSON.stringify(manifest, null, 2) + '\n';
@@ -120,7 +131,7 @@ ManifestVersion: 1.6.0
 `;
 }
 
-function generateInstallSh({ version, repo, darwinArm64Sha, darwinAmd64Sha, linuxTarSha }) {
+function generateInstallSh({ version, repo, darwinArm64Sha, darwinAmd64Sha, linuxTarSha, linuxArm64TarSha }) {
   return `#!/bin/sh
 # VivaPad v${version} one-line certificate-free installer (macOS & Linux)
 set -eu
@@ -192,6 +203,10 @@ case "$OS" in
         ASSET="vivapad-\${VERSION}-linux-amd64.tar.gz"
         EXPECTED_SHA="${linuxTarSha}"
         ;;
+      aarch64|arm64)
+        ASSET="vivapad-\${VERSION}-linux-arm64.tar.gz"
+        EXPECTED_SHA="${linuxArm64TarSha}"
+        ;;
       *)
         echo "Unsupported Linux architecture: $ARCH" >&2
         exit 1
@@ -247,14 +262,32 @@ esac
 `;
 }
 
-function generateInstallPs1({ version, repo, windowsZipSha }) {
+function generateInstallPs1({ version, repo, windowsZipSha, windowsArm64ZipSha }) {
   return `# VivaPad v${version} one-line certificate-free installer for Windows (PowerShell)
 $ErrorActionPreference = 'Stop'
 
 $Version = '${version}'
 $Repo = '${repo}'
-$Asset = "vivapad-$Version-windows-amd64.zip"
-$ExpectedSha = '${windowsZipSha}'
+$Arch = ''
+try {
+  $Arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+} catch {}
+if (-not $Arch) {
+  $Arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+}
+switch ($Arch.ToUpperInvariant()) {
+  'ARM64' {
+    $Asset = "vivapad-$Version-windows-arm64.zip"
+    $ExpectedSha = '${windowsArm64ZipSha}'
+  }
+  { $_ -in @('X64', 'AMD64') } {
+    $Asset = "vivapad-$Version-windows-amd64.zip"
+    $ExpectedSha = '${windowsZipSha}'
+  }
+  default {
+    throw "Unsupported Windows architecture: $Arch"
+  }
+}
 $Url = "https://github.com/$Repo/releases/download/v$Version/$Asset"
 
 $TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("vivapad-install-" + [System.Guid]::NewGuid().ToString('N'))
@@ -422,15 +455,18 @@ function generateManifests({ dir, version, repo }) {
   const darwinAmd64Sha = requireDigest(sums, `vivapad-${version}-darwin-amd64.zip`);
   const windowsZipSha = requireDigest(sums, `vivapad-${version}-windows-amd64.zip`);
   const windowsSetupSha = requireDigest(sums, `vivapad-${version}-windows-amd64-setup.exe`);
+  const windowsArm64ZipSha = requireDigest(sums, `vivapad-${version}-windows-arm64.zip`);
   const linuxTarSha = requireDigest(sums, `vivapad-${version}-linux-amd64.tar.gz`);
   requireDigest(sums, `vivapad_${version}_amd64.deb`);
+  const linuxArm64TarSha = requireDigest(sums, `vivapad-${version}-linux-arm64.tar.gz`);
+  requireDigest(sums, `vivapad_${version}_arm64.deb`);
 
   const outputs = {
     'vivapad.rb': generateHomebrewCask({ version, repo, darwinArm64Sha, darwinAmd64Sha }),
-    'vivapad.json': generateScoopManifest({ version, repo, windowsZipSha }),
+    'vivapad.json': generateScoopManifest({ version, repo, windowsZipSha, windowsArm64ZipSha }),
     'vivapad-winget.yaml': generateWingetManifest({ version, repo, windowsSetupSha }),
-    'install.sh': generateInstallSh({ version, repo, darwinArm64Sha, darwinAmd64Sha, linuxTarSha }),
-    'install.ps1': generateInstallPs1({ version, repo, windowsZipSha }),
+    'install.sh': generateInstallSh({ version, repo, darwinArm64Sha, darwinAmd64Sha, linuxTarSha, linuxArm64TarSha }),
+    'install.ps1': generateInstallPs1({ version, repo, windowsZipSha, windowsArm64ZipSha }),
   };
 
   for (const [filename, content] of Object.entries(outputs)) {
