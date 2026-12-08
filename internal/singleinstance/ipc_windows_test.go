@@ -32,12 +32,12 @@ func TestWindowsNamedMutexSerializesConcurrentListen(t *testing.T) {
 	const workers = 12
 	start := make(chan struct{})
 	var (
-		wg         sync.WaitGroup
-		winners    atomic.Int32
-		already    atomic.Int32
-		otherErrs  atomic.Int32
-		winnerMu   sync.Mutex
-		winnerSrv  *Server
+		wg        sync.WaitGroup
+		winners   atomic.Int32
+		already   atomic.Int32
+		otherErrs atomic.Int32
+		winnerMu  sync.Mutex
+		winnerSrv *Server
 	)
 
 	for i := 0; i < workers; i++ {

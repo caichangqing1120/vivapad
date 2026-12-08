@@ -38,21 +38,21 @@ type Document struct {
 	savedDisk        []byte
 	savedDiskLen     int64
 	savedDigest      string
-	savedNewline  string
-	savedEncoding Encoding
-	savedEOL      string
-	formatHistory *formatHistory
-	newline       string
-	encoding      Encoding
-	recovered     bool
-	eolEditor     *text.Editor
-	eolRevision   uint64
-	eolCacheValid bool
-	eolCacheEOL   string
-	eolUniform    bool
-	eolLabels     []byte
-	eolCache      []string
-	uniformEOL    bool
+	savedNewline     string
+	savedEncoding    Encoding
+	savedEOL         string
+	formatHistory    *formatHistory
+	newline          string
+	encoding         Encoding
+	recovered        bool
+	eolEditor        *text.Editor
+	eolRevision      uint64
+	eolCacheValid    bool
+	eolCacheEOL      string
+	eolUniform       bool
+	eolLabels        []byte
+	eolCache         []string
+	uniformEOL       bool
 
 	savedMatchValid  bool
 	savedMatchEditor *text.Editor

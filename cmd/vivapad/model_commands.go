@@ -36,14 +36,14 @@ var largePreeditCancelCommands = map[string]bool{
 // changeHistoryNoticeCommands own their status notice so bookmark sync does not
 // overwrite success, refusal, or unavailable messages.
 var changeHistoryNoticeCommands = map[string]bool{
-	"Clear Change History":       true,
-	"Next Change":                true,
-	"Previous Change":            true,
-	"Change History":             true,
-	"Change History: Margin":     true,
-	"Change History: Indicator":  true,
-	"Change History: Both":       true,
-	"Change History: Off":        true,
+	"Clear Change History":      true,
+	"Next Change":               true,
+	"Previous Change":           true,
+	"Change History":            true,
+	"Change History: Margin":    true,
+	"Change History: Indicator": true,
+	"Change History: Both":      true,
+	"Change History: Off":       true,
 }
 
 func (state *model) resolveCommandSpec(command string) (string, workbench.CommandSpec, bool) {

@@ -210,11 +210,11 @@ func (state *model) abortPaintFrame() {
 }
 
 // endPaintFrame runs after state.paint() has completely returned.
-// - In a click/pointer event pass, maintenance is queued onto canvas.AfterPaint
-//   behind any deferred click actions so it executes once the event pass exits.
-// - In a normal paint pass, any queued actions drain first; then maintenance
-//   runs outside paint() if not already satisfied by the preceding handleWake()
-//   and not suppressed by throttling.
+//   - In a click/pointer event pass, maintenance is queued onto canvas.AfterPaint
+//     behind any deferred click actions so it executes once the event pass exits.
+//   - In a normal paint pass, any queued actions drain first; then maintenance
+//     runs outside paint() if not already satisfied by the preceding handleWake()
+//     and not suppressed by throttling.
 func (state *model) endPaintFrame(canvas *gfx.Canvas) {
 	if state == nil {
 		return

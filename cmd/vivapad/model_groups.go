@@ -666,16 +666,16 @@ type modelEditorAuxState struct {
 	closingDivider          float32
 	closingAccepted         bool
 	recoveredDocCount       int
-	asyncFoldCache map[*document.Document]*asyncFoldEntry
+	asyncFoldCache          map[*document.Document]*asyncFoldEntry
 	workbenchHostState
 	editorLineHeight float32
-	logTimelineMode         bool
-	savedLogRuleSets        []logfilter.RuleSet
-	logMergeUI              *logMergeDialogState
-	mergedTempFiles         []string
-	liveStreams             map[string]*document.Document
-	streamDocs              map[*document.Document]bool
-	csvStatsPending         chan string
-	csvStatsTitle           string
-	sharePackUI             sharePackDialogState
+	logTimelineMode  bool
+	savedLogRuleSets []logfilter.RuleSet
+	logMergeUI       *logMergeDialogState
+	mergedTempFiles  []string
+	liveStreams      map[string]*document.Document
+	streamDocs       map[*document.Document]bool
+	csvStatsPending  chan string
+	csvStatsTitle    string
+	sharePackUI      sharePackDialogState
 }

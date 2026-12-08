@@ -34,12 +34,12 @@ type stickyScrollCacheEntry struct {
 }
 
 type stickyScrollCacheState struct {
-	mu           sync.Mutex
-	entries      map[*document.Document]stickyScrollCacheEntry
-	scopeHits    uint64
-	scopeMisses  uint64
-	lineHits     uint64
-	lineMisses   uint64
+	mu          sync.Mutex
+	entries     map[*document.Document]stickyScrollCacheEntry
+	scopeHits   uint64
+	scopeMisses uint64
+	lineHits    uint64
+	lineMisses  uint64
 }
 
 var stickyScrollCache stickyScrollCacheState

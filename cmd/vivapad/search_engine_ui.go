@@ -13,18 +13,18 @@ import (
 var replaceLivePreviewID = tree.ID(page, "replace-live-preview")
 
 type searchEngineCache struct {
-	doc           *document.Document
-	editor        *text.Editor
-	value         string
-	revision      uint64
-	query         string
-	replacement   string
-	selStart      int
-	options       document.SearchOptions
-	light         bool
-	large         bool
-	engine        string
-	err           error
+	doc              *document.Document
+	editor           *text.Editor
+	value            string
+	revision         uint64
+	query            string
+	replacement      string
+	selStart         int
+	options          document.SearchOptions
+	light            bool
+	large            bool
+	engine           string
+	err              error
 	previewBefore    string
 	previewAfter     string
 	previewOK        bool
