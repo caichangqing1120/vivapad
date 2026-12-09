@@ -1,0 +1,63 @@
+# Mirrors or repairs a specific GitHub Release and all its assets on CNB
+# Releases (https://cnb.cool/caichangqing1120/vivapad/-/releases). Assets that
+# already exist on CNB are skipped automatically so reruns are idempotent.
+name: Mirror release to CNB
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to mirror, e.g. v1.1.3
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cnb-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    name: Copy the release to CNB
+    if: github.repository == 'caichangqing1120/vivapad'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Copy the release to CNB
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          CNB_UPLOAD_CONCURRENCY: '3'
+        run: |
+          set +x
+          set -euo pipefail
+          if [ -z "$CNB_TOKEN" ]; then
+            echo "::error::CNB_TOKEN is not set: add a CNB access token with write access to caichangqing1120/vivapad as a repository secret"
+            exit 1
+          fi
+          [[ "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]
+          git remote add cnb "https://cnb:${CNB_TOKEN}@cnb.cool/caichangqing1120/vivapad.git"
+          git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          git push cnb --force "refs/tags/$TAG:refs/tags/$TAG"
+          dir="$RUNNER_TEMP/cnb"
+          mkdir -p "$dir/assets"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --json tagName,name,body,targetCommitish,isPrerelease > "$dir/release.json"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$dir/assets"
+          latest_tag="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName || true)"
+          extra=()
+          if [ -n "$latest_tag" ] && [ "$TAG" = "$latest_tag" ]; then
+            extra=(--make-latest)
+          fi
+          node tools/github/sync-cnb-release.cjs \
+            --github-release "$dir/release.json" \
+            --assets-dir "$dir/assets" \
+            "${extra[@]}"

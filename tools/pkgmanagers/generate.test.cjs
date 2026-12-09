@@ -2,12 +2,14 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn, spawnSync } = require('node:child_process');
 
-const { generateManifests, parseSha256Sums } = require('./generate.cjs');
+const { generateManifests, parseCliArgs, parseSha256Sums } = require('./generate.cjs');
 const { syncPackageRepos } = require('./sync-tap.cjs');
 
 test('generateManifests writes Cask, Scoop, Winget, install.sh, and install.ps1', async () => {
@@ -146,4 +148,226 @@ test('generateManifests requires linux/arm64 and windows/arm64 digests', () => {
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('parseCliArgs and generateManifests support --cnb-repo and dual-source GitHub/CNB URLs in install.sh and install.ps1', () => {
+  const defaultArgs = parseCliArgs(['--dir', '/tmp/rel', '--version', 'v1.1.4', '--repo', 'caichangqing1120/vivapad']);
+  assert.equal(defaultArgs.version, '1.1.4');
+  assert.equal(defaultArgs.repo, 'caichangqing1120/vivapad');
+  assert.equal(defaultArgs.cnbRepo, 'caichangqing1120/vivapad');
+
+  const customArgs = parseCliArgs([
+    '--dir',
+    '/tmp/rel',
+    '--version',
+    '1.1.4',
+    '--repo',
+    'caichangqing1120/vivapad',
+    '--cnb-repo',
+    'mirror-org/vivapad',
+  ]);
+  assert.equal(customArgs.cnbRepo, 'mirror-org/vivapad');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vivapad-pkgmgr-cnb-'));
+  try {
+    const version = '1.1.4';
+    const sums = [
+      `${'1'.repeat(64)}  vivapad-${version}-darwin-arm64.zip`,
+      `${'2'.repeat(64)}  vivapad-${version}-darwin-amd64.zip`,
+      `${'3'.repeat(64)}  vivapad-${version}-windows-amd64.zip`,
+      `${'4'.repeat(64)}  vivapad-${version}-windows-amd64-setup.exe`,
+      `${'a'.repeat(64)}  vivapad-${version}-windows-arm64.zip`,
+      `${'5'.repeat(64)}  vivapad-${version}-linux-amd64.tar.gz`,
+      `${'6'.repeat(64)}  vivapad_${version}_amd64.deb`,
+      `${'b'.repeat(64)}  vivapad-${version}-linux-arm64.tar.gz`,
+      `${'c'.repeat(64)}  vivapad_${version}_arm64.deb`,
+    ].join('\n') + '\n';
+    fs.writeFileSync(path.join(dir, 'SHA256SUMS'), sums, 'utf8');
+
+    const outputs = generateManifests({
+      dir,
+      version,
+      repo: 'caichangqing1120/vivapad',
+      cnbRepo: 'mirror-org/vivapad',
+    });
+
+    assert.match(outputs['install.sh'], /CNB_REPO="mirror-org\/vivapad"/);
+    assert.match(outputs['install.sh'], /https:\/\/github\.com\/\$\{REPO\}\/releases\/download\/v\$\{VERSION\}/);
+    assert.match(outputs['install.sh'], /https:\/\/cnb\.cool\/\$\{CNB_REPO\}\/-\/releases\/download\/v\$\{VERSION\}/);
+    assert.match(outputs['install.sh'], /VIVAPAD_DOWNLOAD_SOURCE:-github/);
+    assert.match(outputs['install.sh'], /Falling back to \$\{FALLBACK_NAME\} mirror/);
+    assert.match(outputs['install.sh'], /failed to download and verify \$\{asset\} from both/);
+
+    assert.match(outputs['install.ps1'], /\$CnbRepo = 'mirror-org\/vivapad'/);
+    assert.match(outputs['install.ps1'], /https:\/\/github\.com\/\$Repo\/releases\/download\/v\$Version/);
+    assert.match(outputs['install.ps1'], /https:\/\/cnb\.cool\/\$CnbRepo\/-\/releases\/download\/v\$Version/);
+    assert.match(outputs['install.ps1'], /\$env:VIVAPAD_DOWNLOAD_SOURCE/);
+    assert.match(outputs['install.ps1'], /\$DownloadSource -eq 'cnb'/);
+    assert.match(outputs['install.ps1'], /Name = 'CNB'; Url = "\$CnbBaseUrl\/\$Asset"/);
+    assert.match(outputs['install.ps1'], /Name = 'GitHub'; Url = "\$GitHubBaseUrl\/\$Asset"/);
+    assert.match(outputs['install.ps1'], /Falling back to \$SourceName mirror/);
+    assert.match(outputs['install.ps1'], /Failed to download and verify \$Asset from both primary and fallback sources/);
+
+    const pwshCheck = spawnSync('pwsh', ['-NoProfile', '-Command',
+      `[void][System.Management.Automation.Language.Parser]::ParseFile('${path.join(dir, 'install.ps1').replace(/'/g, "''")}', [ref]$null, [ref]$errors); if ($errors) { throw ($errors -join '; ') }`
+    ], { encoding: 'utf8' });
+    if (!pwshCheck.error) {
+      assert.equal(pwshCheck.status, 0, pwshCheck.stderr);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('install.sh executes end-to-end dual-source fallback (github->cnb, cnb->github, SHA-256 mismatch fallback, and dual failure)', { skip: process.platform !== 'darwin' && process.platform !== 'linux' }, async (t) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vivapad-install-e2e-'));
+  const version = '1.1.4';
+  const stageDir = path.join(tmp, 'stage');
+  fs.mkdirSync(stageDir, { recursive: true });
+
+  let archiveBytes;
+  if (process.platform === 'darwin') {
+    const appExeDir = path.join(stageDir, 'VivaPad.app', 'Contents', 'MacOS');
+    fs.mkdirSync(appExeDir, { recursive: true });
+    const exePath = path.join(appExeDir, 'vivapad');
+    fs.writeFileSync(exePath, '#!/bin/sh\necho vivapad-ok\n', { mode: 0o755 });
+    const zipOut = path.join(tmp, 'fixture-darwin.zip');
+    execFileSync('ditto', ['-c', '-k', '--keepParent', path.join(stageDir, 'VivaPad.app'), zipOut]);
+    archiveBytes = fs.readFileSync(zipOut);
+  } else {
+    const exePath = path.join(stageDir, 'vivapad');
+    fs.writeFileSync(exePath, '#!/bin/sh\necho vivapad-ok\n', { mode: 0o755 });
+    const tarOut = path.join(tmp, 'fixture-linux.tar.gz');
+    execFileSync('tar', ['-czf', tarOut, '-C', stageDir, 'vivapad']);
+    archiveBytes = fs.readFileSync(tarOut);
+  }
+  const realSha = crypto.createHash('sha256').update(archiveBytes).digest('hex');
+
+  const releaseDir = path.join(tmp, 'release');
+  fs.mkdirSync(releaseDir, { recursive: true });
+  const sums = [
+    `${realSha}  vivapad-${version}-darwin-arm64.zip`,
+    `${realSha}  vivapad-${version}-darwin-amd64.zip`,
+    `${'3'.repeat(64)}  vivapad-${version}-windows-amd64.zip`,
+    `${'4'.repeat(64)}  vivapad-${version}-windows-amd64-setup.exe`,
+    `${'a'.repeat(64)}  vivapad-${version}-windows-arm64.zip`,
+    `${realSha}  vivapad-${version}-linux-amd64.tar.gz`,
+    `${'6'.repeat(64)}  vivapad_${version}_amd64.deb`,
+    `${realSha}  vivapad-${version}-linux-arm64.tar.gz`,
+    `${'c'.repeat(64)}  vivapad_${version}_arm64.deb`,
+  ].join('\n') + '\n';
+  fs.writeFileSync(path.join(releaseDir, 'SHA256SUMS'), sums, 'utf8');
+  generateManifests({ dir: releaseDir, version, repo: 'caichangqing1120/vivapad' });
+  const installShPath = path.join(releaseDir, 'install.sh');
+
+  let githubMode = 'ok';
+  let cnbMode = 'ok';
+  const hitOrder = [];
+
+  const makeServer = (name, getMode) =>
+    http.createServer((req, res) => {
+      hitOrder.push(name);
+      const mode = getMode();
+      if (mode === 'error') {
+        res.writeHead(502, { 'Content-Type': 'text/plain' });
+        res.end('Bad Gateway');
+        return;
+      }
+      if (mode === 'corrupt') {
+        res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+        res.end(Buffer.from('corrupted-payload-bytes'));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.end(archiveBytes);
+    });
+
+  const ghServer = makeServer('github', () => githubMode);
+  const cnbServer = makeServer('cnb', () => cnbMode);
+  await new Promise((resolve) => ghServer.listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve) => cnbServer.listen(0, '127.0.0.1', resolve));
+
+  t.after(async () => {
+    await new Promise((resolve) => ghServer.close(resolve));
+    await new Promise((resolve) => cnbServer.close(resolve));
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const ghBase = `http://127.0.0.1:${ghServer.address().port}`;
+  const cnbBase = `http://127.0.0.1:${cnbServer.address().port}`;
+
+  const runInstaller = async (extraEnv, caseName) => {
+    const homeDir = path.join(tmp, `home-${caseName}`);
+    const appDir = path.join(homeDir, 'Applications');
+    fs.mkdirSync(homeDir, { recursive: true });
+    const env = {
+      ...process.env,
+      HOME: homeDir,
+      XDG_DATA_HOME: path.join(homeDir, '.local', 'share'),
+      VIVAPAD_APP_DIR: appDir,
+      VIVAPAD_GITHUB_BASE_URL: ghBase,
+      VIVAPAD_CNB_BASE_URL: cnbBase,
+      NO_PROXY: '127.0.0.1,localhost',
+      no_proxy: '127.0.0.1,localhost',
+      ...extraEnv,
+    };
+    if (extraEnv.VIVAPAD_DOWNLOAD_SOURCE === undefined) {
+      delete env.VIVAPAD_DOWNLOAD_SOURCE;
+    }
+    const result = await new Promise((resolve, reject) => {
+      const child = spawn('sh', [installShPath], { env });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk.toString('utf8');
+      });
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk.toString('utf8');
+      });
+      child.on('error', reject);
+      child.on('close', (status) => resolve({ status, stdout, stderr }));
+    });
+    return { homeDir, result };
+  };
+
+  // 1. Default (unset -> github primary) falls back to CNB on HTTP 502
+  hitOrder.length = 0;
+  githubMode = 'error';
+  cnbMode = 'ok';
+  const case1 = await runInstaller({}, 'gh-502-fallback-cnb');
+  assert.equal(case1.result.status, 0, `${case1.result.stdout}\n${case1.result.stderr}`);
+  assert.deepEqual(hitOrder, ['github', 'cnb']);
+  assert.match(case1.result.stderr, /Falling back to CNB mirror/);
+  assert.ok(fs.existsSync(path.join(case1.homeDir, '.local', 'bin', 'vp')));
+
+  // 2. Default (github primary) falls back to CNB when primary payload fails SHA-256 verification
+  hitOrder.length = 0;
+  githubMode = 'corrupt';
+  cnbMode = 'ok';
+  const case2 = await runInstaller({ VIVAPAD_DOWNLOAD_SOURCE: 'github' }, 'gh-corrupt-fallback-cnb');
+  assert.equal(case2.result.status, 0, `${case2.result.stdout}\n${case2.result.stderr}`);
+  assert.deepEqual(hitOrder, ['github', 'cnb']);
+  assert.match(case2.result.stderr, /SHA-256 mismatch/);
+  assert.match(case2.result.stderr, /Falling back to CNB mirror/);
+  assert.ok(fs.existsSync(path.join(case2.homeDir, '.local', 'bin', 'vp')));
+
+  // 3. VIVAPAD_DOWNLOAD_SOURCE=cnb tries CNB first and falls back to GitHub on failure
+  hitOrder.length = 0;
+  githubMode = 'ok';
+  cnbMode = 'error';
+  const case3 = await runInstaller({ VIVAPAD_DOWNLOAD_SOURCE: 'cnb' }, 'cnb-fail-fallback-gh');
+  assert.equal(case3.result.status, 0, `${case3.result.stdout}\n${case3.result.stderr}`);
+  assert.deepEqual(hitOrder, ['cnb', 'github']);
+  assert.match(case3.result.stderr, /Falling back to GitHub mirror/);
+  assert.ok(fs.existsSync(path.join(case3.homeDir, '.local', 'bin', 'vp')));
+
+  // 4. Dual failure exits non-zero only after trying both sources
+  hitOrder.length = 0;
+  githubMode = 'corrupt';
+  cnbMode = 'error';
+  const case4 = await runInstaller({ VIVAPAD_DOWNLOAD_SOURCE: 'cnb' }, 'both-fail');
+  assert.notEqual(case4.result.status, 0);
+  assert.deepEqual(hitOrder, ['cnb', 'github']);
+  assert.match(case4.result.stderr, /failed to download and verify .* from both CNB and GitHub/);
+  assert.ok(!fs.existsSync(path.join(case4.homeDir, '.local', 'bin', 'vp')));
 });

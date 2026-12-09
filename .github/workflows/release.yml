@@ -366,3 +366,49 @@ jobs:
           SCOOP_BUCKET_REPO: ${{ vars.SCOOP_BUCKET_REPO }}
         run: |
           node tools/pkgmanagers/sync-tap.cjs --dir build/release/current --version "${GITHUB_REF_NAME#v}"
+
+  cnb:
+    name: Copy the release to CNB
+    if: github.event_name == 'push' && github.repository == 'caichangqing1120/vivapad'
+    needs: [publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check the mirror is configured
+        id: configured
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+        run: |
+          if [ -n "$CNB_TOKEN" ]; then
+            echo "value=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::CNB_TOKEN is not set; this release is not copied to CNB"
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: steps.configured.outputs.value == 'true'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Copy the release to CNB
+        if: steps.configured.outputs.value == 'true'
+        env:
+          CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          CNB_UPLOAD_CONCURRENCY: '3'
+        run: |
+          set +x
+          set -euo pipefail
+          git remote add cnb "https://cnb:${CNB_TOKEN}@cnb.cool/caichangqing1120/vivapad.git"
+          git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          git push cnb --force "HEAD:refs/heads/main" "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          dir="$RUNNER_TEMP/cnb"
+          mkdir -p "$dir/assets"
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --json tagName,name,body,targetCommitish,isPrerelease > "$dir/release.json"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir "$dir/assets"
+          node tools/github/sync-cnb-release.cjs \
+            --github-release "$dir/release.json" \
+            --assets-dir "$dir/assets" \
+            --make-latest

@@ -57,9 +57,14 @@ English | [简体中文](README.zh-CN.md)
 
 ## Installation
 
+One-line installers default to GitHub Releases and automatically fall back to the [CNB mirror](https://cnb.cool/caichangqing1120/vivapad/-/releases) (and vice versa when `VIVAPAD_DOWNLOAD_SOURCE=cnb`), verifying the same pinned SHA-256 digest. You can also switch the in-app update download source (`GitHub` / `CNB`) under **Preferences → About & Updates**.
+
 ```sh
 # macOS / Linux — x64 & ARM64 (verifies SHA-256 and installs `vp`)
 curl -fsSL https://github.com/caichangqing1120/vivapad/releases/latest/download/install.sh | sh
+
+# Mainland China mirror (CNB primary, automatic GitHub fallback)
+curl -fsSL https://cnb.cool/caichangqing1120/vivapad/-/releases/latest/download/install.sh | VIVAPAD_DOWNLOAD_SOURCE=cnb sh
 
 # macOS (Homebrew Cask)
 brew install --cask https://github.com/caichangqing1120/vivapad/releases/latest/download/vivapad.rb
@@ -69,6 +74,9 @@ brew install --cask https://github.com/caichangqing1120/vivapad/releases/latest/
 # Windows — x64 & ARM64 (PowerShell / Scoop)
 irm https://github.com/caichangqing1120/vivapad/releases/latest/download/install.ps1 | iex
 scoop install https://github.com/caichangqing1120/vivapad/releases/latest/download/vivapad.json
+
+# Mainland China mirror (PowerShell: CNB primary, automatic GitHub fallback)
+$env:VIVAPAD_DOWNLOAD_SOURCE='cnb'; irm https://cnb.cool/caichangqing1120/vivapad/-/releases/latest/download/install.ps1 | iex
 ```
 
 <details>

@@ -82,6 +82,8 @@
 - **macOS / Linux 一行安装（支持 x64 & ARM64，自动校验 SHA-256 并链接 `vp`）**：
   ```sh
   curl -fsSL https://github.com/caichangqing1120/vivapad/releases/latest/download/install.sh | sh
+  # 国内加速镜像（CNB 优先，异常自动回退 GitHub）：
+  curl -fsSL https://cnb.cool/caichangqing1120/vivapad/-/releases/latest/download/install.sh | VIVAPAD_DOWNLOAD_SOURCE=cnb sh
   ```
 - **macOS（Homebrew Cask）**：
   ```sh
@@ -90,6 +92,8 @@
 - **Windows（支持 x64 & ARM64，PowerShell 一行安装 / Scoop）**：
   ```powershell
   irm https://github.com/caichangqing1120/vivapad/releases/latest/download/install.ps1 | iex
+  # 国内加速镜像（CNB 优先，异常自动回退 GitHub）：
+  $env:VIVAPAD_DOWNLOAD_SOURCE='cnb'; irm https://cnb.cool/caichangqing1120/vivapad/-/releases/latest/download/install.ps1 | iex
   # 或 Scoop：
   scoop install https://github.com/caichangqing1120/vivapad/releases/latest/download/vivapad.json
   ```
@@ -98,7 +102,7 @@
   sudo apt install ./vivapad_*.deb
   ```
 
-> **Beta 尝鲜通道**：在「偏好设置 → 关于与更新」可按需切换 `Beta` / `Stable` 通道体验预览构建或稳定版本。
+> **双源互备 & Beta 尝鲜通道**：一行安装脚本与应用内更新均默认使用 `GitHub` 并与 [CNB 国内镜像](https://cnb.cool/caichangqing1120/vivapad/-/releases) 双向自动回退（严格校验同一份 Ed25519 签名与 SHA-256）；在「偏好设置 → 关于与更新」可按需切换下载源（`GitHub` / `CNB`）及更新渠道（`Stable` / `Beta`）。
 
 <details>
 <summary><b>首次打开如遇系统拦截如何放行（当前版本未购买商业签名证书）</b></summary>

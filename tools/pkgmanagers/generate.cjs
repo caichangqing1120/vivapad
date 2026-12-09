@@ -131,14 +131,39 @@ ManifestVersion: 1.6.0
 `;
 }
 
-function generateInstallSh({ version, repo, darwinArm64Sha, darwinAmd64Sha, linuxTarSha, linuxArm64TarSha }) {
+function generateInstallSh({ version, repo, cnbRepo = repo, darwinArm64Sha, darwinAmd64Sha, linuxTarSha, linuxArm64TarSha }) {
   return `#!/bin/sh
 # VivaPad v${version} one-line certificate-free installer (macOS & Linux)
 set -eu
 
 VERSION="${version}"
 REPO="${repo}"
-BASE_URL="https://github.com/\${REPO}/releases/download/v\${VERSION}"
+CNB_REPO="${cnbRepo}"
+GITHUB_BASE_URL="\${VIVAPAD_GITHUB_BASE_URL:-https://github.com/\${REPO}/releases/download/v\${VERSION}}"
+CNB_BASE_URL="\${VIVAPAD_CNB_BASE_URL:-https://cnb.cool/\${CNB_REPO}/-/releases/download/v\${VERSION}}"
+DOWNLOAD_SOURCE="$(printf '%s' "\${VIVAPAD_DOWNLOAD_SOURCE:-github}" | tr '[:upper:]' '[:lower:]')"
+
+case "$DOWNLOAD_SOURCE" in
+  cnb)
+    PRIMARY_NAME="CNB"
+    PRIMARY_BASE_URL="$CNB_BASE_URL"
+    FALLBACK_NAME="GitHub"
+    FALLBACK_BASE_URL="$GITHUB_BASE_URL"
+    ;;
+  github|"")
+    PRIMARY_NAME="GitHub"
+    PRIMARY_BASE_URL="$GITHUB_BASE_URL"
+    FALLBACK_NAME="CNB"
+    FALLBACK_BASE_URL="$CNB_BASE_URL"
+    ;;
+  *)
+    echo "Warning: unknown VIVAPAD_DOWNLOAD_SOURCE='$DOWNLOAD_SOURCE', defaulting to github." >&2
+    PRIMARY_NAME="GitHub"
+    PRIMARY_BASE_URL="$GITHUB_BASE_URL"
+    FALLBACK_NAME="CNB"
+    FALLBACK_BASE_URL="$CNB_BASE_URL"
+    ;;
+esac
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -155,9 +180,46 @@ verify_sha256() {
     exit 1
   fi
   if [ "$actual" != "$expected" ]; then
-    echo "Error: SHA-256 mismatch for $file (expected $expected, got $actual)" >&2
-    exit 1
+    echo "Warning: SHA-256 mismatch for $file (expected $expected, got $actual)" >&2
+    return 1
   fi
+  return 0
+}
+
+download_from_source() {
+  source_name="$1"
+  url="$2"
+  dest="$3"
+  expected="$4"
+  rm -f "$dest"
+  echo "Downloading VivaPad v\${VERSION} from \${source_name} (\${url})..."
+  if ! curl -fsSL --connect-timeout 15 "$url" -o "$dest"; then
+    echo "Warning: download from \${source_name} failed (\${url})." >&2
+    rm -f "$dest"
+    return 1
+  fi
+  if ! verify_sha256 "$dest" "$expected"; then
+    rm -f "$dest"
+    return 1
+  fi
+  return 0
+}
+
+download_release_asset() {
+  asset="$1"
+  dest="$2"
+  expected="$3"
+  primary_url="\${PRIMARY_BASE_URL}/\${asset}"
+  fallback_url="\${FALLBACK_BASE_URL}/\${asset}"
+  if download_from_source "$PRIMARY_NAME" "$primary_url" "$dest" "$expected"; then
+    return 0
+  fi
+  echo "Falling back to \${FALLBACK_NAME} mirror (\${fallback_url})..." >&2
+  if download_from_source "$FALLBACK_NAME" "$fallback_url" "$dest" "$expected"; then
+    return 0
+  fi
+  echo "Error: failed to download and verify \${asset} from both \${PRIMARY_NAME} and \${FALLBACK_NAME}." >&2
+  exit 1
 }
 
 TMP_DIR="$(mktemp -d)"
@@ -179,14 +241,17 @@ case "$OS" in
         exit 1
         ;;
     esac
-    echo "Downloading VivaPad v\${VERSION} for macOS (\${ARCH})..."
-    curl -fsSL "\${BASE_URL}/\${ASSET}" -o "\${TMP_DIR}/\${ASSET}"
-    verify_sha256 "\${TMP_DIR}/\${ASSET}" "$EXPECTED_SHA"
+    download_release_asset "$ASSET" "\${TMP_DIR}/\${ASSET}" "$EXPECTED_SHA"
     ditto -x -k "\${TMP_DIR}/\${ASSET}" "\${TMP_DIR}/extracted"
-    DEST_DIR="/Applications"
-    if [ ! -w "/Applications" ]; then
-      DEST_DIR="\${HOME}/Applications"
+    if [ -n "\${VIVAPAD_APP_DIR:-}" ]; then
+      DEST_DIR="$VIVAPAD_APP_DIR"
       mkdir -p "$DEST_DIR"
+    else
+      DEST_DIR="/Applications"
+      if [ ! -w "/Applications" ]; then
+        DEST_DIR="\${HOME}/Applications"
+        mkdir -p "$DEST_DIR"
+      fi
     fi
     rm -rf "\${DEST_DIR}/VivaPad.app"
     mv "\${TMP_DIR}/extracted/VivaPad.app" "\${DEST_DIR}/VivaPad.app"
@@ -212,9 +277,7 @@ case "$OS" in
         exit 1
         ;;
     esac
-    echo "Downloading VivaPad v\${VERSION} for Linux (\${ARCH})..."
-    curl -fsSL "\${BASE_URL}/\${ASSET}" -o "\${TMP_DIR}/\${ASSET}"
-    verify_sha256 "\${TMP_DIR}/\${ASSET}" "$EXPECTED_SHA"
+    download_release_asset "$ASSET" "\${TMP_DIR}/\${ASSET}" "$EXPECTED_SHA"
     mkdir -p "\${TMP_DIR}/extracted"
     tar -xzf "\${TMP_DIR}/\${ASSET}" -C "\${TMP_DIR}/extracted"
     BIN_PATH="$(find "\${TMP_DIR}/extracted" -type f -name vivapad | head -n 1)"
@@ -262,12 +325,13 @@ esac
 `;
 }
 
-function generateInstallPs1({ version, repo, windowsZipSha, windowsArm64ZipSha }) {
+function generateInstallPs1({ version, repo, cnbRepo = repo, windowsZipSha, windowsArm64ZipSha }) {
   return `# VivaPad v${version} one-line certificate-free installer for Windows (PowerShell)
 $ErrorActionPreference = 'Stop'
 
 $Version = '${version}'
 $Repo = '${repo}'
+$CnbRepo = '${cnbRepo}'
 $Arch = ''
 try {
   $Arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
@@ -288,19 +352,64 @@ switch ($Arch.ToUpperInvariant()) {
     throw "Unsupported Windows architecture: $Arch"
   }
 }
-$Url = "https://github.com/$Repo/releases/download/v$Version/$Asset"
+$GitHubBaseUrl = if ($env:VIVAPAD_GITHUB_BASE_URL) { $env:VIVAPAD_GITHUB_BASE_URL.TrimEnd('/') } else { "https://github.com/$Repo/releases/download/v$Version" }
+$CnbBaseUrl = if ($env:VIVAPAD_CNB_BASE_URL) { $env:VIVAPAD_CNB_BASE_URL.TrimEnd('/') } else { "https://cnb.cool/$CnbRepo/-/releases/download/v$Version" }
+$DownloadSource = if ($env:VIVAPAD_DOWNLOAD_SOURCE) { $env:VIVAPAD_DOWNLOAD_SOURCE.Trim().ToLowerInvariant() } else { 'github' }
+
+if ($DownloadSource -eq 'cnb') {
+  $Sources = @(
+    @{ Name = 'CNB'; Url = "$CnbBaseUrl/$Asset" },
+    @{ Name = 'GitHub'; Url = "$GitHubBaseUrl/$Asset" }
+  )
+} else {
+  if ($DownloadSource -ne 'github') {
+    Write-Warning "Unknown VIVAPAD_DOWNLOAD_SOURCE='$DownloadSource', defaulting to github."
+  }
+  $Sources = @(
+    @{ Name = 'GitHub'; Url = "$GitHubBaseUrl/$Asset" },
+    @{ Name = 'CNB'; Url = "$CnbBaseUrl/$Asset" }
+  )
+}
 
 $TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("vivapad-install-" + [System.Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $TempDir -Force | Out-Null
 
 try {
   $ZipPath = Join-Path $TempDir $Asset
-  Write-Host "Downloading VivaPad v$Version..."
-  Invoke-WebRequest -Uri $Url -OutFile $ZipPath -UseBasicParsing
+  $Downloaded = $false
+  $Errors = @()
 
-  $ActualSha = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
-  if ($ActualSha -ne $ExpectedSha) {
-    throw "SHA-256 mismatch for $Asset (expected $ExpectedSha, got $ActualSha)"
+  for ($i = 0; $i -lt $Sources.Count; $i++) {
+    $Source = $Sources[$i]
+    $SourceName = $Source.Name
+    $SourceUrl = $Source.Url
+    if ($i -gt 0) {
+      Write-Warning "Falling back to $SourceName mirror ($SourceUrl)..."
+    }
+    if (Test-Path $ZipPath) {
+      Remove-Item -Path $ZipPath -Force -ErrorAction SilentlyContinue
+    }
+    try {
+      Write-Host "Downloading VivaPad v$Version from $SourceName ($SourceUrl)..."
+      Invoke-WebRequest -Uri $SourceUrl -OutFile $ZipPath -UseBasicParsing
+      $ActualSha = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($ActualSha -ne $ExpectedSha) {
+        throw "SHA-256 mismatch for $Asset (expected $ExpectedSha, got $ActualSha)"
+      }
+      $Downloaded = $true
+      break
+    } catch {
+      $Reason = $_.Exception.Message
+      Write-Warning "Download or verification from $SourceName failed: $Reason"
+      $Errors += ($SourceName + ': ' + $Reason)
+      if (Test-Path $ZipPath) {
+        Remove-Item -Path $ZipPath -Force -ErrorAction SilentlyContinue
+      }
+    }
+  }
+
+  if (-not $Downloaded) {
+    throw ("Failed to download and verify $Asset from both primary and fallback sources (" + ($Errors -join '; ') + ")")
   }
 
   $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\\VivaPad'
@@ -441,12 +550,16 @@ Write-Host "Uninstalled VivaPad from $InstallDir."
 `;
 }
 
-function generateManifests({ dir, version, repo }) {
+function generateManifests({ dir, version, repo, cnbRepo }) {
   if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) {
     throw new Error(`Expected stable semver X.Y.Z, got: ${version}`);
   }
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
     throw new Error(`Expected owner/repo slug, got: ${repo}`);
+  }
+  const effectiveCnbRepo = cnbRepo || repo;
+  if (!/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/.test(effectiveCnbRepo)) {
+    throw new Error(`Expected valid CNB repository path, got: ${effectiveCnbRepo}`);
   }
   const sumsPath = path.join(dir, 'SHA256SUMS');
   const sums = parseSha256Sums(fs.readFileSync(sumsPath, 'utf8'));
@@ -465,8 +578,22 @@ function generateManifests({ dir, version, repo }) {
     'vivapad.rb': generateHomebrewCask({ version, repo, darwinArm64Sha, darwinAmd64Sha }),
     'vivapad.json': generateScoopManifest({ version, repo, windowsZipSha, windowsArm64ZipSha }),
     'vivapad-winget.yaml': generateWingetManifest({ version, repo, windowsSetupSha }),
-    'install.sh': generateInstallSh({ version, repo, darwinArm64Sha, darwinAmd64Sha, linuxTarSha, linuxArm64TarSha }),
-    'install.ps1': generateInstallPs1({ version, repo, windowsZipSha, windowsArm64ZipSha }),
+    'install.sh': generateInstallSh({
+      version,
+      repo,
+      cnbRepo: effectiveCnbRepo,
+      darwinArm64Sha,
+      darwinAmd64Sha,
+      linuxTarSha,
+      linuxArm64TarSha,
+    }),
+    'install.ps1': generateInstallPs1({
+      version,
+      repo,
+      cnbRepo: effectiveCnbRepo,
+      windowsZipSha,
+      windowsArm64ZipSha,
+    }),
   };
 
   for (const [filename, content] of Object.entries(outputs)) {
@@ -480,17 +607,19 @@ function generateManifests({ dir, version, repo }) {
 }
 
 function parseCliArgs(argv) {
-  const opts = { dir: '', version: '', repo: '' };
+  const opts = { dir: '', version: '', repo: '', cnbRepo: '' };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--dir') opts.dir = argv[++i] || '';
     else if (arg === '--version') opts.version = (argv[++i] || '').replace(/^v/, '');
     else if (arg === '--repo') opts.repo = argv[++i] || '';
+    else if (arg === '--cnb-repo') opts.cnbRepo = argv[++i] || '';
     else throw new Error(`Unknown argument: ${arg}`);
   }
   if (!opts.dir || !opts.version || !opts.repo) {
-    throw new Error('Usage: node tools/pkgmanagers/generate.cjs --dir <releaseDir> --version <X.Y.Z> --repo <owner/repo>');
+    throw new Error('Usage: node tools/pkgmanagers/generate.cjs --dir <releaseDir> --version <X.Y.Z> --repo <owner/repo> [--cnb-repo <owner/repo>]');
   }
+  opts.cnbRepo = opts.cnbRepo || opts.repo;
   return opts;
 }
 
@@ -505,6 +634,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  parseCliArgs,
   parseSha256Sums,
   generateHomebrewCask,
   generateScoopManifest,
