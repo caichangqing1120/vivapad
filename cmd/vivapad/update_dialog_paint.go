@@ -122,20 +122,28 @@ func (state *model) paintUpdatePreferences(canvas *gfx.Canvas, body gfx.Rect) {
 	downloading := panel.operation != nil && panel.operation.download
 	body.Y += heroH + 14
 	availH := body.Height - heroH - 14
-	bentoH := min(float32(236), availH)
+	bentoH := min(float32(268), availH)
 	if downloading || panel.candidate != nil {
-		maxBento := float32(272)
-		if panel.candidate != nil && (len(panel.candidate.SummaryBullets(state.chineseUI, 4)) > 0 || panel.candidate.NotesURL() != "") {
-			maxBento = 324
+		maxBento := float32(296)
+		if panel.candidate != nil {
+			maxBento = 312
+			if len(panel.candidate.SummaryBullets(state.chineseUI, 4)) > 0 || panel.candidate.NotesURL() != "" {
+				maxBento = 360
+			}
 		}
-		bentoH = max(float32(236), min(maxBento, availH))
+		bentoH = min(maxBento, availH)
 	}
 	leftW := float32(int((body.Width - 12) * 0.61))
 	rightW := body.Width - leftW - 12
 
-	rowH := float32(42)
-	if bentoH < 224 {
-		rowH = 38
+	rowH := float32(38)
+	switch {
+	case bentoH < 252:
+		rowH = 33
+	case panel.candidate != nil && bentoH < 312:
+		rowH = 35
+	case bentoH >= 276 && !downloading && panel.candidate == nil:
+		rowH = 40
 	}
 	updateCard := state.settingsCard(canvas, gfx.Rect{X: body.X, Y: body.Y, Width: leftW, Height: bentoH}, bentoH)
 	state.paintUpdateControlsSpacious(canvas, updateCard, rowH)
@@ -201,7 +209,7 @@ func (state *model) copyDiagnosticsToClipboard() {
 
 func (state *model) paintUpdatePreferencesCompact(canvas *gfx.Canvas, body gfx.Rect) {
 	panel, palette := &state.updates, state.palette()
-	cardHeight := max(float32(190), body.Height-42-8)
+	cardHeight := max(float32(216), body.Height-42-8)
 	build := state.settingsCard(canvas, gfx.Rect{X: body.X, Y: body.Y, Width: (body.Width - 10) * .44}, cardHeight)
 	state.settingsLabel(canvas, state.tr("Build Information", "构建信息"), build.row(canvas, 0, 32), palette.text, 13, gfx.WeightSemibold)
 	buildY := build.bounds.Y + 34
@@ -308,7 +316,7 @@ func (state *model) dispatchUpdateAction(buttonID gfx.ID) {
 	}
 }
 
-func (state *model) paintUpdateToggleRows(canvas *gfx.Canvas, card settingsCard, top, rowH, autoH float32, channelTitle string, withSubtitle bool) bool {
+func (state *model) paintUpdateToggleRows(canvas *gfx.Canvas, card settingsCard, top, rowH, autoH float32, channelTitle, sourceTitle string, withSubtitle bool) bool {
 	channelLabels := []string{state.tr("Stable", "正式版"), "Beta"}
 	selectedChannel := 0
 	if state.updateChannel == "beta" {
@@ -318,13 +326,22 @@ func (state *model) paintUpdateToggleRows(canvas *gfx.Canvas, card settingsCard,
 		state.selectUpdateChannel([]string{"stable", "beta"}[selected])
 		return true
 	}
-	state.generalToggle(canvas, autoCheckUpdatesID, card.row(canvas, top+rowH, rowH), state.tr("Check on startup", "启动时检查更新"), &state.autoCheckUpdates)
+	sourceLabels := []string{"GitHub", "CNB"}
+	selectedSource := 0
+	if state.updateSource == buildinfo.SourceCNB {
+		selectedSource = 1
+	}
+	if selected := state.settingsSegments(canvas, card.row(canvas, top+rowH, rowH), sourceTitle, updateSourceScope, sourceLabels, sourceLabels, selectedSource); selected >= 0 {
+		state.selectUpdateSource([]string{buildinfo.SourceGitHub, buildinfo.SourceCNB}[selected])
+		return true
+	}
+	state.generalToggle(canvas, autoCheckUpdatesID, card.row(canvas, top+rowH*2, rowH), state.tr("Check on startup", "启动时检查更新"), &state.autoCheckUpdates)
 	toggled := false
 	if withSubtitle {
-		toggled = state.paintPreferenceToggleWithSubtitle(canvas, updateAutoID, card.row(canvas, top+rowH*2, autoH), state.tr("Automatic updates", "自动更新"),
+		toggled = state.paintPreferenceToggleWithSubtitle(canvas, updateAutoID, card.row(canvas, top+rowH*3, autoH), state.tr("Automatic updates", "自动更新"),
 			state.tr("Check quietly and ask before install", "后台静默检查；安装前确认"), state.autoUpdate)
 	} else {
-		toggled = state.paintPreferenceToggle(canvas, updateAutoID, card.row(canvas, top+rowH*2, autoH), state.tr("Automatic updates", "自动更新"),
+		toggled = state.paintPreferenceToggle(canvas, updateAutoID, card.row(canvas, top+rowH*3, autoH), state.tr("Automatic updates", "自动更新"),
 			state.tr("Check after five seconds and hourly; ask before installation", "启动五秒后及每小时检查；安装前确认"), state.autoUpdate)
 	}
 	if toggled {
@@ -511,12 +528,16 @@ func (state *model) paintAutomaticUpdatePrompt(canvas *gfx.Canvas, size gfx.Size
 func (state *model) paintUpdateControlsSpacious(canvas *gfx.Canvas, card settingsCard, rowH float32) {
 	panel, palette := &state.updates, state.palette()
 	surface := state.settingsColors()
-	subH := min(float32(52), max(42, rowH+8))
-	if state.paintUpdateToggleRows(canvas, card, 0, rowH, subH, state.tr("Update channel", "更新渠道"), true) {
+	subH := min(float32(50), max(46, rowH+8))
+	if card.bounds.Height < 252 {
+		subH = max(38, rowH+4)
+	}
+	if state.paintUpdateToggleRows(canvas, card, 0, rowH, subH, state.tr("Update channel", "更新渠道"), state.tr("Download source", "下载源"), true) {
 		return
 	}
 
-	statusArea := card.row(canvas, rowH*2+subH, max(44, card.bounds.Height-rowH*2-subH))
+	toggleH := rowH*3 + subH
+	statusArea := card.row(canvas, toggleH, max(44, card.bounds.Height-toggleH))
 	status := state.updateStatus()
 	lineH := max(float32(17), state.interfaceSize(14))
 	job := panel.operation
@@ -625,18 +646,25 @@ func (state *model) paintUpdateControls(canvas *gfx.Canvas, card settingsCard, a
 	row := func(top, height float32) gfx.Rect {
 		return gfx.Rect{X: card.bounds.X + 12, Y: card.bounds.Y + top, Width: card.bounds.Width - 24, Height: height}
 	}
-	headingH, rowH := float32(28), float32(31)
-	if card.bounds.Height < 220 {
-		headingH, rowH = 22, 27
+	headingH, rowH := float32(28), float32(30)
+	switch {
+	case card.bounds.Height < 232:
+		headingH, rowH = 22, 26
+	case card.bounds.Height < 260:
+		headingH, rowH = 24, 28
 	}
 	state.settingsLabel(canvas, state.tr("Software Update", "软件更新"), row(0, headingH), palette.text, 13, gfx.WeightSemibold)
-	if state.paintUpdateToggleRows(canvas, card, headingH, rowH, rowH, state.tr("Channel", "渠道"), false) {
+	sourceTitle := state.tr("Source", "下载源")
+	if card.bounds.Width >= 260 {
+		sourceTitle = state.tr("Download source", "下载源")
+	}
+	if state.paintUpdateToggleRows(canvas, card, headingH, rowH, rowH, state.tr("Channel", "渠道"), sourceTitle, false) {
 		return
 	}
 
 	status := state.updateStatus()
 	lineH := max(float32(18), state.interfaceSize(15))
-	statusTop := headingH + rowH*3 + 4
+	statusTop := headingH + rowH*4 + 4
 	statusBounds := row(statusTop, lineH*2)
 	style := gfx.TextStyle{Color: palette.text, Size: state.interfaceSize(11)}
 	lines := canvas.WrapLines(nil, status, style.Size, style.Weight, statusBounds.Width, 2)

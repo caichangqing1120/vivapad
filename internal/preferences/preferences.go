@@ -49,6 +49,7 @@ type State struct {
 	AutoCheckUpdates       bool   `json:"auto_check_updates,omitempty"`
 	AutoUpdate             bool   `json:"auto_update,omitempty"`
 	UpdateChannel          string `json:"update_channel,omitempty"`
+	UpdateSource           string `json:"update_source,omitempty"`
 	Styles                 Styles `json:"styles,omitzero"`
 	Theme                  Theme  `json:"theme,omitempty"`
 	FontSize               int    `json:"font_size"`
@@ -127,6 +128,11 @@ func (state State) validate() error {
 	case "", "stable", "beta":
 	default:
 		return fmt.Errorf("invalid update channel %q", state.UpdateChannel)
+	}
+	switch state.UpdateSource {
+	case "", "github", "cnb":
+	default:
+		return fmt.Errorf("invalid update source %q", state.UpdateSource)
 	}
 	switch state.Language {
 	case "system", "zh-CN", "en":

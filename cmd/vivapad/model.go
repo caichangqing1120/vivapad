@@ -466,6 +466,7 @@ type model struct {
 	autoDetectLanguage     bool
 	editorConfigEnabled    bool
 	updateChannel          string
+	updateSource           string
 	chineseUI              bool
 	lastRecovery           recovery.State
 	runLauncher            func(runcommand.Prepared) error
@@ -518,7 +519,7 @@ func newModel() *model {
 		tabWidth: 4, indentMode: "language", autoIndent: true, autoClose: true, npcMode: "abbreviation",
 		printSettings:  printing.DefaultSettings(),
 		dateTimeFormat: datetime.DefaultFormat, clock: time.Now,
-		language: "system", uiTextSize: "medium", restorePreviousSession: true, adminSaveCacheMinutes: 10, adminSaveCacheDraft: text.NewEditor("10"), updateChannel: defaultUpdateChannel(),
+		language: "system", uiTextSize: "medium", restorePreviousSession: true, adminSaveCacheMinutes: 10, adminSaveCacheDraft: text.NewEditor("10"), updateChannel: defaultUpdateChannel(), updateSource: defaultUpdateSource(),
 		rainbowCSV: true, autoDetectLanguage: true, editorConfigEnabled: true,
 		lastRecovery: recovery.State{Active: -1},
 	}

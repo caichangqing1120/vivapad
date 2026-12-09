@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/text"
 	"vivapad/internal/preferences"
 	"vivapad/internal/privilegedsave"
+	"vivapad/internal/updater"
 )
 
 var editorFontPresets = []string{
@@ -50,9 +51,19 @@ func (state *model) applyPreferences(stored preferences.State) {
 	state.adminSaveCacheMinutes = stored.AdminSaveCacheMinutes
 	state.syncAdminSaveCacheDraft()
 	privilegedsave.SetSessionIdleTimeout(time.Duration(state.adminSaveCacheMinutes) * time.Minute)
+	prevChannel, prevSource := state.updateChannel, state.updateSource
 	state.updateChannel = stored.UpdateChannel
 	if state.updateChannel == "" {
 		state.updateChannel = defaultUpdateChannel()
+	}
+	state.updateSource = stored.UpdateSource
+	if state.updateSource == "" {
+		state.updateSource = defaultUpdateSource()
+	}
+	if state.updates.engine != nil && (state.updateChannel != prevChannel || state.updateSource != prevSource) {
+		if _, ok := state.updates.engine.(*updater.Engine); ok {
+			state.updates.engine = nil
+		}
 	}
 	state.resolveInterfaceLanguage()
 	state.themeChoice = stored.Theme.Normalized()
@@ -111,7 +122,7 @@ func (state *model) currentPreferences() preferences.State {
 		RestoreUnsavedChanges:  state.restorePreviousSession && state.restoreUnsavedChanges,
 		RestoreTemporaryFiles:  state.restorePreviousSession && state.restoreTemporaryFiles,
 		AdminSaveCacheMinutes:  state.adminSaveCacheMinutes,
-		AutoCheckUpdates:       state.autoCheckUpdates, AutoUpdate: state.autoUpdate, UpdateChannel: state.updateChannel,
+		AutoCheckUpdates:       state.autoCheckUpdates, AutoUpdate: state.autoUpdate, UpdateChannel: state.updateChannel, UpdateSource: state.updateSource,
 		Styles:   state.styles,
 		Theme:    state.themeChoice,
 		FontSize: state.fontSize, SubFontSize: state.subFontSize, ZoomSync: state.zoomSync, TabWidth: state.tabWidth,

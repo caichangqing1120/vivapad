@@ -49,4 +49,18 @@ func TestGeneralSettingsMigrationAndRoundTrip(t *testing.T) {
 	if err := Save(path, state); err == nil {
 		t.Fatal("saved an invalid update channel")
 	}
+	state.UpdateChannel = "stable"
+	for _, validSource := range []string{"", "github", "cnb"} {
+		state.UpdateSource = validSource
+		if err := Save(path, state); err != nil {
+			t.Fatalf("Save(UpdateSource=%q) failed: %v", validSource, err)
+		}
+		if loaded, err := Load(path); err != nil || loaded.UpdateSource != validSource {
+			t.Fatalf("Load(UpdateSource=%q) = %+v, %v", validSource, loaded, err)
+		}
+	}
+	state.UpdateSource = "untrusted-mirror"
+	if err := Save(path, state); err == nil {
+		t.Fatal("saved an invalid update source")
+	}
 }

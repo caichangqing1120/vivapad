@@ -31,6 +31,7 @@ var (
 	updateStatusID      = tree.ID(page, "update-status")
 	updateAutoID        = tree.ID(page, "update-auto")
 	updateChannelScope  = tree.Sub(page, tree.Name("update-channel"))
+	updateSourceScope   = tree.Sub(page, tree.Name("update-source"))
 	downgradeContinueID = tree.ID(page, "update-downgrade-continue")
 	downgradeCancelID   = tree.ID(page, "update-downgrade-cancel")
 	autoInstallID       = tree.ID(page, "auto-update-install")
@@ -71,6 +72,10 @@ func defaultUpdateChannel() string {
 		return "beta"
 	}
 	return "stable"
+}
+
+func defaultUpdateSource() string {
+	return buildinfo.SourceGitHub
 }
 
 type updateSchedule struct {
@@ -128,6 +133,26 @@ func (state *model) selectUpdateChannel(channel string) {
 	}
 }
 
+func (state *model) selectUpdateSource(source string) {
+	current := state.updateSource
+	if current == "" {
+		current = defaultUpdateSource()
+	}
+	if source == current || (source != buildinfo.SourceGitHub && source != buildinfo.SourceCNB) {
+		return
+	}
+	state.closeUpdates()
+	state.updates.engine, state.updates.candidate = nil, nil
+	state.updates.checked, state.updates.err = false, nil
+	state.updates.downgrade, state.updates.downgradePrompt = false, false
+	state.updateSource = source
+	state.saveGeneralPreferences()
+	state.startUpdate(false)
+	if state.autoUpdate {
+		state.startAutomaticUpdates(5 * time.Second)
+	}
+}
+
 func (state *model) startAutomaticUpdates(delay time.Duration) {
 	if !state.autoUpdate || state.independentWindow || state.closingAccepted {
 		return
@@ -177,8 +202,20 @@ func (state *model) beginUpdate(download, quiet, automatic bool) {
 		if state.preferencesPath != "" {
 			configDir = filepath.Dir(state.preferencesPath)
 		}
-		feedURL, publicKey := buildinfo.UpdateSource(state.updateChannel)
-		engine, err := updater.NewForChannel(configDir, buildinfo.Version, buildinfo.Channel, state.updateChannel, feedURL, publicKey, nil)
+		source := state.updateSource
+		if source == "" {
+			source = defaultUpdateSource()
+		}
+		buildEndpoints, publicKey := buildinfo.UpdateEndpoints(state.updateChannel, source)
+		endpoints := make([]updater.SourceEndpoint, 0, len(buildEndpoints))
+		for _, ep := range buildEndpoints {
+			endpoints = append(endpoints, updater.SourceEndpoint{
+				Name:                  ep.Source,
+				FeedURL:               ep.FeedURL,
+				ReleaseDownloadPrefix: ep.ReleaseDownloadPrefix,
+			})
+		}
+		engine, err := updater.NewForChannelWithSource(configDir, buildinfo.Version, buildinfo.Channel, state.updateChannel, publicKey, endpoints, nil)
 		if err != nil {
 			if !quiet {
 				panel.err = err
