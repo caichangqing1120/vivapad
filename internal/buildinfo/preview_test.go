@@ -22,4 +22,10 @@ func TestPreviewIdentity(t *testing.T) {
 	if configured := os.Getenv("VIVAPAD_BETA_UPDATE_PUBLIC_KEY"); configured != "" && PublicKey != configured {
 		t.Fatal("preview binary public key differs from the beta signing key")
 	}
+	for _, ch := range []string{"beta", "stable"} {
+		eps, keys := UpdateEndpoints(ch, SourceCNB)
+		if len(eps) != 2 || eps[0].Source != SourceCNB || eps[1].Source != SourceGitHub || keys == "" {
+			t.Fatalf("preview UpdateEndpoints(%q, %q) = %+v, keys=%q; want [cnb, github]", ch, SourceCNB, eps, keys)
+		}
+	}
 }

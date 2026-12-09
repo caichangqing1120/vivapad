@@ -38,6 +38,14 @@ func TestStableUpdateKeyAndIndependentChannels(t *testing.T) {
 	if stableURL == betaURL || stableKey == betaKey || stableURL == "" || betaURL == "" {
 		t.Fatal("update channels share a feed or a signing key")
 	}
+	if FeedURL == StableFeedURL || FeedURL == BetaFeedURL {
+		for _, ch := range []string{"stable", "beta"} {
+			eps, keys := UpdateEndpoints(ch, SourceCNB)
+			if len(eps) != 2 || eps[0].Source != SourceCNB || eps[1].Source != SourceGitHub || keys == "" {
+				t.Fatalf("UpdateEndpoints(%q, %q) = %+v, keys=%q; want [cnb, github]", ch, SourceCNB, eps, keys)
+			}
+		}
+	}
 }
 
 func checkedPublicKeys(t *testing.T, encoded string) []ed25519.PublicKey {
