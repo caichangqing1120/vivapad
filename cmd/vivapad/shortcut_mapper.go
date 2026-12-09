@@ -16,37 +16,57 @@ import (
 const shortcutMapperCommand = "Shortcut Mapper..."
 
 var (
-	mapperSearchID      = tree.ID(page, "shortcut-search")
-	mapperCaptureID     = tree.ID(page, "shortcut-capture")
-	mapperClearID       = tree.ID(page, "shortcut-clear")
-	mapperResetID       = tree.ID(page, "shortcut-reset")
-	mapperResetAll      = tree.ID(page, "shortcut-reset-all")
-	mapperApplyID       = tree.ID(page, "shortcut-apply")
-	mapperReplaceID     = tree.ID(page, "shortcut-replace-conflict")
-	mapperCloseID       = tree.ID(page, "shortcut-close")
-	mapperHeaderCloseID = tree.ID(page, "shortcut-header-close")
-	mapperPrevID        = tree.ID(page, "shortcut-previous")
-	mapperNextID        = tree.ID(page, "shortcut-next")
-	mapperPanelID       = tree.ID(page, "shortcut-list")
-	mapperDialogID      = tree.ID(page, "shortcut-dialog")
-	mapperRows          = tree.Sub(page, tree.Name("shortcut-rows"))
-	prefMapperSearchID  = tree.ID(page, "pref-shortcut-search")
-	prefMapperCaptureID = tree.ID(page, "pref-shortcut-capture")
-	prefMapperClearID   = tree.ID(page, "pref-shortcut-clear")
-	prefMapperResetID   = tree.ID(page, "pref-shortcut-reset")
-	prefMapperResetAll  = tree.ID(page, "pref-shortcut-reset-all")
-	prefMapperApplyID   = tree.ID(page, "pref-shortcut-apply")
-	prefMapperReplaceID = tree.ID(page, "pref-shortcut-replace-conflict")
-	prefMapperPanelID   = tree.ID(page, "pref-shortcut-list")
-	prefMapperPrevID    = tree.ID(page, "pref-shortcut-previous")
-	prefMapperNextID    = tree.ID(page, "pref-shortcut-next")
-	prefMapperRows      = tree.Sub(page, tree.Name("pref-shortcut-rows"))
+	mapperSearchID       = tree.ID(page, "shortcut-search")
+	mapperCaptureID      = tree.ID(page, "shortcut-capture")
+	mapperClearID        = tree.ID(page, "shortcut-clear")
+	mapperResetID        = tree.ID(page, "shortcut-reset")
+	mapperResetAll       = tree.ID(page, "shortcut-reset-all")
+	mapperApplyID        = tree.ID(page, "shortcut-apply")
+	mapperReplaceID      = tree.ID(page, "shortcut-replace-conflict")
+	mapperCloseID        = tree.ID(page, "shortcut-close")
+	mapperHeaderCloseID  = tree.ID(page, "shortcut-header-close")
+	mapperPrevID         = tree.ID(page, "shortcut-previous")
+	mapperNextID         = tree.ID(page, "shortcut-next")
+	mapperPanelID        = tree.ID(page, "shortcut-list")
+	mapperDialogID       = tree.ID(page, "shortcut-dialog")
+	mapperRows           = tree.Sub(page, tree.Name("shortcut-rows"))
+	mapperCategories     = tree.Sub(page, tree.Name("shortcut-categories"))
+	prefMapperSearchID   = tree.ID(page, "pref-shortcut-search")
+	prefMapperCaptureID  = tree.ID(page, "pref-shortcut-capture")
+	prefMapperClearID    = tree.ID(page, "pref-shortcut-clear")
+	prefMapperResetID    = tree.ID(page, "pref-shortcut-reset")
+	prefMapperResetAll   = tree.ID(page, "pref-shortcut-reset-all")
+	prefMapperApplyID    = tree.ID(page, "pref-shortcut-apply")
+	prefMapperReplaceID  = tree.ID(page, "pref-shortcut-replace-conflict")
+	prefMapperPanelID    = tree.ID(page, "pref-shortcut-list")
+	prefMapperPrevID     = tree.ID(page, "pref-shortcut-previous")
+	prefMapperNextID     = tree.ID(page, "pref-shortcut-next")
+	prefMapperRows       = tree.Sub(page, tree.Name("pref-shortcut-rows"))
+	prefMapperCategories = tree.Sub(page, tree.Name("pref-shortcut-categories"))
 )
+
+type shortcutCategoryFilter struct {
+	key string
+	en  string
+	zh  string
+}
+
+var shortcutCategoryFilters = [...]shortcutCategoryFilter{
+	{"", "All", "全部"},
+	{"File", "File", "文件"},
+	{"Edit", "Edit", "编辑"},
+	{"Selection", "Selection", "选择"},
+	{"Search", "Search", "搜索"},
+	{"View", "View", "视图"},
+	{"Navigate", "Navigate", "导航"},
+	{"Tools", "Tools", "工具"},
+}
 
 type shortcutMapper struct {
 	search              *text.Editor
 	catalog, rows       []shortcuts.Command
 	filter, selected    string
+	category, activeCat string
 	message, warning    string
 	conflictID          string
 	draft               shortcuts.Chord
@@ -169,68 +189,147 @@ func (state *model) mapperCommandDisplay(command shortcuts.Command) string {
 	return strings.TrimSuffix(state.preferenceText(command.Name), "…")
 }
 
-func (state *model) shortcutCategoryLabel(id string) string {
+func (state *model) shortcutCategoryKey(id string) string {
 	switch {
 	case strings.HasPrefix(id, "macro:"):
-		return state.tr("Macro", "宏")
+		return "Macro"
 	case strings.HasPrefix(id, "run:") || id == "Run...":
-		return state.tr("Run", "运行")
+		return "Run"
 	}
 	menuCats := [...]struct {
 		idx int
-		en  string
-		zh  string
+		key string
 	}{
-		{menuIndexFile, "File", "文件"},
-		{menuIndexEdit, "Edit", "编辑"},
-		{menuIndexSearch, "Search", "搜索"},
-		{menuIndexView, "View", "视图"},
-		{menuIndexEncoding, "Encoding", "编码"},
-		{menuIndexLanguage, "Language", "语言"},
-		{menuIndexSettings, "Settings", "设置"},
-		{menuIndexTools, "Tools", "工具"},
-		{menuIndexMacro, "Macro", "宏"},
-		{menuIndexWindow, "Window", "窗口"},
-		{menuIndexHelp, "Help", "帮助"},
-		{menuIndexSelection, "Selection", "选择"},
-		{menuIndexHash, "Hash", "哈希"},
-		{menuIndexEcosystem, "Extensions & Ecosystem", "扩展与生态"},
+		{menuIndexFile, "File"},
+		{menuIndexEdit, "Edit"},
+		{menuIndexSearch, "Search"},
+		{menuIndexView, "View"},
+		{menuIndexEncoding, "Encoding"},
+		{menuIndexLanguage, "Language"},
+		{menuIndexSettings, "Settings"},
+		{menuIndexTools, "Tools"},
+		{menuIndexMacro, "Macro"},
+		{menuIndexWindow, "Window"},
+		{menuIndexHelp, "Help"},
+		{menuIndexSelection, "Selection"},
+		{menuIndexHash, "Hash"},
+		{menuIndexEcosystem, "Extensions & Ecosystem"},
 	}
 	for _, mc := range menuCats {
 		if slices.Contains(menuCommands[mc.idx], id) {
-			return state.tr(mc.en, mc.zh)
+			return mc.key
 		}
 	}
 	for _, lang := range languageCommands {
 		if lang.Label == id {
-			return state.tr("Language", "语言")
+			return "Language"
 		}
 	}
 	switch id {
 	case shortcuts.CommandPalette, shortcuts.QuickSwitcher:
-		return state.tr("Navigate", "导航")
+		return "Navigate"
 	}
 	if strings.Contains(id, "Multi-Select") || strings.Contains(id, "Multi-select") {
-		return state.tr("Selection", "选择")
+		return "Selection"
 	}
 	if strings.Contains(id, "Duplicate Line") || strings.Contains(id, "Move Line") {
-		return state.tr("Edit", "编辑")
+		return "Edit"
 	}
 	switch {
 	case slices.Contains(sessionCommands[:], id) || slices.Contains(closeMultipleCommands[:], id):
-		return state.tr("File", "文件")
+		return "File"
 	case slices.Contains(lineCommands[:], id) || slices.Contains(caseCommands[:], id) || slices.Contains(commentCommands[:], id) ||
 		slices.Contains(eolCommands[:], id) || slices.Contains(blankCommands[:], id) || slices.Contains(copyPathsCommands[:], id) ||
 		slices.Contains(insertDateCommands[:], id) || slices.Contains(readOnlyCommands[:], id) || slices.Contains(autoCompletionCommands[:], id):
-		return state.tr("Edit", "编辑")
+		return "Edit"
 	case slices.Contains(bookmarkCommands[:], id) || slices.Contains(selectedSearchCommands[:], id):
-		return state.tr("Search", "搜索")
+		return "Search"
 	case slices.Contains(viewTabCommands[:], id) || slices.Contains(symbolCommands[:], id) || slices.Contains(tabColorCommands[:], id) || slices.Contains(compareCommands, id):
-		return state.tr("View", "视图")
+		return "View"
 	case slices.Contains(productivityCommands(structuredToolsMenu), id) || slices.Contains(productivityCommands(encodingToolsMenu), id):
+		return "Tools"
+	default:
+		return "Global"
+	}
+}
+
+func (state *model) shortcutCategoryLabel(id string) string {
+	switch state.shortcutCategoryKey(id) {
+	case "File":
+		return state.tr("File", "文件")
+	case "Edit":
+		return state.tr("Edit", "编辑")
+	case "Search":
+		return state.tr("Search", "搜索")
+	case "View":
+		return state.tr("View", "视图")
+	case "Encoding":
+		return state.tr("Encoding", "编码")
+	case "Language":
+		return state.tr("Language", "语言")
+	case "Settings":
+		return state.tr("Settings", "设置")
+	case "Tools":
 		return state.tr("Tools", "工具")
+	case "Macro":
+		return state.tr("Macro", "宏")
+	case "Run":
+		return state.tr("Run", "运行")
+	case "Window":
+		return state.tr("Window", "窗口")
+	case "Help":
+		return state.tr("Help", "帮助")
+	case "Selection":
+		return state.tr("Selection", "选择")
+	case "Hash":
+		return state.tr("Hash", "哈希")
+	case "Extensions & Ecosystem":
+		return state.tr("Extensions & Ecosystem", "扩展与生态")
+	case "Navigate":
+		return state.tr("Navigate", "导航")
 	default:
 		return state.tr("Global", "全局")
+	}
+}
+
+func shortcutCategoryRank(catKey string) int {
+	switch catKey {
+	case "File":
+		return 0
+	case "Edit":
+		return 1
+	case "Selection":
+		return 2
+	case "Search":
+		return 3
+	case "View":
+		return 4
+	case "Navigate":
+		return 5
+	case "Tools":
+		return 6
+	case "Encoding":
+		return 7
+	case "Hash":
+		return 8
+	case "Macro":
+		return 9
+	case "Run":
+		return 10
+	case "Window":
+		return 11
+	case "Settings":
+		return 12
+	case "Extensions & Ecosystem":
+		return 13
+	case "Help":
+		return 14
+	case "Global":
+		return 15
+	case "Language":
+		return 16
+	default:
+		return 17
 	}
 }
 
@@ -243,18 +342,24 @@ func (state *model) refreshMapperRowsFor(mapper *shortcutMapper) {
 		return
 	}
 	query := strings.ToLower(strings.TrimSpace(mapper.search.String()))
-	if query != mapper.filter {
-		mapper.filter, mapper.offset = query, 0
+	if query != mapper.filter || mapper.category != mapper.activeCat {
+		mapper.filter, mapper.activeCat, mapper.offset = query, mapper.category, 0
 	}
 	mapper.rows = mapper.rows[:0]
 	for _, command := range mapper.catalog {
+		catKey := state.shortcutCategoryKey(command.ID)
+		if mapper.category != "" && catKey != mapper.category {
+			continue
+		}
 		binding := state.shortcuts.Binding(command.ID)
 		displayName := state.mapperCommandDisplay(command)
-		match := strings.Contains(strings.ToLower(command.Name), query) ||
+		match := query == "" ||
+			strings.Contains(strings.ToLower(command.Name), query) ||
 			strings.Contains(strings.ToLower(displayName), query) ||
 			strings.Contains(strings.ToLower(state.formatShortcutLabel(binding)), query) ||
 			strings.Contains(strings.ToLower(formatShortcut(binding)), query) ||
-			strings.Contains(strings.ToLower(binding.Format("windows")), query)
+			strings.Contains(strings.ToLower(binding.Format("windows")), query) ||
+			(command.Fixed && (strings.Contains("built-in", query) || strings.Contains("内置", query)))
 		if !match && binding == command.Default {
 			for _, alias := range command.Aliases {
 				match = match || strings.Contains(strings.ToLower(alias.Format(runtime.GOOS)), query)
@@ -264,19 +369,27 @@ func (state *model) refreshMapperRowsFor(mapper *shortcutMapper) {
 			mapper.rows = append(mapper.rows, command)
 		}
 	}
-	if mapper == state.prefMapper {
-		slices.SortStableFunc(mapper.rows, func(a, b shortcuts.Command) int {
-			aEmpty := state.shortcuts.Binding(a.ID).Empty()
-			bEmpty := state.shortcuts.Binding(b.ID).Empty()
-			if aEmpty != bEmpty {
-				if !aEmpty {
-					return -1
-				}
-				return 1
+	prefMode := mapper == state.prefMapper
+	slices.SortStableFunc(mapper.rows, func(a, b shortcuts.Command) int {
+		aEmpty := state.shortcuts.Binding(a.ID).Empty()
+		bEmpty := state.shortcuts.Binding(b.ID).Empty()
+		if prefMode && aEmpty != bEmpty {
+			if !aEmpty {
+				return -1
 			}
-			return 0
-		})
-	}
+			return 1
+		}
+		if c := cmp.Compare(shortcutCategoryRank(state.shortcutCategoryKey(a.ID)), shortcutCategoryRank(state.shortcutCategoryKey(b.ID))); c != 0 {
+			return c
+		}
+		if aEmpty != bEmpty {
+			if !aEmpty {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	})
 }
 
 func (state *model) closeShortcutMapper() {

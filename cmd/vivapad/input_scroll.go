@@ -46,14 +46,14 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: true}
 	}
 	if state.mapper != nil {
-		if event.Target == mapperPanelID || event.Target.Scope() == mapperRows {
-			state.mapper.offset = max(0, state.mapper.offset+scrollListStep(event))
+		if event.Target == mapperPanelID || event.Target == mapperPrevID || event.Target == mapperNextID || event.Target.Scope() == mapperRows {
+			state.mapper.offset = min(max(0, state.mapper.offset+scrollListStep(event)), max(0, len(state.mapper.rows)-max(1, state.mapper.visible)))
 		}
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if state.preferencesOpen && state.preferencesPage == preferencesShortcutsPage && state.prefMapper != nil &&
-		(event.Target == prefMapperPanelID || event.Target.Scope() == prefMapperRows) {
-		state.prefMapper.offset = max(0, state.prefMapper.offset+scrollListStep(event))
+		(event.Target == prefMapperPanelID || event.Target == prefMapperPrevID || event.Target == prefMapperNextID || event.Target.Scope() == prefMapperRows) {
+		state.prefMapper.offset = min(max(0, state.prefMapper.offset+scrollListStep(event)), max(0, len(state.prefMapper.rows)-max(1, state.prefMapper.visible)))
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if !state.statusPopup.kind.IsZero() {

@@ -93,6 +93,7 @@ func newStreamingHTTPClient() *http.Client {
 		return &http.Client{CheckRedirect: checkHTTPSRedirect}
 	}
 	tr := base.Clone()
+	tr.Proxy = proxyForRequest
 	tr.DialContext = (&net.Dialer{
 		Timeout:   10 * time.Second,
 		KeepAlive: 30 * time.Second,

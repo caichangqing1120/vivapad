@@ -2,11 +2,19 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -544,6 +552,28 @@ func (state *model) paintUpdateControlsSpacious(canvas *gfx.Canvas, card setting
 	buttonID, buttonLabel, emphasis, _ := state.resolveUpdateAction()
 
 	if !(job != nil && job.download) && panel.candidate == nil {
+		if panel.err != nil {
+			actions := gfx.Rect{X: statusArea.X, Y: card.bounds.Y + card.bounds.Height - 34, Width: statusArea.Width, Height: 28}
+			headRect := gfx.Rect{X: statusArea.X, Y: statusArea.Y + 6, Width: statusArea.Width, Height: 18}
+			state.settingsLabel(canvas, state.tr("Check for updates", "检查更新"), headRect, palette.text, 13, gfx.WeightMedium)
+			statusSize := state.interfaceSize(11)
+			errLineH := max(float32(16), statusSize+4)
+			maxStatusH := max(errLineH, actions.Y-4-(headRect.Y+headRect.Height+2))
+			maxLines := 1
+			if maxStatusH >= errLineH*2 {
+				maxLines = 2
+			}
+			errStyle := gfx.TextStyle{Color: palette.muted, Size: statusSize}
+			lines := canvas.WrapLines(nil, status, errStyle.Size, errStyle.Weight, statusArea.Width, maxLines)
+			statusBounds := gfx.Rect{X: statusArea.X, Y: headRect.Y + headRect.Height + 2, Width: statusArea.Width, Height: float32(max(1, len(lines))) * errLineH}
+			for index, line := range lines {
+				canvas.Label(line, gfx.Rect{X: statusBounds.X, Y: statusBounds.Y + float32(index)*errLineH, Width: statusBounds.Width, Height: errLineH}, errStyle)
+			}
+			canvas.HoverHint(page, statusBounds, status, updateStatusID)
+			canvas.HitWithOptions(updateStatusID, statusBounds, status, gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
+			state.paintUpdateActionButtons(canvas, actions, 28)
+			return
+		}
 		button := settingsControl(statusArea, state.settingsButtonWidth(canvas, buttonLabel), 28)
 		textW := max(40, button.X-statusArea.X-12)
 		top := statusArea.Y + max(4, (statusArea.Height-34)/2)
@@ -720,7 +750,7 @@ func (state *model) updateStatus() string {
 	case errors.Is(panel.err, update.ErrManagedExternally):
 		return state.tr("Use your system package manager", "请使用系统包管理器更新")
 	case panel.err != nil:
-		return state.tr("Update failed: ", "更新失败：") + panel.err.Error()
+		return state.tr("Update failed: ", "更新失败：") + summarizeUpdateError(panel.err, state.chineseUI)
 	case panel.prepared != nil:
 		if panel.candidate != nil && panel.candidate.Version() != "" {
 			ver := strings.TrimPrefix(panel.candidate.Version(), "v")
@@ -744,4 +774,194 @@ func updateSize(size int64) string {
 		return fmt.Sprintf("%.1f KiB", float64(size)/1024)
 	}
 	return fmt.Sprintf("%.1f MiB", float64(size)/(1<<20))
+}
+
+var (
+	reUpdateHTTPStatus = regexp.MustCompile(`(?i)(?:^|:\s+|\bhttp(?:/\d(?:\.\d)?)?\s+|\bstatus(?:\s+code)?\s+)([45]\d{2})(?:\s+[a-z][a-z -]*|$)`)
+	reUpdateErrorURL   = regexp.MustCompile(`https?://[^\s"'):]+`)
+	reUpdateMethodWrap = regexp.MustCompile(`(?i)\b(?:get|head|post)\s+""\s*:\s*`)
+)
+
+func summarizeUpdateError(err error, chinese bool) string {
+	if err == nil {
+		return ""
+	}
+	var multi *updater.MultiSourceError
+	if errors.As(err, &multi) && len(multi.Attempts) > 0 {
+		parts := make([]string, 0, len(multi.Attempts))
+		for _, attempt := range multi.Attempts {
+			src := strings.TrimSpace(attempt.Source)
+			if src == "" {
+				src = "source"
+			}
+			reason := summarizeSingleUpdateError(attempt.Err, chinese)
+			if chinese {
+				parts = append(parts, fmt.Sprintf("%s（%s）", src, reason))
+			} else {
+				parts = append(parts, fmt.Sprintf("%s (%s)", src, reason))
+			}
+		}
+		if chinese {
+			return strings.Join(parts, "、")
+		}
+		return strings.Join(parts, ", ")
+	}
+	return summarizeSingleUpdateError(err, chinese)
+}
+
+func summarizeSingleUpdateError(err error, chinese bool) string {
+	tr := func(en, zh string) string {
+		if chinese {
+			return zh
+		}
+		return en
+	}
+	if err == nil {
+		return tr("unknown error", "未知错误")
+	}
+
+	switch {
+	case errors.Is(err, context.Canceled):
+		return tr("canceled", "已取消")
+	case errors.Is(err, update.ErrSignature), errors.Is(err, update.ErrUntrusted):
+		return tr("bad signature", "签名无效")
+	case errors.Is(err, update.ErrExpired):
+		return tr("feed expired", "更新源已过期")
+	case errors.Is(err, update.ErrChecksum), errors.Is(err, update.ErrSize):
+		return tr("checksum mismatch", "文件校验失败")
+	case errors.Is(err, update.ErrNoAsset):
+		return tr("no package for platform", "无当前平台安装包")
+	case errors.Is(err, update.ErrTooLarge):
+		return tr("response too large", "响应体积超限")
+	case errors.Is(err, update.ErrInsecureURL):
+		return tr("insecure URL", "非 HTTPS 链接")
+	case errors.Is(err, update.ErrNotWritable):
+		return tr("install path not writable", "安装目录无写入权限")
+	case errors.Is(err, update.ErrUnsafeArchive):
+		return tr("unsafe archive", "安装包结构不安全")
+	case errors.Is(err, update.ErrManifest):
+		return tr("invalid manifest", "更新清单无效")
+	}
+
+	var dnsErr *net.DNSError
+	if errors.As(err, &dnsErr) {
+		switch {
+		case dnsErr.IsTimeout || dnsErr.Timeout():
+			return tr("DNS timeout", "DNS 解析超时")
+		case dnsErr.IsNotFound:
+			return tr("host not found", "域名无法解析")
+		default:
+			return tr("DNS lookup failed", "DNS 解析失败")
+		}
+	}
+
+	raw := err.Error()
+	lower := strings.ToLower(raw)
+
+	if strings.Contains(lower, "no such host") {
+		return tr("host not found", "域名无法解析")
+	}
+	if strings.Contains(lower, "lookup ") {
+		if strings.Contains(lower, "timeout") || strings.Contains(lower, "timed out") || strings.Contains(lower, "deadline exceeded") {
+			return tr("DNS timeout", "DNS 解析超时")
+		}
+		return tr("DNS lookup failed", "DNS 解析失败")
+	}
+
+	var (
+		unknownAuth x509.UnknownAuthorityError
+		certInvalid x509.CertificateInvalidError
+		hostErr     x509.HostnameError
+		sysRoots    x509.SystemRootsError
+		tlsHeader   tls.RecordHeaderError
+	)
+	if errors.As(err, &unknownAuth) || errors.As(err, &certInvalid) || errors.As(err, &hostErr) || errors.As(err, &sysRoots) || errors.As(err, &tlsHeader) ||
+		strings.Contains(lower, "x509:") || strings.Contains(lower, "tls:") || strings.Contains(lower, "certificate") {
+		return tr("TLS certificate error", "TLS 证书错误")
+	}
+
+	if strings.Contains(lower, "proxyconnect") {
+		return tr("proxy connection failed", "代理连接失败")
+	}
+	if strings.Contains(lower, "connection refused") || strings.Contains(lower, "actively refused") {
+		return tr("connection refused", "连接被拒绝")
+	}
+	if strings.Contains(lower, "network is unreachable") || strings.Contains(lower, "no route to host") || strings.Contains(lower, "unreachable network") {
+		return tr("network unreachable", "网络不可达")
+	}
+
+	if code := extractUpdateHTTPStatus(raw); code >= 400 && code <= 599 {
+		return fmt.Sprintf("HTTP %d", code)
+	}
+
+	if errors.Is(err, context.DeadlineExceeded) {
+		return tr("timed out", "连接超时")
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return tr("timed out", "连接超时")
+	}
+	if strings.Contains(lower, "timeout") || strings.Contains(lower, "timed out") || strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "nothing arrived for") {
+		return tr("timed out", "连接超时")
+	}
+
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) ||
+		strings.Contains(lower, "connection reset") || strings.Contains(lower, "forcibly closed") || strings.Contains(lower, "broken pipe") || strings.Contains(lower, "unexpected eof") {
+		return tr("connection reset", "连接中断")
+	}
+	if errors.Is(err, update.ErrInterrupted) {
+		return tr("download interrupted", "下载中断")
+	}
+
+	return sanitizeFallbackUpdateError(err, chinese)
+}
+
+func extractUpdateHTTPStatus(raw string) int {
+	matches := reUpdateHTTPStatus.FindStringSubmatch(raw)
+	if len(matches) < 2 {
+		return 0
+	}
+	code, err := strconv.Atoi(matches[1])
+	if err != nil {
+		return 0
+	}
+	return code
+}
+
+func sanitizeFallbackUpdateError(err error, chinese bool) string {
+	raw := err.Error()
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) && urlErr.Err != nil {
+		raw = urlErr.Err.Error()
+	}
+	cleaned := reUpdateErrorURL.ReplaceAllString(raw, "")
+	cleaned = reUpdateMethodWrap.ReplaceAllString(cleaned, "")
+	for strings.HasPrefix(strings.ToLower(strings.TrimSpace(cleaned)), "update:") {
+		cleaned = strings.TrimSpace(cleaned)
+		cleaned = strings.TrimSpace(cleaned[len("update:"):])
+	}
+	cleaned = strings.Join(strings.Fields(strings.Trim(cleaned, " :;,.()\"'")), " ")
+	if cleaned == "" {
+		if chinese {
+			return "请求失败"
+		}
+		return "request failed"
+	}
+	maxRunes := 44
+	if chinese {
+		maxRunes = 26
+	}
+	if utf8.RuneCountInString(cleaned) > maxRunes {
+		var b strings.Builder
+		n := 0
+		for _, r := range cleaned {
+			if n >= maxRunes-1 {
+				break
+			}
+			b.WriteRune(r)
+			n++
+		}
+		cleaned = strings.TrimSpace(b.String()) + "…"
+	}
+	return cleaned
 }

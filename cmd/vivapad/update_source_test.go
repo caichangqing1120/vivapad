@@ -2,7 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
+	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -440,5 +444,211 @@ func TestUpdateStatusDistinguishesSignatureFromMixedMultiSourceErrors(t *testing
 		if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
 			t.Fatalf("mixed error status layout (%dx%d) problems: %+v", size[0], size[1], problems)
 		}
+	}
+}
+
+func TestUpdateFailureSummariesAndHeadlessLayout(t *testing.T) {
+	realDualDNSTimeout := &updater.MultiSourceError{
+		Stage: "check",
+		Attempts: []updater.SourceAttemptError{
+			{
+				Source: updater.SourceCNB,
+				Err: fmt.Errorf("update: %w", &url.Error{
+					Op:  "Get",
+					URL: buildinfo.CNBStableFeedURL,
+					Err: &net.OpError{
+						Op:  "dial",
+						Net: "tcp",
+						Err: &net.DNSError{Err: "i/o timeout", Name: "cnb.cool", IsTimeout: true},
+					},
+				}),
+			},
+			{
+				Source: updater.SourceGitHub,
+				Err: fmt.Errorf("update: %w", &url.Error{
+					Op:  "Get",
+					URL: buildinfo.StableFeedURL,
+					Err: &net.OpError{
+						Op:  "dial",
+						Net: "tcp",
+						Err: &net.DNSError{Err: "i/o timeout", Name: "github.com", IsTimeout: true},
+					},
+				}),
+			},
+		},
+	}
+
+	cases := []struct {
+		name   string
+		err    error
+		wantZH string
+		wantEN string
+	}{
+		{
+			name:   "dual-source-dns-timeout",
+			err:    realDualDNSTimeout,
+			wantZH: "更新失败：cnb（DNS 解析超时）、github（DNS 解析超时）",
+			wantEN: "Update failed: cnb (DNS timeout), github (DNS timeout)",
+		},
+		{
+			name: "dns-no-such-host",
+			err: fmt.Errorf("update: %w", &url.Error{
+				Op:  "Get",
+				URL: buildinfo.StableFeedURL,
+				Err: &net.DNSError{Err: "no such host", Name: "github.com", IsNotFound: true},
+			}),
+			wantZH: "更新失败：域名无法解析",
+			wantEN: "Update failed: host not found",
+		},
+		{
+			name:   "tcp-port-500-timeout-not-misparsed-as-http-500",
+			err:    errors.New(`update: Get "https://cnb.cool/latest.json": dial tcp 203.0.113.10:500: i/o timeout`),
+			wantZH: "更新失败：连接超时",
+			wantEN: "Update failed: timed out",
+		},
+		{
+			name:   "proxy-connection-refused",
+			err:    errors.New(`update: Get "https://github.com/latest.json": proxyconnect tcp: dial tcp 127.0.0.1:6152: connect: connection refused`),
+			wantZH: "更新失败：代理连接失败",
+			wantEN: "Update failed: proxy connection failed",
+		},
+		{
+			name:   "direct-connection-refused",
+			err:    errors.New(`update: Get "https://github.com/latest.json": dial tcp 140.82.114.4:443: connect: connection refused`),
+			wantZH: "更新失败：连接被拒绝",
+			wantEN: "Update failed: connection refused",
+		},
+		{
+			name:   "tls-unknown-authority",
+			err:    fmt.Errorf("update: %w", &url.Error{Op: "Get", URL: buildinfo.StableFeedURL, Err: x509.UnknownAuthorityError{}}),
+			wantZH: "更新失败：TLS 证书错误",
+			wantEN: "Update failed: TLS certificate error",
+		},
+		{
+			name: "multi-source-http-404-and-502",
+			err: &updater.MultiSourceError{
+				Stage: "download",
+				Attempts: []updater.SourceAttemptError{
+					{Source: updater.SourceCNB, Err: fmt.Errorf("update: %s: 404 Not Found", buildinfo.CNBStableFeedURL)},
+					{Source: updater.SourceGitHub, Err: fmt.Errorf("%w: %s: update: %s: 502 Bad Gateway", update.ErrInterrupted, buildinfo.StableFeedURL, buildinfo.StableFeedURL)},
+				},
+			},
+			wantZH: "更新失败：cnb（HTTP 404）、github（HTTP 502）",
+			wantEN: "Update failed: cnb (HTTP 404), github (HTTP 502)",
+		},
+		{
+			name:   "unknown-url-error-strips-url-and-prefix",
+			err:    fmt.Errorf("update: %w", &url.Error{Op: "Get", URL: buildinfo.CNBStableFeedURL, Err: errors.New("custom transport failure")}),
+			wantZH: "更新失败：custom transport failure",
+			wantEN: "Update failed: custom transport failure",
+		},
+	}
+
+	state := newStartupModel(nil, filepath.Join(t.TempDir(), "settings", "session.json"))
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			state.updates.err = tc.err
+
+			state.chineseUI = true
+			state.language = "zh-CN"
+			if got := state.updateStatus(); got != tc.wantZH {
+				t.Fatalf("zh updateStatus() = %q, want %q", got, tc.wantZH)
+			}
+
+			state.chineseUI = false
+			state.language = "en"
+			if got := state.updateStatus(); got != tc.wantEN {
+				t.Fatalf("en updateStatus() = %q, want %q", got, tc.wantEN)
+			}
+		})
+	}
+
+	shotDir := os.Getenv("VIVAPAD_UPDATE_SHOT_DIR")
+	for _, view := range []struct {
+		name     string
+		width    int
+		height   int
+		chinese  bool
+		textSize string
+		dark     bool
+		shot     string
+	}{
+		{"zh-1280x800-medium-dark", 1280, 800, true, "medium", true, "about-error-zh-1280x800-dark.png"},
+		{"en-1280x800-medium-light", 1280, 800, false, "medium", false, "about-error-en-1280x800-light.png"},
+		{"zh-940x620-medium-light", 940, 620, true, "medium", false, "about-error-zh-940x620-light.png"},
+		{"zh-800x600-large-dark", 800, 600, true, "large", true, "about-error-zh-800x600-large.png"},
+		{"en-800x600-medium-light", 800, 600, false, "medium", false, ""},
+		{"zh-640x400-compact", 640, 400, true, "medium", false, "about-error-zh-640x400-compact.png"},
+		{"en-640x400-compact-large", 640, 400, false, "large", true, ""},
+	} {
+		t.Run("layout-"+view.name, func(t *testing.T) {
+			m := newStartupModel(nil, filepath.Join(t.TempDir(), "session.json"))
+			m.chineseUI = view.chinese
+			if view.chinese {
+				m.language = "zh-CN"
+			} else {
+				m.language = "en"
+			}
+			m.uiTextSize = view.textSize
+			if view.dark {
+				m.themeChoice = preferences.ModernDark
+			} else {
+				m.themeChoice = preferences.ClassicLight
+			}
+			m.updates.err = realDualDNSTimeout
+
+			session, err := headless.Open(newConfig(m), nil, headless.Options{Scale: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+			driver := session.Driver()
+
+			m.openUpdatePreferences()
+			if err := driver.Resize(view.width, view.height); err != nil {
+				t.Fatal(err)
+			}
+			snap := driver.Snapshot()
+			if problems := headless.CheckLayout(snap); len(problems) != 0 {
+				t.Fatalf("%s CheckLayout problems: %+v", view.name, problems)
+			}
+
+			autoHit := mustFindHit(t, snap, updateAutoID)
+			statusHit := mustFindHit(t, snap, updateStatusID)
+			checkBtnHit := mustFindHit(t, snap, checkUpdateID)
+			if autoHit.Bounds.Y+autoHit.Bounds.Height > statusHit.Bounds.Y+0.5 {
+				t.Fatalf("%s auto toggle %+v overlaps error status %+v", view.name, autoHit.Bounds, statusHit.Bounds)
+			}
+			if statusHit.Bounds.Y+statusHit.Bounds.Height > checkBtnHit.Bounds.Y+0.5 {
+				t.Fatalf("%s error status %+v overlaps Check button %+v", view.name, statusHit.Bounds, checkBtnHit.Bounds)
+			}
+
+			// Rendered text lines for the error summary must never be truncated with "…" or leak raw URLs.
+			var statusLines []string
+			for _, txt := range snap.Texts {
+				if txt.Bounds.Y+txt.Bounds.Height >= statusHit.Bounds.Y-1 && txt.Bounds.Y <= statusHit.Bounds.Y+statusHit.Bounds.Height+1 &&
+					txt.Bounds.X >= statusHit.Bounds.X-1 && txt.Bounds.X <= statusHit.Bounds.X+statusHit.Bounds.Width+1 {
+					if strings.HasSuffix(txt.Value, "…") {
+						t.Fatalf("%s error summary line was truncated with ellipsis: %q", view.name, txt.Value)
+					}
+					statusLines = append(statusLines, txt.Value)
+				}
+			}
+			joinedRendered := strings.Join(statusLines, " ")
+			if !strings.Contains(joinedRendered, "cnb") || !strings.Contains(joinedRendered, "github") || strings.Contains(joinedRendered, "https://") || strings.Contains(joinedRendered, "update:") {
+				t.Fatalf("%s unexpected rendered error text: %q", view.name, joinedRendered)
+			}
+			// On standard desktop widths (1280x800 and 940x620) with medium text, the concise summary must fit on a single line!
+			if view.width >= 940 && view.textSize == "medium" && len(statusLines) != 1 {
+				t.Fatalf("%s expected single-line error summary at %dx%d, got %d lines: %q", view.name, view.width, view.height, len(statusLines), statusLines)
+			}
+
+			if shotDir != "" && view.shot != "" {
+				outPath := filepath.Join(shotDir, view.shot)
+				if err := session.Screenshot(outPath); err != nil && !strings.Contains(err.Error(), "no offscreen renderer") {
+					t.Fatalf("screenshot %s: %v", outPath, err)
+				}
+			}
+		})
 	}
 }
