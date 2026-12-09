@@ -644,3 +644,35 @@ func TestHexSaveFailureKeepsEdits(t *testing.T) {
 		t.Fatal("save error lost edits or was not shown")
 	}
 }
+
+func TestHexToolbarClearsCustomTitlebarControls(t *testing.T) {
+	state, driver := startDriver(t)
+	defer state.discardHexView()
+	state.testTitlebarInsets = &[2]float32{0, 138}
+	for _, vp := range [][2]int{{1280, 800}, {700, 620}} {
+		if err := driver.Resize(vp[0], vp[1]); err != nil {
+			t.Fatal(err)
+		}
+		path := hexFixture(t, []byte{0xde, 0xad, 0xbe, 0xef})
+		openHexFixture(t, state, driver, path)
+		for _, id := range []gfx.ID{hexPathID, hexOpenID, hexCloseID} {
+			var bounds gfx.Rect
+			for _, hit := range driver.Snapshot().Hits {
+				if hit.ID == id {
+					bounds = hit.Bounds
+					break
+				}
+			}
+			if bounds.Width == 0 {
+				t.Fatalf("at %dx%d missing hit %v", vp[0], vp[1], id)
+			}
+			if bounds.Y < menuHeight {
+				t.Fatalf("at %dx%d hit %v bounds %+v overlaps %vpx custom titlebar controls [0..%v)", vp[0], vp[1], id, bounds, menuHeight, menuHeight)
+			}
+		}
+		clickID(t, driver, hexCloseID)
+		if state.hexView != nil {
+			t.Fatalf("at %dx%d hexCloseID failed to close Hex View", vp[0], vp[1])
+		}
+	}
+}

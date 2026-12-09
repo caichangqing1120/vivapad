@@ -49,8 +49,9 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 		if event.Kind == gfx.PointerMove {
 			dx := event.X - state.prefsResizeStartX
 			dy := event.Y - state.prefsResizeStartY
-			maxW, maxH := max(0, event.Viewport.Width-32), max(0, event.Viewport.Height-48)
-			minW, minH := min(float32(560), maxW), min(float32(360), maxH)
+			maxW := max(0, event.Viewport.Width-32)
+			minW := min(float32(560), maxW)
+			minH, maxH, _ := state.preferencesDialogVerticalLimits(event.Viewport.Height)
 			w, h := state.prefsResizeStartW, state.prefsResizeStartH
 			switch state.prefsResizeMode {
 			case 1:

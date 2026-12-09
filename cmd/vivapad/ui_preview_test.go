@@ -337,7 +337,7 @@ func TestGenerateUIPreviewSuite(t *testing.T) {
 		state := newStartupModel([]string{mainGo, pickerGo}, filepath.Join(dir, "session.json"))
 		state.chineseUI = true
 		state.themeChoice = preferences.ClassicLight
-		for i := 1; i <= 6; i++ {
+		for i := 1; i <= 8; i++ {
 			extra := state.space.NewDocument()
 			extra.Name = fmt.Sprintf("module_%02d.go", i)
 		}

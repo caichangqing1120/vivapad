@@ -102,7 +102,20 @@ func (state *model) paintHexView(canvas *gfx.Canvas, size gfx.Size) {
 	defer func() { canvas.PopLayer(); canvas.PopFocusScope() }()
 	canvas.Fill(bounds, p.editorBackground)
 	canvas.HitWithOptions(dialogBackdropID, bounds, state.preferenceText(hexViewCommand), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
-	inner := bounds.Inset(gfx.All(10))
+	topInset := float32(10)
+	if !state.fullscreen {
+		leading, trailing := state.titlebarInsets(canvas)
+		if state.customTitlebar || leading > 0 || trailing > 0 {
+			tbH := customTitlebarHeightFor(state, false)
+			topInset = max(topInset, tbH+6)
+			if state.customTitlebar {
+				if dragW := size.Width - leading - trailing; dragW > 0 {
+					canvas.MoveRegion(gfx.Rect{X: leading, Y: 0, Width: dragW, Height: tbH})
+				}
+			}
+		}
+	}
+	inner := bounds.Inset(gfx.Insets{Top: topInset, Right: 10, Bottom: 10, Left: 10})
 	row := func(y, h float32) gfx.Rect { return gfx.Rect{X: inner.X, Y: y, Width: inner.Width, Height: h} }
 	button := func(id gfx.ID, x, y, w float32, label string, disabled bool, active bool) bool {
 		b := gfx.Rect{X: x, Y: y, Width: w, Height: 25}

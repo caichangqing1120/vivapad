@@ -213,9 +213,24 @@ func (state *model) closePreferences() {
 	state.requestEditorCommandFocus()
 }
 
+func (state *model) preferencesDialogVerticalLimits(viewportHeight float32) (minH, maxH, topMinY float32) {
+	topMinY = 24
+	if state != nil && state.customTitlebar && !state.fullscreen {
+		topMinY = max(topMinY, customTitlebarHeightFor(state, false)+8)
+	}
+	if viewportHeight >= 520 {
+		maxH = max(0, viewportHeight-2*topMinY)
+	} else {
+		maxH = max(0, viewportHeight-topMinY-12)
+	}
+	minH = min(float32(360), maxH)
+	return minH, maxH, topMinY
+}
+
 func (state *model) preferencesDialogSize(viewport gfx.Size) (float32, float32) {
-	maxW, maxH := max(0, viewport.Width-32), max(0, viewport.Height-48)
-	minW, minH := min(float32(560), maxW), min(float32(360), maxH)
+	maxW := max(0, viewport.Width-32)
+	minW := min(float32(560), maxW)
+	minH, maxH, _ := state.preferencesDialogVerticalLimits(viewport.Height)
 	width := float32(920)
 	if state.prefsCustomWidth > 0 {
 		width = state.prefsCustomWidth
@@ -283,7 +298,8 @@ func (state *model) paintPreferencesDialog(canvas *gfx.Canvas, size gfx.Size) {
 	canvas.PushLayer(4)
 
 	width, height := state.preferencesDialogSize(size)
-	x, y := (size.Width-width)/2, (size.Height-height)/2
+	_, _, topMinY := state.preferencesDialogVerticalLimits(size.Height)
+	x, y := (size.Width-width)/2, max(min(topMinY, max(0, size.Height-height)), (size.Height-height)/2)
 	shell := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	canvas.Elevate(shell, 16, gfx.ShadowLG)
 	canvas.RoundedBorder(shell, 16, 1, surface.border, surface.canvas)

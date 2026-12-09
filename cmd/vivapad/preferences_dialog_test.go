@@ -296,7 +296,8 @@ func TestCapturePreferencesDialogWhenRequested(t *testing.T) {
 
 func TestPreferencesDialogDragResize(t *testing.T) {
 	state, driver := startDriver(t)
-	if err := driver.Resize(1280, 800); err != nil {
+	vp := gfx.Size{Width: 1280, Height: 860}
+	if err := driver.Resize(int(vp.Width), int(vp.Height)); err != nil {
 		t.Fatal(err)
 	}
 	state.chineseUI = true
@@ -304,7 +305,7 @@ func TestPreferencesDialogDragResize(t *testing.T) {
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
 	}
-	beforeW, beforeH := state.preferencesDialogSize(gfx.Size{Width: 1280, Height: 800})
+	beforeW, beforeH := state.preferencesDialogSize(vp)
 	var corner gfx.Rect
 	for _, hit := range driver.Snapshot().Hits {
 		if hit.ID == prefsResizeCornerID {
@@ -325,7 +326,7 @@ func TestPreferencesDialogDragResize(t *testing.T) {
 	if err := driver.Release(cx+90, cy+70, gfx.PointerButtonPrimary); err != nil {
 		t.Fatal(err)
 	}
-	afterW, afterH := state.preferencesDialogSize(gfx.Size{Width: 1280, Height: 800})
+	afterW, afterH := state.preferencesDialogSize(vp)
 	if afterW <= beforeW+80 || afterH <= beforeH+60 {
 		t.Fatalf("corner drag did not expand dialog: before=(%v,%v) after=(%v,%v)", beforeW, beforeH, afterW, afterH)
 	}
@@ -352,7 +353,7 @@ func TestPreferencesDialogDragResize(t *testing.T) {
 	if err := driver.Release(rx-40, ry, gfx.PointerButtonPrimary); err != nil {
 		t.Fatal(err)
 	}
-	narrowW, _ := state.preferencesDialogSize(gfx.Size{Width: 1280, Height: 800})
+	narrowW, _ := state.preferencesDialogSize(vp)
 	if narrowW >= afterW {
 		t.Fatalf("right edge drag did not shrink width: before=%v after=%v", afterW, narrowW)
 	}
@@ -376,7 +377,7 @@ func TestPreferencesDialogDragResize(t *testing.T) {
 	}
 	for _, tc := range cornerCases {
 		t.Run(tc.name, func(t *testing.T) {
-			w0, h0 := state.preferencesDialogSize(gfx.Size{Width: 1280, Height: 800})
+			w0, h0 := state.preferencesDialogSize(vp)
 			var target gfx.Rect
 			for _, hit := range driver.Snapshot().Hits {
 				if hit.ID == tc.id {
@@ -397,17 +398,40 @@ func TestPreferencesDialogDragResize(t *testing.T) {
 			if err := driver.Release(hx+tc.dx, hy+tc.dy, gfx.PointerButtonPrimary); err != nil {
 				t.Fatal(err)
 			}
-			w1, h1 := state.preferencesDialogSize(gfx.Size{Width: 1280, Height: 800})
-			if tc.dx != 0 && (w1 > w0) != tc.wantWGT {
+			w1, h1 := state.preferencesDialogSize(vp)
+			if tc.dx != 0 && (w1 == w0 || (w1 > w0) != tc.wantWGT) {
 				t.Fatalf("%s width change wrong: w0=%v w1=%v", tc.name, w0, w1)
 			}
-			if tc.dy != 0 && (h1 > h0) != tc.wantHGT {
+			if tc.dy != 0 && (h1 == h0 || (h1 > h0) != tc.wantHGT) {
 				t.Fatalf("%s height change wrong: h0=%v h1=%v", tc.name, h0, h1)
 			}
 			if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
 				t.Fatalf("%s layout problems: %+v", tc.name, problems)
 			}
 		})
+	}
+
+	// Ensure maximum clamped Preferences dialog keeps top resize handles clear of 36px custom titlebar WindowControls.
+	state.prefsCustomWidth, state.prefsCustomHeight = 9999, 9999
+	for _, checkSize := range [][2]int{{1280, 800}, {1160, 720}, {640, 400}} {
+		if err := driver.Resize(checkSize[0], checkSize[1]); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []gfx.ID{prefsResizeTopLeftID, prefsResizeTopRightID, prefsResizeTopID} {
+			var bounds gfx.Rect
+			for _, hit := range driver.Snapshot().Hits {
+				if hit.ID == id {
+					bounds = hit.Bounds
+					break
+				}
+			}
+			if bounds.Width == 0 || bounds.Y+bounds.Height/2 < menuHeight+4 {
+				t.Fatalf("at %dx%d handle %v center Y=%v overlaps %vpx titlebar controls", checkSize[0], checkSize[1], id, bounds.Y+bounds.Height/2, menuHeight)
+			}
+		}
 	}
 }
 
