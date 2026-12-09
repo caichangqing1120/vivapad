@@ -169,9 +169,7 @@ func (state *model) command(command string) {
 	editStart := doc.Editor.Selection().Start
 	defer func() {
 		if state.menuOpen < 0 {
-			state.menuOverflowOpen = false
-			state.winAppMenuOpen = false
-			state.winAppMenuHadChild = false
+			state.closeAllMenus()
 		}
 		notice := state.notice
 		if trackActiveSource {

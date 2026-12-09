@@ -289,6 +289,7 @@ func (state *model) closeAllMenus() {
 	state.menuOverflowOpen = false
 	state.winAppMenuOpen = false
 	state.winAppMenuHadChild = false
+	state.pendingMenuFocus = gfx.ID{}
 	state.menuHoverGeo().hoverOpenedTopMenu = -1
 }
 

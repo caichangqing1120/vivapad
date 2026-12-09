@@ -43,10 +43,15 @@ func (state *model) syncAdminSaveCacheDraft() {
 
 func (state *model) applyPreferences(stored preferences.State) {
 	state.language, state.uiTextSize = stored.Language, stored.UITextSize
+	prevScheme := state.winHeaderScheme
 	if stored.HeaderLayout == "minimal" {
 		state.winHeaderScheme = "B"
 	} else {
 		state.winHeaderScheme = "A"
+	}
+	if prevScheme != "" && prevScheme != state.winHeaderScheme {
+		state.closeAllMenus()
+		state.tabPicker.open = false
 	}
 	state.showTabNumbers, state.autoCheckUpdates, state.autoUpdate = stored.ShowTabNumbers, stored.AutoCheckUpdates, stored.AutoUpdate
 	state.restorePreviousSession = stored.RestorePreviousSession

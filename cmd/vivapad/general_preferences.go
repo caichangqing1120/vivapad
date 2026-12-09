@@ -82,10 +82,7 @@ func (state *model) selectNumberedTab(index int, target gfx.ID) gfx.EventResult 
 	state.activatePane(pane)
 	state.space.Select(state.documentIndex(docs[index]))
 	state.paneDocs[pane] = docs[index]
-	state.closeAllMenuSubmenus()
-	state.menuOpen = -1
-	state.menuOverflowOpen = false
-	state.winAppMenuOpen, state.winAppMenuHadChild = false, false
+	state.closeAllMenus()
 	return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}
 }
 
@@ -405,6 +402,8 @@ func (state *model) resetPreferences() {
 		return
 	}
 	state.applyPreferences(defaults)
+	state.closeAllMenus()
+	state.tabPicker.open = false
 	state.syncNativeMenuBar()
 	state.resetUpdateChannelOrSourceState()
 	state.openPrintPreferenceFields()

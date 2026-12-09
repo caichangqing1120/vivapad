@@ -85,7 +85,7 @@ func (state *model) paintRunMenu(canvas *gfx.Canvas, size gfx.Size, origin float
 	if chosen == 0 {
 		state.command("Run...")
 	} else if chosen > 0 {
-		state.menuOpen = -1
+		state.closeAllMenus()
 		if err := state.launchRunTemplate(state.namedRuns[chosen-1].Template); err != nil {
 			state.notice = "Run failed: " + err.Error()
 		}

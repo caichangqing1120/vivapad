@@ -983,12 +983,37 @@ func TestResetAndApplyPreferencesCleanUpdateStateAndStagingDir(t *testing.T) {
 		state.winAppMenuOpen = true
 		state.winAppMenuHadChild = true
 		state.hashMenuOpen = true
+		state.pendingMenuFocus = menuScope.At(0)
+		state.menuHoverGeo().hoverOpenedTopMenu = 0
 		if _, err := driver.ShortcutChord(primary(), '1'); err != nil {
 			t.Fatal(err)
 		}
-		if state.menuOpen != -1 || state.menuOverflowOpen || state.winAppMenuOpen || state.winAppMenuHadChild || state.hashMenuOpen {
-			t.Fatalf("selectNumberedTab left menu flags open: menuOpen=%d overflow=%v appMenu=%v hadChild=%v hash=%v",
-				state.menuOpen, state.menuOverflowOpen, state.winAppMenuOpen, state.winAppMenuHadChild, state.hashMenuOpen)
+		if state.menuOpen != -1 || state.menuOverflowOpen || state.winAppMenuOpen || state.winAppMenuHadChild || state.hashMenuOpen || !state.pendingMenuFocus.IsZero() || state.menuHoverGeo().hoverOpenedTopMenu != -1 {
+			t.Fatalf("selectNumberedTab left menu flags open: menuOpen=%d overflow=%v appMenu=%v hadChild=%v hash=%v pendingFocus=%v hoverTop=%d",
+				state.menuOpen, state.menuOverflowOpen, state.winAppMenuOpen, state.winAppMenuHadChild, state.hashMenuOpen, state.pendingMenuFocus, state.menuHoverGeo().hoverOpenedTopMenu)
+		}
+	})
+
+	t.Run("resetPreferences restores default header scheme A and closes open menus and tab picker", func(t *testing.T) {
+		state, _ := startDriver(t)
+		state.preferencesPath = filepath.Join(t.TempDir(), "settings.json")
+		state.winHeaderScheme = "B"
+		state.menuOpen = 2
+		state.menuOverflowOpen = true
+		state.winAppMenuOpen = true
+		state.winAppMenuHadChild = true
+		state.tabPicker.open = true
+		state.pendingMenuFocus = menuScope.At(2)
+		state.menuHoverGeo().hoverOpenedTopMenu = 2
+
+		state.resetPreferences()
+
+		if state.winHeaderScheme != "A" {
+			t.Fatalf("winHeaderScheme after resetPreferences = %q, want A", state.winHeaderScheme)
+		}
+		if state.menuOpen != -1 || state.menuOverflowOpen || state.winAppMenuOpen || state.winAppMenuHadChild || state.tabPicker.open || !state.pendingMenuFocus.IsZero() || state.menuHoverGeo().hoverOpenedTopMenu != -1 {
+			t.Fatalf("resetPreferences left stale menu/picker state: menuOpen=%d overflow=%v appMenu=%v hadChild=%v picker=%v",
+				state.menuOpen, state.menuOverflowOpen, state.winAppMenuOpen, state.winAppMenuHadChild, state.tabPicker.open)
 		}
 	})
 }
