@@ -385,7 +385,7 @@ jobs:
     if: github.event_name == 'push' && github.repository == 'caichangqing1120/vivapad'
     needs: [publish]
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -404,12 +404,16 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        if: steps.configured.outputs.value == 'true'
+        with:
+          node-version: '22'
       - name: Copy the release to CNB
         if: steps.configured.outputs.value == 'true'
         env:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
           GH_TOKEN: ${{ github.token }}
-          CNB_UPLOAD_CONCURRENCY: '2'
+          CNB_UPLOAD_CONCURRENCY: '6'
         run: |
           set +x
           set -euo pipefail

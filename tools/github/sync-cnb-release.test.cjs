@@ -771,25 +771,40 @@ test('enforces apiTimeoutMs and uploadTimeoutMs via AbortSignal.timeout and dest
     (err) => err.name === 'TimeoutError' || /timeout|aborted/i.test(String(err)),
   );
 
-  // 2. Object PUT timeout aborts stalled upload and destroys the file read stream in finally
+  // 2a. Default in-memory Buffer upload (<= 128 MiB) avoids createReadStream/half-duplex flow stalls and still enforces uploadTimeoutMs
   stallApi = false;
   stallPut = true;
-  const fastUploadClient = new CnbClient({
+  const fastBufferClient = new CnbClient({
     apiBase: mock.baseUrl,
     repository: 'caichangqing1120/vivapad',
     token: 'cnb_test_secret',
     apiTimeoutMs: 500,
     uploadTimeoutMs: 35,
   });
-  const release = await fastUploadClient.ensureRelease('v1.1.5', { name: 'v1.1.5' });
+  const release = await fastBufferClient.ensureRelease('v1.1.5', { name: 'v1.1.5' });
   createdStreams.length = 0;
 
   await assert.rejects(
-    fastUploadClient.uploadAsset(release.id, sampleFile, true),
+    fastBufferClient.uploadAsset(release.id, sampleFile, true),
+    (err) => err.name === 'TimeoutError' || /timeout|aborted/i.test(String(err)),
+  );
+  assert.equal(createdStreams.length, 0, 'files <= 128 MiB must upload directly from Buffer without createReadStream');
+
+  // 2b. Oversized payloads (> inMemoryUploadMaxBytes) fall back to 4 MiB chunked stream and destroy it in finally
+  const fastStreamClient = new CnbClient({
+    apiBase: mock.baseUrl,
+    repository: 'caichangqing1120/vivapad',
+    token: 'cnb_test_secret',
+    apiTimeoutMs: 500,
+    uploadTimeoutMs: 35,
+    inMemoryUploadMaxBytes: 4096,
+  });
+  await assert.rejects(
+    fastStreamClient.uploadAsset(release.id, sampleFile, true),
     (err) => err.name === 'TimeoutError' || /timeout|aborted/i.test(String(err)),
   );
   assert.equal(createdStreams.length, 1);
-  assert.equal(createdStreams[0].destroyed, true, 'uploadAsset finally block must destroy read stream');
+  assert.equal(createdStreams[0].destroyed, true, 'uploadAsset finally block must destroy fallback read stream');
 });
 
 test('planUploadPhases and parseArgs validate flags, timeouts, and phase ordering', () => {

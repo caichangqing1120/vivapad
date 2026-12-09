@@ -14,9 +14,21 @@ const DEFAULT_API_BASE = 'https://api.cnb.cool';
 const DEFAULT_REPOSITORY = 'caichangqing1120/vivapad';
 const DEFAULT_CONCURRENCY = 3;
 const DEFAULT_RETRY_BASE_MS = 5000;
-const DEFAULT_API_TIMEOUT_MS = 60_000;
-const DEFAULT_UPLOAD_TIMEOUT_MS = 1_200_000;
+const DEFAULT_API_TIMEOUT_MS = 30_000;
+const DEFAULT_UPLOAD_TIMEOUT_MS = 600_000;
+const DEFAULT_IN_MEMORY_UPLOAD_MAX_BYTES = 128 * 1024 * 1024;
+const STREAM_HIGH_WATER_MARK = 4 * 1024 * 1024;
 const MAX_ATTEMPTS = 4;
+
+function formatBytes(bytes) {
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  }
+  if (bytes >= 1024) {
+    return `${(bytes / 1024).toFixed(1)} KiB`;
+  }
+  return `${bytes} B`;
+}
 
 const INSTALLER_ENTRY_NAMES = new Set(['install.sh', 'install.ps1']);
 const FEED_SERIAL_ORDER = ['latest.json.sig', 'latest.json'];
@@ -83,6 +95,7 @@ class CnbClient {
     fetchImpl = globalThis.fetch,
     apiTimeoutMs = DEFAULT_API_TIMEOUT_MS,
     uploadTimeoutMs = DEFAULT_UPLOAD_TIMEOUT_MS,
+    inMemoryUploadMaxBytes = DEFAULT_IN_MEMORY_UPLOAD_MAX_BYTES,
   }) {
     if (!token) {
       throw new Error('CNB_TOKEN is required');
@@ -100,6 +113,7 @@ class CnbClient {
     this.fetchImpl = fetchImpl;
     this.apiTimeoutMs = apiTimeoutMs;
     this.uploadTimeoutMs = uploadTimeoutMs;
+    this.inMemoryUploadMaxBytes = inMemoryUploadMaxBytes;
   }
 
   releaseMetadata(tag, githubRelease, makeLatest = false) {
@@ -175,15 +189,24 @@ class CnbClient {
     }
     const verifyUrl = this.resolveVerifyUrl(target.verify_url);
 
-    const stream = size === 0 ? null : fs.createReadStream(filePath);
+    let stream = null;
     try {
+      let body;
+      if (size === 0) {
+        body = Buffer.alloc(0);
+      } else if (size <= this.inMemoryUploadMaxBytes) {
+        body = await fs.promises.readFile(filePath);
+      } else {
+        stream = fs.createReadStream(filePath, { highWaterMark: STREAM_HIGH_WATER_MARK });
+        body = stream;
+      }
       const uploadInit = {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/octet-stream',
           'Content-Length': `${size}`,
         },
-        body: stream ?? Buffer.alloc(0),
+        body,
         signal: AbortSignal.timeout(this.uploadTimeoutMs),
       };
       if (stream) {
@@ -296,12 +319,16 @@ async function uploadWithRetry(client, releaseId, filePath, overwrite, options =
   const baseDelayMs = options.baseDelayMs ?? DEFAULT_RETRY_BASE_MS;
   const logger = options.logger ?? console;
   const name = path.basename(filePath);
+  const size = fs.statSync(filePath).size;
+  const sizeLabel = formatBytes(size);
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const startedAt = Date.now();
     try {
-      logger.log(`${name}: uploading (attempt ${attempt}/${maxAttempts})`);
+      logger.log(`${name}: uploading (${sizeLabel}, attempt ${attempt}/${maxAttempts})`);
       const attemptOverwrite = Boolean(overwrite || attempt > 1);
       await client.uploadAsset(releaseId, filePath, attemptOverwrite);
-      logger.log(`${name}: uploaded`);
+      const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+      logger.log(`${name}: uploaded (${sizeLabel} in ${elapsedSec}s)`);
       return;
     } catch (error) {
       if (attempt === maxAttempts) {
@@ -418,7 +445,8 @@ async function syncCnbRelease({
   const orderedUploads = [...phases.phase1, ...phases.phase2, ...phases.phase3];
 
   logger.log(
-    `CNB release ${tag}: ${mirrored.size} asset(s) already on mirror, ${orderedUploads.length} to upload ` +
+    `CNB release ${tag} (Node ${process.version}, concurrency=${concurrency}): ` +
+      `${mirrored.size} asset(s) already on mirror, ${orderedUploads.length} to upload ` +
       `(phase1=${phases.phase1.length}, phase2=${phases.phase2.length}, phase3=${phases.phase3.length}).`,
   );
 
@@ -489,8 +517,11 @@ if (require.main === module) {
 module.exports = {
   CnbClient,
   DEFAULT_API_TIMEOUT_MS,
+  DEFAULT_IN_MEMORY_UPLOAD_MAX_BYTES,
   DEFAULT_UPLOAD_TIMEOUT_MS,
+  STREAM_HIGH_WATER_MARK,
   computeFileSha256,
+  formatBytes,
   localAssets,
   mapWithConcurrency,
   parseArgs,

@@ -23,19 +23,22 @@ jobs:
     name: Copy the release to CNB
     if: github.repository == 'caichangqing1120/vivapad'
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
 
       - name: Copy the release to CNB
         env:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
-          CNB_UPLOAD_CONCURRENCY: '2'
+          CNB_UPLOAD_CONCURRENCY: '6'
         run: |
           set +x
           set -euo pipefail
