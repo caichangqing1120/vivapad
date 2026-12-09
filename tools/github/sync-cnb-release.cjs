@@ -14,8 +14,8 @@ const DEFAULT_API_BASE = 'https://api.cnb.cool';
 const DEFAULT_REPOSITORY = 'caichangqing1120/vivapad';
 const DEFAULT_CONCURRENCY = 3;
 const DEFAULT_RETRY_BASE_MS = 5000;
-const DEFAULT_API_TIMEOUT_MS = 30_000;
-const DEFAULT_UPLOAD_TIMEOUT_MS = 300_000;
+const DEFAULT_API_TIMEOUT_MS = 60_000;
+const DEFAULT_UPLOAD_TIMEOUT_MS = 1_200_000;
 const MAX_ATTEMPTS = 4;
 
 const INSTALLER_ENTRY_NAMES = new Set(['install.sh', 'install.ps1']);
