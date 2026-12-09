@@ -597,7 +597,7 @@ func TestUpdateFailureSummariesAndHeadlessLayout(t *testing.T) {
 			}
 			m.updates.err = realDualDNSTimeout
 
-			session, err := headless.Open(newConfig(m), nil, headless.Options{Scale: 2})
+			session, err := headless.Open(newConfig(m), nil, headless.Options{Scale: 2, ReferenceText: shotDir == ""})
 			if err != nil {
 				t.Fatal(err)
 			}
