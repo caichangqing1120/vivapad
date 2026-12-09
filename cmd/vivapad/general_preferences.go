@@ -82,7 +82,10 @@ func (state *model) selectNumberedTab(index int, target gfx.ID) gfx.EventResult 
 	state.activatePane(pane)
 	state.space.Select(state.documentIndex(docs[index]))
 	state.paneDocs[pane] = docs[index]
+	state.closeAllMenuSubmenus()
 	state.menuOpen = -1
+	state.menuOverflowOpen = false
+	state.winAppMenuOpen, state.winAppMenuHadChild = false, false
 	return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}
 }
 
@@ -403,7 +406,7 @@ func (state *model) resetPreferences() {
 	}
 	state.applyPreferences(defaults)
 	state.syncNativeMenuBar()
-	state.stopAutomaticUpdates()
+	state.resetUpdateChannelOrSourceState()
 	state.openPrintPreferenceFields()
 	state.preferencesNotice = state.tr("Default preferences restored", "已恢复默认设置")
 }

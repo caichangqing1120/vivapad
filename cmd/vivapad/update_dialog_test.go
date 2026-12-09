@@ -836,6 +836,163 @@ func TestUpdateInstallDraftEdgeCases(t *testing.T) {
 	})
 }
 
+func TestResetAndApplyPreferencesCleanUpdateStateAndStagingDir(t *testing.T) {
+	t.Run("resetPreferences removes prepared staging directory and restores Check action", func(t *testing.T) {
+		state := newStartupModel(nil, filepath.Join(t.TempDir(), "settings", "session.json"))
+		session, err := headless.Open(newConfig(state), nil, headless.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		driver := session.Driver()
+
+		stagingDir := filepath.Join(t.TempDir(), "staging-beta-payload")
+		if err := os.MkdirAll(stagingDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(stagingDir, "vivapad"), []byte("staged"), 0700); err != nil {
+			t.Fatal(err)
+		}
+
+		state.openUpdatePreferences()
+		state.updateChannel = "beta"
+		state.updates.engine = testM6Updater{}
+		state.updates.candidate = updater.NewCandidateForTest("0.1.0-beta.5", "", 0, 12<<20, "## English\n- Beta notes\n", "")
+		state.updates.prepared = updater.NewPreparedForTest(stagingDir)
+		state.updates.checked = true
+		state.updates.downgrade = true
+		state.updates.downgradeApproved = true
+		state.updates.autoPrompt = true
+
+		if err := driver.Resize(1280, 800); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		clickID(t, driver, preferencesGeneralID)
+		clickID(t, driver, resetPreferencesID)
+		clickID(t, driver, confirmResetPreferencesID)
+
+		if _, err := os.Stat(stagingDir); !os.IsNotExist(err) {
+			t.Fatalf("resetPreferences leaked prepared staging directory: stat err=%v", err)
+		}
+		p := &state.updates
+		if p.prepared != nil || p.candidate != nil || p.engine != nil || p.checked || p.err != nil || p.downgrade || p.downgradePrompt || p.downgradeApproved || p.autoPrompt {
+			t.Fatalf("resetPreferences left stale update state: %+v", state.updates)
+		}
+
+		// Also verify downgradePrompt is cleared when resetPreferences runs directly.
+		p.downgradePrompt = true
+		state.resetPreferences()
+		if p.downgradePrompt {
+			t.Fatal("resetPreferences did not clear downgradePrompt")
+		}
+
+		clickID(t, driver, preferencesAboutID)
+		snap := driver.Snapshot()
+		if problems := headless.CheckLayout(snap); len(problems) != 0 {
+			t.Fatalf("About & Updates after reset layout problems: %+v", problems)
+		}
+		btnID, _, _, _ := state.resolveUpdateAction()
+		if btnID != checkUpdateID {
+			t.Fatalf("update action button after reset = %v, want checkUpdateID (%v)", btnID, checkUpdateID)
+		}
+	})
+
+	t.Run("resetPreferences cancels and abandons in-flight foreground Prepare without polluting state", func(t *testing.T) {
+		state := newStartupModel(nil, filepath.Join(t.TempDir(), "settings", "session.json"))
+		inFlightStaging := filepath.Join(t.TempDir(), "staging-inflight")
+		if err := os.MkdirAll(inFlightStaging, 0700); err != nil {
+			t.Fatal(err)
+		}
+		started := make(chan struct{})
+		finished := make(chan struct{})
+		state.updates.candidate = updater.NewCandidateForTest("1.1.5", "", 0, 10<<20, "", "")
+		state.updates.engine = testM6Updater{
+			prepare: func(ctx context.Context, _ *updater.Candidate, _ func(updater.Progress)) (*updater.Prepared, error) {
+				close(started)
+				<-ctx.Done()
+				defer close(finished)
+				return updater.NewPreparedForTest(inFlightStaging), nil
+			},
+		}
+
+		// Foreground manual download (automatic == false).
+		state.startUpdate(true)
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("foreground Prepare did not start")
+		}
+
+		state.resetPreferences()
+		select {
+		case <-finished:
+		case <-time.After(2 * time.Second):
+			t.Fatal("resetPreferences did not cancel in-flight foreground Prepare")
+		}
+		// Give the worker goroutine a moment to finish its post-Prepare abandoned cleanup.
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(inFlightStaging); os.IsNotExist(err) {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if _, err := os.Stat(inFlightStaging); !os.IsNotExist(err) {
+			t.Fatalf("abandoned foreground Prepare leaked staging directory: %v", err)
+		}
+		state.consumeUpdate()
+		if state.updates.operation != nil || state.updates.prepared != nil || state.updates.candidate != nil || state.updates.err != nil {
+			t.Fatalf("abandoned foreground task polluted post-reset update state: %+v", state.updates)
+		}
+	})
+
+	t.Run("applyPreferences channel or source change cleans prepared staging directory", func(t *testing.T) {
+		state := newStartupModel(nil, filepath.Join(t.TempDir(), "settings", "session.json"))
+		stagingDir := filepath.Join(t.TempDir(), "staging-apply-prefs")
+		if err := os.MkdirAll(stagingDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		state.updateChannel = "beta"
+		state.updates.engine = testM6Updater{}
+		state.updates.candidate = updater.NewCandidateForTest("0.1.0-beta.5", "", 0, 10<<20, "", "")
+		state.updates.prepared = updater.NewPreparedForTest(stagingDir)
+		state.updates.checked = true
+		state.updates.downgrade = true
+		state.updates.downgradeApproved = true
+
+		next := state.currentPreferences()
+		next.UpdateChannel = "stable"
+		state.applyPreferences(next)
+
+		if _, err := os.Stat(stagingDir); !os.IsNotExist(err) {
+			t.Fatalf("applyPreferences channel change leaked staging directory: %v", err)
+		}
+		if state.updates.prepared != nil || state.updates.candidate != nil || state.updates.engine != nil || state.updates.checked || state.updates.downgrade || state.updates.downgradeApproved {
+			t.Fatalf("applyPreferences channel change left stale update state: %+v", state.updates)
+		}
+	})
+
+	t.Run("selectNumberedTab closes hamburger root menu, overflow menu, and submenus", func(t *testing.T) {
+		state, driver := startDriver(t)
+		state.command("New")
+		state.menuOpen = 0
+		state.menuOverflowOpen = true
+		state.winAppMenuOpen = true
+		state.winAppMenuHadChild = true
+		state.hashMenuOpen = true
+		if _, err := driver.ShortcutChord(primary(), '1'); err != nil {
+			t.Fatal(err)
+		}
+		if state.menuOpen != -1 || state.menuOverflowOpen || state.winAppMenuOpen || state.winAppMenuHadChild || state.hashMenuOpen {
+			t.Fatalf("selectNumberedTab left menu flags open: menuOpen=%d overflow=%v appMenu=%v hadChild=%v hash=%v",
+				state.menuOpen, state.menuOverflowOpen, state.winAppMenuOpen, state.winAppMenuHadChild, state.hashMenuOpen)
+		}
+	})
+}
+
 func waitUpdateResult(t *testing.T, state *model) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)

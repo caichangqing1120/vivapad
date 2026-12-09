@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +13,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"github.com/vivaui/viva/update"
 	"vivapad/internal/buildinfo"
 	"vivapad/internal/preferences"
 	"vivapad/internal/updater"
@@ -255,4 +258,187 @@ func realEngineSafeNames(svc updateService) []string {
 		return eng.SourceNames()
 	}
 	return nil
+}
+
+func TestAutoUpdateSourceAndChannelSwitchCoalescesCheckAndChainsDownload(t *testing.T) {
+	origChannel, origFeed, origKey, origBetaKey := buildinfo.Channel, buildinfo.FeedURL, buildinfo.PublicKey, buildinfo.BetaPublicKey
+	t.Cleanup(func() {
+		buildinfo.Channel, buildinfo.FeedURL, buildinfo.PublicKey, buildinfo.BetaPublicKey = origChannel, origFeed, origKey, origBetaKey
+	})
+	buildinfo.Channel = "stable"
+	buildinfo.FeedURL = buildinfo.StableFeedURL
+	buildinfo.PublicKey = buildinfo.StablePublicKey
+	buildinfo.BetaPublicKey = buildinfo.StablePublicKey
+
+	t.Run("fast check under 5s chains directly into auto-download and 5s timer never clears candidate", func(t *testing.T) {
+		state := newStartupModel(nil, filepath.Join(t.TempDir(), "settings", "session.json"))
+		state.autoUpdate = true
+		t.Cleanup(state.closeUpdates)
+
+		state.selectUpdateSource(buildinfo.SourceCNB)
+		job := state.updates.operation
+		if job == nil || !job.automatic || job.quiet || job.download {
+			t.Fatalf("expected foreground automatic Check on source switch, got %+v", job)
+		}
+		if state.updates.schedule == nil || state.updates.schedule.delay != 5*time.Second || !state.updates.schedule.coalesceInitial {
+			t.Fatalf("expected 5s coalesced schedule on source switch, got %+v", state.updates.schedule)
+		}
+
+		// Abandon the live network goroutine cleanly and simulate Check completing at T=0.5s with v1.1.5.
+		job.mutex.Lock()
+		job.abandoned = true
+		job.mutex.Unlock()
+		job.cancel()
+
+		checks, downloads := 0, 0
+		cand := updater.NewCandidateForTest("1.1.5", "1.1.4", 512<<10, 12<<20, "## 中文\n- 双源无缝自动更新\n", "")
+		stagingDir := filepath.Join(t.TempDir(), "staging-fast")
+		if err := os.MkdirAll(stagingDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(stagingDir) })
+		state.updates.engine = testM6Updater{
+			check: func(context.Context) (*updater.Candidate, error) {
+				checks++
+				return cand, nil
+			},
+			prepare: func(context.Context, *updater.Candidate, func(updater.Progress)) (*updater.Prepared, error) {
+				downloads++
+				return updater.NewPreparedForTest(stagingDir), nil
+			},
+		}
+		state.updates.operation = &updateOperation{
+			cancel:    func() {},
+			automatic: job.automatic,
+			quiet:     job.quiet,
+			result:    &updateResult{candidate: cand},
+		}
+
+		state.consumeUpdate()
+		// Must immediately chain into automatic Prepare download!
+		waitUpdateResult(t, state)
+		if downloads != 1 || state.updates.candidate != cand || state.updates.prepared == nil || !state.updates.autoPrompt {
+			t.Fatalf("fast Check did not chain auto-download: downloads=%d cand=%v prepared=%v prompt=%v",
+				downloads, state.updates.candidate, state.updates.prepared, state.updates.autoPrompt)
+		}
+
+		// When the 5s timer fires later, it must NOT clear candidate or re-run Check.
+		state.updates.schedule.due.Store(true)
+		state.consumeScheduledUpdate()
+		if state.updates.schedule.delay != time.Hour {
+			t.Fatalf("schedule after 5s firing = %s, want 1h", state.updates.schedule.delay)
+		}
+		if state.updates.operation != nil || checks != 0 || state.updates.candidate != cand || state.updates.prepared == nil {
+			t.Fatalf("5s coalesced timer caused redundant check or cleared candidate: op=%v checks=%d cand=%v prepared=%v",
+				state.updates.operation, checks, state.updates.candidate, state.updates.prepared)
+		}
+	})
+
+	t.Run("slow primary timeout fallback over 5s still triggers automatic download on completion", func(t *testing.T) {
+		state := newStartupModel(nil, filepath.Join(t.TempDir(), "settings", "session.json"))
+		state.autoUpdate = true
+		t.Cleanup(state.closeUpdates)
+
+		state.selectUpdateChannel("beta")
+		liveJob := state.updates.operation
+		if liveJob == nil || !liveJob.automatic || liveJob.download {
+			t.Fatalf("expected automatic Check job on channel switch, got %+v", liveJob)
+		}
+		liveJob.mutex.Lock()
+		liveJob.abandoned = true
+		liveJob.mutex.Unlock()
+		liveJob.cancel()
+
+		simJob := &updateOperation{
+			cancel:    func() {},
+			automatic: liveJob.automatic,
+			quiet:     liveJob.quiet,
+		}
+		state.updates.operation = simJob
+
+		// At T=5s, Check is still waiting on the primary source 12s timeout.
+		state.updates.schedule.due.Store(true)
+		state.consumeScheduledUpdate()
+		if state.updates.schedule.delay != time.Hour || state.updates.operation != simJob || !simJob.automatic {
+			t.Fatalf("5s firing during slow Check broke schedule or job: schedule=%+v op=%+v", state.updates.schedule, state.updates.operation)
+		}
+
+		// At T=12.5s, fallback source succeeds with Beta candidate -> must still chain automatic download!
+		downloads := 0
+		cand := updater.NewCandidateForTest("0.1.0-beta.5", "", 0, 14<<20, "", "")
+		stagingDir := filepath.Join(t.TempDir(), "staging-slow")
+		if err := os.MkdirAll(stagingDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(stagingDir) })
+		state.updates.engine = testM6Updater{
+			prepare: func(context.Context, *updater.Candidate, func(updater.Progress)) (*updater.Prepared, error) {
+				downloads++
+				return updater.NewPreparedForTest(stagingDir), nil
+			},
+		}
+		simJob.result = &updateResult{candidate: cand}
+
+		state.consumeUpdate()
+		waitUpdateResult(t, state)
+		if downloads != 1 || state.updates.prepared == nil || !state.updates.autoPrompt {
+			t.Fatalf("12.5s fallback Check lost automatic download: downloads=%d prepared=%v prompt=%v",
+				downloads, state.updates.prepared, state.updates.autoPrompt)
+		}
+	})
+}
+
+func TestUpdateStatusDistinguishesSignatureFromMixedMultiSourceErrors(t *testing.T) {
+	state := newStartupModel(nil, filepath.Join(t.TempDir(), "settings", "session.json"))
+	session, err := headless.Open(newConfig(state), nil, headless.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	driver := session.Driver()
+
+	mixedErr := &updater.MultiSourceError{
+		Stage: "check",
+		Attempts: []updater.SourceAttemptError{
+			{Source: updater.SourceCNB, Err: fmt.Errorf("cnb mirror skew: %w", update.ErrSignature)},
+			{Source: updater.SourceGitHub, Err: context.DeadlineExceeded},
+		},
+	}
+	bothSigErr := &updater.MultiSourceError{
+		Stage: "check",
+		Attempts: []updater.SourceAttemptError{
+			{Source: updater.SourceCNB, Err: update.ErrSignature},
+			{Source: updater.SourceGitHub, Err: update.ErrSignature},
+		},
+	}
+
+	state.chineseUI = true
+	state.language = "zh-CN"
+	state.updates.err = bothSigErr
+	if got := state.updateStatus(); got != "更新签名验证失败" {
+		t.Fatalf("both-signature zh status = %q, want 更新签名验证失败", got)
+	}
+
+	state.updates.err = mixedErr
+	gotMixedZH := state.updateStatus()
+	if gotMixedZH == "更新签名验证失败" || !strings.HasPrefix(gotMixedZH, "更新失败：") || !strings.Contains(gotMixedZH, "cnb") || !strings.Contains(gotMixedZH, "github") {
+		t.Fatalf("mixed error zh status = %q; must not misreport as pure signature rejection", gotMixedZH)
+	}
+
+	state.chineseUI = false
+	state.language = "en"
+	gotMixedEN := state.updateStatus()
+	if gotMixedEN == "Update signature rejected" || !strings.HasPrefix(gotMixedEN, "Update failed: ") || !strings.Contains(gotMixedEN, "cnb") || !strings.Contains(gotMixedEN, "github") {
+		t.Fatalf("mixed error en status = %q; must not misreport as pure signature rejection", gotMixedEN)
+	}
+
+	state.openUpdatePreferences()
+	for _, size := range [][2]int{{940, 620}, {640, 400}} {
+		if err := driver.Resize(size[0], size[1]); err != nil {
+			t.Fatal(err)
+		}
+		if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
+			t.Fatalf("mixed error status layout (%dx%d) problems: %+v", size[0], size[1], problems)
+		}
+	}
 }

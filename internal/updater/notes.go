@@ -3,13 +3,14 @@ package updater
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/vivaui/viva/update"
 )
 
 const (
@@ -34,6 +35,13 @@ func NewCandidateForTest(version, patchFrom string, patchSize, fullSize int64, n
 	c.patch.FromVersion = patchFrom
 	c.patch.Size = patchSize
 	return c
+}
+
+// NewPreparedForTest builds a Prepared handle backed by payloadDir so UI state tests can verify Close cleanup.
+func NewPreparedForTest(payloadDir string) *Prepared {
+	return &Prepared{
+		options: update.InstallOptions{Payload: payloadDir},
+	}
 }
 
 // NotesURL returns an HTTPS release notes page URL when available.
@@ -180,13 +188,9 @@ func (engine *Engine) populateCandidateNotes(ctx context.Context, candidate *Can
 	if candidate == nil {
 		return
 	}
-	owner, repo, isGitHub := parseGitHubFeedRepo(engine.feedURL)
-	if isGitHub && candidate.version != "" {
-		tag := candidate.version
-		if !strings.HasPrefix(tag, "v") && !strings.Contains(tag, "-beta.") {
-			tag = "v" + tag
-		}
-		candidate.releasePageURL = "https://github.com/" + owner + "/" + repo + "/releases/tag/" + tag
+	tag := engine.resolveCandidateReleaseTag(candidate)
+	if page := releasePageForSourceTag(engine.feedURL, tag); page != "" {
+		candidate.releasePageURL = page
 	}
 	if candidate.notesURL != "" {
 		if strings.HasSuffix(strings.ToLower(candidate.notesURL), ".md") {
@@ -198,11 +202,7 @@ func (engine *Engine) populateCandidateNotes(ctx context.Context, candidate *Can
 			candidate.releasePageURL = candidate.notesURL
 		}
 	}
-	if isGitHub && candidate.version != "" {
-		tag := candidate.version
-		if !strings.HasPrefix(tag, "v") && !strings.Contains(tag, "-beta.") {
-			tag = "v" + tag
-		}
+	if owner, repo, isGitHub := parseGitHubFeedRepo(engine.feedURL); isGitHub && tag != "" {
 		apiURL := "https://api.github.com/repos/" + owner + "/" + repo + "/releases/tags/" + url.PathEscape(tag)
 		raw, err := engine.fetchHTTPSString(ctx, apiURL, "application/vnd.github+json", maxNotesMarkdownBytes)
 		if err == nil && raw != "" {
@@ -214,7 +214,7 @@ func (engine *Engine) populateCandidateNotes(ctx context.Context, candidate *Can
 				if strings.TrimSpace(payload.Body) != "" {
 					candidate.notesMarkdown = payload.Body
 				}
-				if strings.HasPrefix(payload.HTMLURL, "https://") {
+				if parsedPage, err := url.Parse(payload.HTMLURL); err == nil && parsedPage.Scheme == "https" && parsedPage.Host != "" && parsedPage.User == nil {
 					candidate.releasePageURL = payload.HTMLURL
 				}
 			}
@@ -223,40 +223,11 @@ func (engine *Engine) populateCandidateNotes(ctx context.Context, candidate *Can
 }
 
 func (engine *Engine) fetchHTTPSString(parent context.Context, rawURL, accept string, limit int64) (string, error) {
-	parsed, err := url.Parse(rawURL)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
-		return "", io.ErrUnexpectedEOF
+	var hc *http.Client
+	if engine != nil {
+		hc = engine.http
 	}
-	ctx, cancel := context.WithTimeout(parent, notesFetchTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("User-Agent", "vivapad-updater/1")
-	if accept != "" {
-		req.Header.Set("Accept", accept)
-	}
-	hc := engine.http
-	if hc == nil {
-		hc = http.DefaultClient
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", io.ErrUnexpectedEOF
-	}
-	if resp.Request != nil && resp.Request.URL != nil && resp.Request.URL.Scheme != "https" {
-		return "", io.ErrUnexpectedEOF
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit))
-	if err != nil {
-		return "", err
-	}
-	return string(data), nil
+	return fetchHTTPSStringWithClient(parent, hc, notesFetchTimeout, rawURL, accept, limit)
 }
 
 func parseGitHubFeedRepo(feedURL string) (owner, repo string, ok bool) {

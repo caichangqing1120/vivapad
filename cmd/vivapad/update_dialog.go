@@ -79,9 +79,10 @@ func defaultUpdateSource() string {
 }
 
 type updateSchedule struct {
-	timer *time.Timer
-	due   atomic.Bool
-	delay time.Duration
+	timer           *time.Timer
+	due             atomic.Bool
+	delay           time.Duration
+	coalesceInitial bool
 }
 
 type updateResult struct {
@@ -117,19 +118,34 @@ func (state *model) startUpdate(download bool) {
 	state.beginUpdate(download, false, false)
 }
 
+func (state *model) resetUpdateChannelOrSourceState() {
+	state.closeUpdates()
+	panel := &state.updates
+	panel.engine = nil
+	panel.candidate = nil
+	panel.checked = false
+	panel.err = nil
+	panel.downgrade = false
+	panel.downgradePrompt = false
+	panel.downgradeApproved = false
+}
+
 func (state *model) selectUpdateChannel(channel string) {
 	if channel == state.updateChannel || channel != "stable" && channel != "beta" {
 		return
 	}
-	state.closeUpdates()
-	state.updates.engine, state.updates.candidate = nil, nil
-	state.updates.checked, state.updates.err = false, nil
-	state.updates.downgrade, state.updates.downgradePrompt = false, false
+	state.resetUpdateChannelOrSourceState()
 	state.updateChannel = channel
 	state.saveGeneralPreferences()
-	state.startUpdate(false)
 	if state.autoUpdate {
+		state.updates.autoPrompt = false
+		state.beginUpdate(false, false, true)
 		state.startAutomaticUpdates(5 * time.Second)
+		if state.updates.schedule != nil {
+			state.updates.schedule.coalesceInitial = true
+		}
+	} else {
+		state.startUpdate(false)
 	}
 }
 
@@ -141,15 +157,18 @@ func (state *model) selectUpdateSource(source string) {
 	if source == current || (source != buildinfo.SourceGitHub && source != buildinfo.SourceCNB) {
 		return
 	}
-	state.closeUpdates()
-	state.updates.engine, state.updates.candidate = nil, nil
-	state.updates.checked, state.updates.err = false, nil
-	state.updates.downgrade, state.updates.downgradePrompt = false, false
+	state.resetUpdateChannelOrSourceState()
 	state.updateSource = source
 	state.saveGeneralPreferences()
-	state.startUpdate(false)
 	if state.autoUpdate {
+		state.updates.autoPrompt = false
+		state.beginUpdate(false, false, true)
 		state.startAutomaticUpdates(5 * time.Second)
+		if state.updates.schedule != nil {
+			state.updates.schedule.coalesceInitial = true
+		}
+	} else {
+		state.startUpdate(false)
 	}
 }
 
@@ -186,10 +205,28 @@ func (state *model) consumeScheduledUpdate() {
 	if schedule == nil || !schedule.due.Swap(false) || !state.autoUpdate {
 		return
 	}
+	coalesce := schedule.coalesceInitial
 	state.startAutomaticUpdates(time.Hour)
-	if state.updates.operation == nil && !state.updates.restarting {
-		state.beginUpdate(false, true, true)
+	panel := &state.updates
+	if panel.restarting {
+		return
 	}
+	if panel.operation != nil {
+		if !panel.operation.download {
+			panel.operation.automatic = true
+		}
+		return
+	}
+	if coalesce {
+		if panel.candidate != nil && panel.prepared == nil && panel.err == nil {
+			state.beginUpdate(true, true, true)
+			return
+		}
+		if panel.checked || panel.prepared != nil {
+			return
+		}
+	}
+	state.beginUpdate(false, true, true)
 }
 
 func (state *model) beginUpdate(download, quiet, automatic bool) {
@@ -325,6 +362,7 @@ func (state *model) closeUpdates() {
 	panel.prepared.Close()
 	panel.prepared = nil
 	panel.downgradePrompt = false
+	panel.downgradeApproved = false
 }
 
 func (state *model) requestUpdateInstall() {

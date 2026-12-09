@@ -10,7 +10,6 @@ import (
 	"github.com/vivaui/viva/text"
 	"vivapad/internal/preferences"
 	"vivapad/internal/privilegedsave"
-	"vivapad/internal/updater"
 )
 
 var editorFontPresets = []string{
@@ -56,7 +55,14 @@ func (state *model) applyPreferences(stored preferences.State) {
 	state.adminSaveCacheMinutes = stored.AdminSaveCacheMinutes
 	state.syncAdminSaveCacheDraft()
 	privilegedsave.SetSessionIdleTimeout(time.Duration(state.adminSaveCacheMinutes) * time.Minute)
-	prevChannel, prevSource := state.updateChannel, state.updateSource
+	prevChannel := state.updateChannel
+	if prevChannel == "" {
+		prevChannel = defaultUpdateChannel()
+	}
+	prevSource := state.updateSource
+	if prevSource == "" {
+		prevSource = defaultUpdateSource()
+	}
 	state.updateChannel = stored.UpdateChannel
 	if state.updateChannel == "" {
 		state.updateChannel = defaultUpdateChannel()
@@ -65,10 +71,10 @@ func (state *model) applyPreferences(stored preferences.State) {
 	if state.updateSource == "" {
 		state.updateSource = defaultUpdateSource()
 	}
-	if state.updates.engine != nil && (state.updateChannel != prevChannel || state.updateSource != prevSource) {
-		if _, ok := state.updates.engine.(*updater.Engine); ok {
-			state.updates.engine = nil
-		}
+	if state.updateChannel != prevChannel || state.updateSource != prevSource {
+		state.resetUpdateChannelOrSourceState()
+	} else if !state.autoUpdate {
+		state.stopAutomaticUpdates()
 	}
 	state.resolveInterfaceLanguage()
 	state.themeChoice = stored.Theme.Normalized()

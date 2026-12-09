@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -47,6 +48,9 @@ func TestRewriteReleaseDownloadURLSecurity(t *testing.T) {
 	}{
 		{"http source", "http://github.com/caichangqing1120/vivapad/releases/download/v1.1.4/vivapad.zip", CNBReleaseDownloadPrefix},
 		{"http target", ghURL, "http://cnb.cool/caichangqing1120/vivapad/-/releases/download/"},
+		{"empty target", ghURL, ""},
+		{"whitespace target", ghURL, "   "},
+		{"userinfo source", "https://user:pass@github.com/caichangqing1120/vivapad/releases/download/v1.1.4/vivapad.zip", CNBReleaseDownloadPrefix},
 		{"untrusted origin", "https://evil.example/caichangqing1120/vivapad/releases/download/v1.1.4/vivapad.zip", CNBReleaseDownloadPrefix},
 		{"dotdot tag", "https://github.com/caichangqing1120/vivapad/releases/download/../vivapad.zip", CNBReleaseDownloadPrefix},
 		{"encoded dotdot tag", "https://github.com/caichangqing1120/vivapad/releases/download/%2e%2e/vivapad.zip", CNBReleaseDownloadPrefix},
@@ -55,14 +59,29 @@ func TestRewriteReleaseDownloadURLSecurity(t *testing.T) {
 		{"three segments", "https://github.com/caichangqing1120/vivapad/releases/download/v1.1.4/sub/vivapad.zip", CNBReleaseDownloadPrefix},
 		{"one segment", "https://github.com/caichangqing1120/vivapad/releases/download/vivapad.zip", CNBReleaseDownloadPrefix},
 		{"query string", ghURL + "?redirect=https://evil.example", CNBReleaseDownloadPrefix},
+		{"trailing lone question mark", ghURL + "?", CNBReleaseDownloadPrefix},
 		{"fragment", ghURL + "#frag", CNBReleaseDownloadPrefix},
 	}
 	for _, tc := range rejected {
 		t.Run(tc.name, func(t *testing.T) {
 			if got, err := RewriteReleaseDownloadURL(tc.rawURL, tc.target); err == nil {
 				t.Fatalf("unexpectedly accepted %q -> %q", tc.rawURL, got)
+			} else if (tc.target == "" || strings.TrimSpace(tc.target) == "") && !errors.Is(err, update.ErrInsecureURL) {
+				t.Fatalf("empty targetPrefix error = %v, want ErrInsecureURL", err)
 			}
 		})
+	}
+
+	eng := &Engine{}
+	for _, badRaw := range []string{
+		"https://token@example.com/vivapad.zip",
+		"https://user:pass@example.com/vivapad.zip",
+		"https://example.com/vivapad.zip#frag",
+		"http://example.com/vivapad.zip",
+	} {
+		if got, err := eng.rewriteURLForSource(badRaw, sourceRuntime{}); err == nil || !errors.Is(err, update.ErrInsecureURL) {
+			t.Fatalf("rewriteURLForSource(%q, emptyPrefix) = %q, %v; want ErrInsecureURL", badRaw, got, err)
+		}
 	}
 }
 
@@ -540,4 +559,335 @@ func TestDualSourceCancelNeverTriggersFallback(t *testing.T) {
 			t.Fatalf("canceled Prepare must not fall back to CNB: cnbFullHits=%d", fix.cnbStats.fullHits.Load())
 		}
 	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return fn(req)
+}
+
+func memoryHTTPResponse(req *http.Request, status int, body string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
+		Header:     make(http.Header),
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    req,
+	}
+}
+
+func TestBetaPreviewTagExtractionAndCNBNoGitHubAPITimeout(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubEncoded := base64.StdEncoding.EncodeToString(pub)
+	format := update.FormatZIP
+	ext := "zip"
+	if runtime.GOOS == "linux" {
+		format = update.FormatTarGz
+		ext = "tar.gz"
+	}
+
+	makeSignedFeed := func(channel, version, tag, notesURL string) ([]byte, []byte) {
+		filename := fmt.Sprintf("vivapad-%s-%s-%s.%s", version, runtime.GOOS, runtime.GOARCH, ext)
+		asset := update.Asset{
+			OS:     runtime.GOOS,
+			Arch:   runtime.GOARCH,
+			Format: format,
+			URL:    GitHubReleaseDownloadPrefix + tag + "/" + filename,
+			Size:   64,
+			SHA256: digest(bytes.Repeat([]byte("a"), 64)),
+		}
+		assets := []update.Asset{asset}
+		if runtime.GOOS == "windows" {
+			installer := asset
+			installer.Format = update.FormatNSIS
+			assets = append([]update.Asset{installer}, assets...)
+		}
+		raw, mErr := json.Marshal(update.Feed{
+			Schema:  update.SchemaVersion,
+			App:     AppID,
+			Channel: channel,
+			Latest: update.Release{
+				Version:  version,
+				NotesURL: notesURL,
+				Assets:   assets,
+			},
+		})
+		if mErr != nil {
+			t.Fatal(mErr)
+		}
+		sig := []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, raw)))
+		return raw, sig
+	}
+
+	t.Run("beta preview resolves real preview tag for releasePageURL and GitHub API fallback", func(t *testing.T) {
+		const previewTag = "preview-20261209-8e96258"
+		notesURL := GitHubReleaseDownloadPrefix + previewTag + "/release-notes.md"
+		feedJSON, feedSig := makeSignedFeed("beta", "0.1.0-beta.5", previewTag, notesURL)
+
+		var apiPath string
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Host + req.URL.Path {
+			case "cnb.cool/caichangqing1120/vivapad/-/releases/download/beta-channel/latest.json":
+				return memoryHTTPResponse(req, http.StatusNotFound, "no beta on cnb"), nil
+			case "github.com/caichangqing1120/vivapad/releases/download/beta-channel/latest.json":
+				return memoryHTTPResponse(req, http.StatusOK, string(feedJSON)), nil
+			case "github.com/caichangqing1120/vivapad/releases/download/beta-channel/latest.json.sig":
+				return memoryHTTPResponse(req, http.StatusOK, string(feedSig)), nil
+			case "github.com/caichangqing1120/vivapad/releases/download/" + previewTag + "/release-notes.md",
+				"cnb.cool/caichangqing1120/vivapad/-/releases/download/" + previewTag + "/release-notes.md":
+				return memoryHTTPResponse(req, http.StatusNotFound, "missing md"), nil
+			default:
+				if req.URL.Host == "api.github.com" {
+					apiPath = req.URL.Path
+					return memoryHTTPResponse(req, http.StatusOK, fmt.Sprintf(
+						`{"body":"## 中文\n- 预览版真实 Tag 发行说明\n","html_url":"https://github.com/caichangqing1120/vivapad/releases/tag/%s"}`,
+						previewTag,
+					)), nil
+				}
+				return memoryHTTPResponse(req, http.StatusNotFound, "not found"), nil
+			}
+		})}
+
+		engine, err := NewForChannelWithSources(t.TempDir(), "0.1.0-beta.4", "beta", "beta", pubEncoded, client, SourceOptions{
+			Endpoints: []SourceEndpoint{
+				{
+					Name:                  SourceCNB,
+					FeedURL:               "https://cnb.cool/caichangqing1120/vivapad/-/releases/download/beta-channel/latest.json",
+					ReleaseDownloadPrefix: CNBReleaseDownloadPrefix,
+				},
+				{
+					Name:                  SourceGitHub,
+					FeedURL:               "https://github.com/caichangqing1120/vivapad/releases/download/beta-channel/latest.json",
+					ReleaseDownloadPrefix: GitHubReleaseDownloadPrefix,
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine.managed = func() bool { return false }
+		engine.managedInfo = nil
+
+		cand, err := engine.Check(t.Context())
+		if err != nil || cand == nil {
+			t.Fatalf("Check = %+v, %v", cand, err)
+		}
+		wantPage := "https://github.com/caichangqing1120/vivapad/releases/tag/" + previewTag
+		if cand.NotesURL() != wantPage {
+			t.Fatalf("Beta NotesURL = %q, want %q (never 0.1.0-beta.5 404 tag)", cand.NotesURL(), wantPage)
+		}
+		wantAPI := "/repos/caichangqing1120/vivapad/releases/tags/" + previewTag
+		if apiPath != wantAPI {
+			t.Fatalf("GitHub API path = %q, want %q", apiPath, wantAPI)
+		}
+		if !strings.Contains(cand.NotesMarkdown(), "预览版真实 Tag") {
+			t.Fatalf("expected fallback notes body from GitHub API, got %q", cand.NotesMarkdown())
+		}
+	})
+
+	t.Run("CNB hit without markdown never triggers GitHub API fallback timeout", func(t *testing.T) {
+		feedNoNotes, sigNoNotes := makeSignedFeed("stable", "1.1.5", "v1.1.5", "")
+		var ghHits, apiHits atomic.Int32
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			switch req.URL.Host {
+			case "cnb.cool":
+				switch req.URL.Path {
+				case "/caichangqing1120/vivapad/-/releases/latest/download/latest.json":
+					return memoryHTTPResponse(req, http.StatusOK, string(feedNoNotes)), nil
+				case "/caichangqing1120/vivapad/-/releases/latest/download/latest.json.sig":
+					return memoryHTTPResponse(req, http.StatusOK, string(sigNoNotes)), nil
+				default:
+					return memoryHTTPResponse(req, http.StatusNotFound, "missing"), nil
+				}
+			case "github.com":
+				ghHits.Add(1)
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			case "api.github.com":
+				apiHits.Add(1)
+				<-req.Context().Done()
+				return nil, req.Context().Err()
+			default:
+				return memoryHTTPResponse(req, http.StatusNotFound, "unknown"), nil
+			}
+		})}
+
+		engine, err := NewForChannelWithSources(t.TempDir(), "1.1.4", "stable", "stable", pubEncoded, client, SourceOptions{
+			AttemptTimeout: 150 * time.Millisecond,
+			Endpoints: []SourceEndpoint{
+				{
+					Name:                  SourceCNB,
+					FeedURL:               "https://cnb.cool/caichangqing1120/vivapad/-/releases/latest/download/latest.json",
+					ReleaseDownloadPrefix: CNBReleaseDownloadPrefix,
+				},
+				{
+					Name:                  SourceGitHub,
+					FeedURL:               "https://github.com/caichangqing1120/vivapad/releases/latest/download/latest.json",
+					ReleaseDownloadPrefix: GitHubReleaseDownloadPrefix,
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine.managed = func() bool { return false }
+		engine.managedInfo = nil
+
+		cand, err := engine.Check(t.Context())
+		if err != nil || cand == nil {
+			t.Fatalf("CNB Check = %+v, %v", cand, err)
+		}
+		if ghHits.Load() != 0 || apiHits.Load() != 0 {
+			t.Fatalf("CNB hit without .md unexpectedly contacted GitHub: ghHits=%d apiHits=%d", ghHits.Load(), apiHits.Load())
+		}
+		if cand.NotesURL() != "https://cnb.cool/caichangqing1120/vivapad/-/releases/tag/v1.1.5" {
+			t.Fatalf("CNB NotesURL = %q", cand.NotesURL())
+		}
+
+		// Even when notes_url points to release-notes.md and CNB 404s while GitHub times out,
+		// api.github.com must NOT be called afterwards.
+		feedWithMD, sigWithMD := makeSignedFeed("stable", "1.1.5", "v1.1.5", GitHubReleaseDownloadPrefix+"v1.1.5/release-notes.md")
+		feedNoNotes, sigNoNotes = feedWithMD, sigWithMD
+		ghHits.Store(0)
+		apiHits.Store(0)
+		cand2, err := engine.Check(t.Context())
+		if err != nil || cand2 == nil {
+			t.Fatalf("CNB Check with missing .md = %+v, %v", cand2, err)
+		}
+		if apiHits.Load() != 0 {
+			t.Fatalf("CNB primary hit must never fall back to api.github.com: apiHits=%d", apiHits.Load())
+		}
+	})
+}
+
+func TestMultiSourceErrorAndAllErrorsIs(t *testing.T) {
+	t.Run("mixed signature and timeout errors do not report all-signature", func(t *testing.T) {
+		fix := newDualMirrorFixture(t, false,
+			mirrorFaultConfig{feedHang: true},
+			mirrorFaultConfig{badSig: true},
+		)
+		engine := fix.newEngine(t, SourceCNB, 80*time.Millisecond)
+		cand, err := engine.Check(t.Context())
+		if err == nil || cand != nil {
+			t.Fatalf("expected dual failure, got cand=%+v err=%v", cand, err)
+		}
+		if !errors.Is(err, update.ErrSignature) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("MultiSourceError must unwrap both source errors: %v", err)
+		}
+		if AllErrorsIs(err, update.ErrSignature) {
+			t.Fatalf("mixed signature + timeout error must NOT satisfy AllErrorsIs(ErrSignature): %v", err)
+		}
+		if !strings.Contains(err.Error(), "cnb") || !strings.Contains(err.Error(), "github") {
+			t.Fatalf("mixed error string lost per-source attribution: %q", err.Error())
+		}
+	})
+
+	t.Run("both sources failing signature reports all-signature", func(t *testing.T) {
+		fix := newDualMirrorFixture(t, false,
+			mirrorFaultConfig{badSig: true},
+			mirrorFaultConfig{badSig: true},
+		)
+		engine := fix.newEngine(t, SourceCNB, 0)
+		_, err := engine.Check(t.Context())
+		if err == nil || !AllErrorsIs(err, update.ErrSignature) {
+			t.Fatalf("expected AllErrorsIs(ErrSignature) == true when both mirrors fail signature, got %v", err)
+		}
+	})
+
+	if !AllErrorsIs(fmt.Errorf("wrapped: %w", update.ErrSignature), update.ErrSignature) {
+		t.Fatal("single wrapped ErrSignature should satisfy AllErrorsIs")
+	}
+	if AllErrorsIs(nil, update.ErrSignature) {
+		t.Fatal("nil error must not satisfy AllErrorsIs")
+	}
+}
+
+func TestNotesFetchBlocksHTTPDowngradeRedirectBeforeWireRequest(t *testing.T) {
+	var plaintextHits atomic.Int32
+	plainServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plaintextHits.Add(1)
+		_, _ = w.Write([]byte("## 中文\n- 明文劫持内容\n"))
+	}))
+	t.Cleanup(plainServer.Close)
+
+	var loopHits atomic.Int32
+	var tlsServer *httptest.Server
+	tlsServer = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/downgrade.md":
+			http.Redirect(w, r, plainServer.URL+"/pwned.md", http.StatusFound)
+		case "/loop.md":
+			loopHits.Add(1)
+			http.Redirect(w, r, tlsServer.URL+"/loop.md", http.StatusFound)
+		case "/valid-hop.md":
+			http.Redirect(w, r, tlsServer.URL+"/final.md", http.StatusFound)
+		case "/final.md":
+			_, _ = w.Write([]byte("## English\n- Secure HTTPS redirect succeeded\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(tlsServer.Close)
+
+	// 1. HTTPS -> HTTP 302 downgrade must be aborted in CheckRedirect BEFORE any plaintext request is sent.
+	got, err := fetchHTTPSStringWithClient(t.Context(), tlsServer.Client(), 2*time.Second, tlsServer.URL+"/downgrade.md", "", maxNotesMarkdownBytes)
+	if err == nil || !errors.Is(err, update.ErrInsecureURL) || got != "" {
+		t.Fatalf("expected ErrInsecureURL on HTTPS->HTTP redirect, got %q, %v", got, err)
+	}
+	if plaintextHits.Load() != 0 {
+		t.Fatalf("plaintext HTTP redirect target was contacted %d times before rejection!", plaintextHits.Load())
+	}
+
+	// Also verify Engine.fetchHTTPSString (notes.go path) enforces the exact same pre-flight redirect block.
+	eng := &Engine{http: tlsServer.Client()}
+	if got2, err2 := eng.fetchHTTPSString(t.Context(), tlsServer.URL+"/downgrade.md", "", maxNotesMarkdownBytes); err2 == nil || !errors.Is(err2, update.ErrInsecureURL) || got2 != "" || plaintextHits.Load() != 0 {
+		t.Fatalf("Engine.fetchHTTPSString allowed or contacted plaintext redirect: got=%q err=%v hits=%d", got2, err2, plaintextHits.Load())
+	}
+
+	// 2. HTTPS -> HTTPS redirect within limit succeeds.
+	okNotes, err := fetchHTTPSStringWithClient(t.Context(), tlsServer.Client(), 2*time.Second, tlsServer.URL+"/valid-hop.md", "", maxNotesMarkdownBytes)
+	if err != nil || !strings.Contains(okNotes, "Secure HTTPS redirect succeeded") {
+		t.Fatalf("valid HTTPS->HTTPS redirect failed: %q, %v", okNotes, err)
+	}
+
+	// 3. Excessive HTTPS redirects (> 10) are bounded.
+	if _, err := fetchHTTPSStringWithClient(t.Context(), tlsServer.Client(), 2*time.Second, tlsServer.URL+"/loop.md", "", maxNotesMarkdownBytes); err == nil || !errors.Is(err, update.ErrInsecureURL) {
+		t.Fatalf("expected redirect loop error wrapping ErrInsecureURL, got %v", err)
+	}
+	if loopHits.Load() != maxHTTPSRedirects {
+		t.Fatalf("redirect loop hits = %d, want %d", loopHits.Load(), maxHTTPSRedirects)
+	}
+}
+
+func TestDefaultStreamingHTTPClientReusesSharedTransport(t *testing.T) {
+	pub, _ := rotationTestKey(7)
+	pubEncoded := base64.StdEncoding.EncodeToString(pub)
+
+	eng1, err := NewForChannelWithSource(t.TempDir(), "1.1.4", "stable", "stable", pubEncoded, []SourceEndpoint{{
+		Name:                  SourceGitHub,
+		FeedURL:               "https://github.com/caichangqing1120/vivapad/releases/latest/download/latest.json",
+		ReleaseDownloadPrefix: GitHubReleaseDownloadPrefix,
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng2, err := NewForChannelWithSource(t.TempDir(), "1.1.4", "stable", "beta", pubEncoded, []SourceEndpoint{{
+		Name:                  SourceCNB,
+		FeedURL:               "https://cnb.cool/caichangqing1120/vivapad/-/releases/download/beta-channel/latest.json",
+		ReleaseDownloadPrefix: CNBReleaseDownloadPrefix,
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eng1.http == nil || eng1.http != eng2.http || eng1.http.Transport == nil || eng1.http.Transport != eng2.http.Transport {
+		t.Fatalf("expected shared streaming *http.Client/*http.Transport across Engine rebuilds: eng1=%p/%p eng2=%p/%p",
+			eng1.http, eng1.http.Transport, eng2.http, eng2.http.Transport)
+	}
+	if eng1.http.CheckRedirect == nil {
+		t.Fatal("shared streaming *http.Client is missing CheckRedirect")
+	}
 }

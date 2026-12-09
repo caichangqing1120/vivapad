@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/vivaui/viva/update"
@@ -77,10 +79,18 @@ func parsePublicKeyList(publicKey string) ([]ed25519.PublicKey, error) {
 	return keys, nil
 }
 
+const maxHTTPSRedirects = 10
+
+var sharedStreamingHTTPClient = sync.OnceValue(newStreamingHTTPClient)
+
 func defaultStreamingHTTPClient() *http.Client {
+	return sharedStreamingHTTPClient()
+}
+
+func newStreamingHTTPClient() *http.Client {
 	base, ok := http.DefaultTransport.(*http.Transport)
 	if !ok || base == nil {
-		return &http.Client{}
+		return &http.Client{CheckRedirect: checkHTTPSRedirect}
 	}
 	tr := base.Clone()
 	tr.DialContext = (&net.Dialer{
@@ -89,7 +99,44 @@ func defaultStreamingHTTPClient() *http.Client {
 	}).DialContext
 	tr.TLSHandshakeTimeout = 10 * time.Second
 	tr.ResponseHeaderTimeout = 15 * time.Second
-	return &http.Client{Transport: tr}
+	return &http.Client{
+		Transport:     tr,
+		CheckRedirect: checkHTTPSRedirect,
+	}
+}
+
+func checkHTTPSRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxHTTPSRedirects {
+		return fmt.Errorf("%w: stopped after %d redirects", update.ErrInsecureURL, maxHTTPSRedirects)
+	}
+	if req == nil || req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https") || req.URL.Host == "" || req.URL.User != nil {
+		return fmt.Errorf("%w: insecure redirect target", update.ErrInsecureURL)
+	}
+	for _, prev := range via {
+		if prev == nil || prev.URL == nil || !strings.EqualFold(prev.URL.Scheme, "https") {
+			return fmt.Errorf("%w: redirect chain left https", update.ErrInsecureURL)
+		}
+	}
+	return nil
+}
+
+func httpsOnlyHTTPClient(hc *http.Client) *http.Client {
+	shared := sharedStreamingHTTPClient()
+	if hc == nil || hc == shared {
+		return shared
+	}
+	prevCheck := hc.CheckRedirect
+	copied := *hc
+	copied.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := checkHTTPSRedirect(req, via); err != nil {
+			return err
+		}
+		if prevCheck != nil {
+			return prevCheck(req, via)
+		}
+		return nil
+	}
+	return &copied
 }
 
 // NewForChannelWithSource constructs an Engine configured with ordered [primary, fallback] endpoints.
@@ -281,7 +328,7 @@ func normalizeHTTPSPrefix(prefix string) string {
 		prefix += "/"
 	}
 	parsed, err := url.Parse(prefix)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" {
 		return ""
 	}
 	return prefix
@@ -321,11 +368,8 @@ func checkSegmentChars(s string, isFilename bool) bool {
 // validating <tag> and <filename> against path traversal and non-HTTPS schemes.
 func RewriteReleaseDownloadURL(rawURL, targetPrefix string, extraKnownPrefixes ...string) (string, error) {
 	parsedRaw, err := url.Parse(rawURL)
-	if err != nil || parsedRaw.Scheme != "https" || parsedRaw.Host == "" || parsedRaw.User != nil || parsedRaw.RawQuery != "" || parsedRaw.Fragment != "" {
+	if err != nil || parsedRaw.Scheme != "https" || parsedRaw.Host == "" || parsedRaw.User != nil || parsedRaw.RawQuery != "" || parsedRaw.ForceQuery || parsedRaw.Fragment != "" {
 		return "", fmt.Errorf("%w: invalid release asset URL %q", update.ErrInsecureURL, rawURL)
-	}
-	if targetPrefix == "" {
-		return rawURL, nil
 	}
 	normTarget := normalizeHTTPSPrefix(targetPrefix)
 	if normTarget == "" {
@@ -378,7 +422,7 @@ func RewriteReleaseDownloadURL(rawURL, targetPrefix string, extraKnownPrefixes .
 func (engine *Engine) rewriteURLForSource(rawURL string, src sourceRuntime) (string, error) {
 	if src.releaseDownloadPrefix == "" {
 		parsed, err := url.Parse(rawURL)
-		if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+		if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.Fragment != "" {
 			return "", fmt.Errorf("%w: %q", update.ErrInsecureURL, rawURL)
 		}
 		return rawURL, nil
@@ -430,6 +474,75 @@ func orderedSourcesFromHit(sources []sourceRuntime, hitIndex int) []sourceRuntim
 	return ordered
 }
 
+// SourceAttemptError records a failure from a single update source during Check or Prepare.
+type SourceAttemptError struct {
+	Source string
+	Err    error
+}
+
+// MultiSourceError aggregates per-source failures when all configured update sources fail.
+type MultiSourceError struct {
+	Stage    string
+	Attempts []SourceAttemptError
+}
+
+func (e *MultiSourceError) Error() string {
+	if e == nil || len(e.Attempts) == 0 {
+		return ""
+	}
+	if len(e.Attempts) == 2 {
+		return fmt.Sprintf("update %s failed on %s (%v) and %s (%v)",
+			e.Stage, e.Attempts[0].Source, e.Attempts[0].Err, e.Attempts[1].Source, e.Attempts[1].Err)
+	}
+	parts := make([]string, 0, len(e.Attempts))
+	for _, attempt := range e.Attempts {
+		parts = append(parts, fmt.Sprintf("%s (%v)", attempt.Source, attempt.Err))
+	}
+	return "update " + e.Stage + " failed on " + strings.Join(parts, ", ")
+}
+
+func (e *MultiSourceError) Unwrap() []error {
+	if e == nil {
+		return nil
+	}
+	errs := make([]error, 0, len(e.Attempts))
+	for _, attempt := range e.Attempts {
+		if attempt.Err != nil {
+			errs = append(errs, attempt.Err)
+		}
+	}
+	return errs
+}
+
+// AllErrorsIs reports whether err is non-nil and every constituent source error matches target via errors.Is.
+func AllErrorsIs(err, target error) bool {
+	if err == nil {
+		return false
+	}
+	var multi *MultiSourceError
+	if errors.As(err, &multi) && len(multi.Attempts) > 0 {
+		for _, attempt := range multi.Attempts {
+			if !errors.Is(attempt.Err, target) {
+				return false
+			}
+		}
+		return true
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		children := joined.Unwrap()
+		if len(children) == 0 {
+			return false
+		}
+		for _, child := range children {
+			if !AllErrorsIs(child, target) {
+				return false
+			}
+		}
+		return true
+	}
+	return errors.Is(err, target)
+}
+
 func joinSourceErrors(stage string, sources []sourceRuntime, errs []error) error {
 	if len(errs) == 0 {
 		return nil
@@ -437,20 +550,77 @@ func joinSourceErrors(stage string, sources []sourceRuntime, errs []error) error
 	if len(errs) == 1 {
 		return errs[0]
 	}
-	if len(errs) == 2 && len(sources) >= 2 {
-		return fmt.Errorf("update %s failed on %s (%w) and %s (%w)", stage, sources[0].name, errs[0], sources[1].name, errs[1])
-	}
-	var parts []string
-	var validErrs []any
+	attempts := make([]SourceAttemptError, 0, len(errs))
 	for i, err := range errs {
 		name := "source"
 		if i < len(sources) && sources[i].name != "" {
 			name = sources[i].name
 		}
-		parts = append(parts, name+" (%w)")
-		validErrs = append(validErrs, err)
+		attempts = append(attempts, SourceAttemptError{
+			Source: name,
+			Err:    err,
+		})
 	}
-	return fmt.Errorf("update "+stage+" failed on "+strings.Join(parts, ", "), validErrs...)
+	return &MultiSourceError{
+		Stage:    stage,
+		Attempts: attempts,
+	}
+}
+
+func extractReleaseTagFromURL(rawURL string, extraKnownPrefixes ...string) string {
+	parsedRaw, err := url.Parse(rawURL)
+	if err != nil || parsedRaw.Scheme != "https" || parsedRaw.Host == "" || parsedRaw.User != nil || parsedRaw.RawQuery != "" || parsedRaw.ForceQuery || parsedRaw.Fragment != "" {
+		return ""
+	}
+	prefixes := make([]string, 0, 2+len(extraKnownPrefixes))
+	addPrefix := func(p string) {
+		if norm := normalizeHTTPSPrefix(p); norm != "" && !slices.Contains(prefixes, norm) {
+			prefixes = append(prefixes, norm)
+		}
+	}
+	addPrefix(GitHubReleaseDownloadPrefix)
+	addPrefix(CNBReleaseDownloadPrefix)
+	for _, extra := range extraKnownPrefixes {
+		addPrefix(extra)
+	}
+	slices.SortFunc(prefixes, func(a, b string) int {
+		return cmp.Compare(len(b), len(a))
+	})
+	for _, p := range prefixes {
+		if !strings.HasPrefix(rawURL, p) {
+			continue
+		}
+		remainder := strings.TrimPrefix(rawURL, p)
+		parts := strings.Split(remainder, "/")
+		if len(parts) != 2 {
+			return ""
+		}
+		tag, filename := parts[0], parts[1]
+		if !isSafeReleaseSegment(tag, false) || !isSafeReleaseSegment(filename, true) {
+			return ""
+		}
+		return tag
+	}
+	return ""
+}
+
+func (engine *Engine) resolveCandidateReleaseTag(candidate *Candidate) string {
+	if candidate == nil {
+		return ""
+	}
+	var extra []string
+	if engine != nil {
+		extra = engine.knownPrefixes
+	}
+	for _, rawURL := range []string{candidate.full.URL, candidate.notesURL} {
+		if tag := extractReleaseTagFromURL(rawURL, extra...); tag != "" {
+			return tag
+		}
+	}
+	if candidate.version == "" {
+		return ""
+	}
+	return releaseTagForVersion(candidate.version)
 }
 
 func releaseTagForVersion(version string) string {
@@ -461,11 +631,10 @@ func releaseTagForVersion(version string) string {
 	return tag
 }
 
-func releasePageForSource(feedURL, version string) string {
-	if version == "" {
+func releasePageForSourceTag(feedURL, tag string) string {
+	if tag == "" {
 		return ""
 	}
-	tag := releaseTagForVersion(version)
 	if owner, repo, ok := parseGitHubFeedRepo(feedURL); ok {
 		return "https://github.com/" + owner + "/" + repo + "/releases/tag/" + tag
 	}
@@ -473,6 +642,13 @@ func releasePageForSource(feedURL, version string) string {
 		return "https://cnb.cool/" + owner + "/" + repo + "/-/releases/tag/" + tag
 	}
 	return ""
+}
+
+func releasePageForSource(feedURL, version string) string {
+	if version == "" {
+		return ""
+	}
+	return releasePageForSourceTag(feedURL, releaseTagForVersion(version))
 }
 
 func (engine *Engine) populateCandidateNotesFromSources(ctx context.Context, candidate *Candidate, ordered []sourceRuntime) {
@@ -483,13 +659,15 @@ func (engine *Engine) populateCandidateNotesFromSources(ctx context.Context, can
 		engine.populateCandidateNotes(ctx, candidate)
 		return
 	}
-	if page := releasePageForSource(ordered[0].feedURL, candidate.version); page != "" {
+	tag := engine.resolveCandidateReleaseTag(candidate)
+	if page := releasePageForSourceTag(ordered[0].feedURL, tag); page != "" {
 		candidate.releasePageURL = page
 	}
 	timeout := min(notesFetchTimeout, engine.effectiveAttemptTimeout())
+	primaryGitHubTimedOut := false
 	if candidate.notesURL != "" {
 		if strings.HasSuffix(strings.ToLower(candidate.notesURL), ".md") {
-			for _, src := range ordered {
+			for i, src := range ordered {
 				if ctx.Err() != nil {
 					return
 				}
@@ -500,47 +678,49 @@ func (engine *Engine) populateCandidateNotesFromSources(ctx context.Context, can
 				md, err := fetchHTTPSStringWithClient(ctx, src.http, timeout, targetURL, "", maxNotesMarkdownBytes)
 				if err == nil && strings.TrimSpace(md) != "" {
 					candidate.notesMarkdown = md
-					if page := releasePageForSource(src.feedURL, candidate.version); page != "" && candidate.releasePageURL == "" {
+					if page := releasePageForSourceTag(src.feedURL, tag); page != "" && candidate.releasePageURL == "" {
 						candidate.releasePageURL = page
 					}
 					return
+				}
+				if i == 0 && errors.Is(err, context.DeadlineExceeded) {
+					if _, _, isGH := parseGitHubFeedRepo(src.feedURL); isGH {
+						primaryGitHubTimedOut = true
+					}
 				}
 			}
 		} else if candidate.releasePageURL == "" {
 			candidate.releasePageURL = candidate.notesURL
 		}
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || primaryGitHubTimedOut {
 		return
 	}
-	// Fallback to GitHub Releases API if any configured source is a GitHub feed.
-	for _, src := range ordered {
-		if owner, repo, ok := parseGitHubFeedRepo(src.feedURL); ok && candidate.version != "" {
-			tag := releaseTagForVersion(candidate.version)
-			apiURL := "https://api.github.com/repos/" + owner + "/" + repo + "/releases/tags/" + url.PathEscape(tag)
-			raw, err := fetchHTTPSStringWithClient(ctx, src.http, timeout, apiURL, "application/vnd.github+json", maxNotesMarkdownBytes)
-			if err == nil && raw != "" {
-				var payload struct {
-					Body    string `json:"body"`
-					HTMLURL string `json:"html_url"`
+	// Fallback to GitHub Releases API only when the resolved primary source itself is GitHub,
+	// avoiding an extra 3s GitHub API timeout when CNB was selected and already resolved the feed.
+	if owner, repo, ok := parseGitHubFeedRepo(ordered[0].feedURL); ok && tag != "" {
+		apiURL := "https://api.github.com/repos/" + owner + "/" + repo + "/releases/tags/" + url.PathEscape(tag)
+		raw, err := fetchHTTPSStringWithClient(ctx, ordered[0].http, timeout, apiURL, "application/vnd.github+json", maxNotesMarkdownBytes)
+		if err == nil && raw != "" {
+			var payload struct {
+				Body    string `json:"body"`
+				HTMLURL string `json:"html_url"`
+			}
+			if json.Unmarshal([]byte(raw), &payload) == nil {
+				if strings.TrimSpace(payload.Body) != "" {
+					candidate.notesMarkdown = payload.Body
 				}
-				if json.Unmarshal([]byte(raw), &payload) == nil {
-					if strings.TrimSpace(payload.Body) != "" {
-						candidate.notesMarkdown = payload.Body
-					}
-					if strings.HasPrefix(payload.HTMLURL, "https://") && candidate.releasePageURL == "" {
-						candidate.releasePageURL = payload.HTMLURL
-					}
+				if parsedPage, err := url.Parse(payload.HTMLURL); err == nil && parsedPage.Scheme == "https" && parsedPage.Host != "" && parsedPage.User == nil {
+					candidate.releasePageURL = payload.HTMLURL
 				}
 			}
-			return
 		}
 	}
 }
 
 func fetchHTTPSStringWithClient(parent context.Context, hc *http.Client, timeout time.Duration, rawURL, accept string, limit int64) (string, error) {
 	parsed, err := url.Parse(rawURL)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil {
 		return "", io.ErrUnexpectedEOF
 	}
 	if timeout <= 0 {
@@ -556,10 +736,7 @@ func fetchHTTPSStringWithClient(parent context.Context, hc *http.Client, timeout
 	if accept != "" {
 		req.Header.Set("Accept", accept)
 	}
-	if hc == nil {
-		hc = http.DefaultClient
-	}
-	resp, err := hc.Do(req)
+	resp, err := httpsOnlyHTTPClient(hc).Do(req)
 	if err != nil {
 		return "", err
 	}

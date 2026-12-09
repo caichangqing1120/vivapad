@@ -715,7 +715,7 @@ func (state *model) updateStatus() string {
 		return state.tr("Update canceled", "已取消更新")
 	case errors.Is(panel.err, updater.ErrNotConfigured):
 		return state.tr("No signed feed for this build", "此构建未配置签名更新源")
-	case errors.Is(panel.err, update.ErrSignature):
+	case updater.AllErrorsIs(panel.err, update.ErrSignature):
 		return state.tr("Update signature rejected", "更新签名验证失败")
 	case errors.Is(panel.err, update.ErrManagedExternally):
 		return state.tr("Use your system package manager", "请使用系统包管理器更新")
