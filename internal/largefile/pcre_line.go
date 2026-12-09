@@ -17,7 +17,7 @@ import (
 
 const (
 	pcreChunkBytes     int64 = 1 << 20 // 1 MiB line-aligned chunks
-	pcrePerLineTimeout       = 50 * time.Millisecond
+	pcrePerLineTimeout       = 250 * time.Millisecond
 	pcreMaxLineBytes         = 256 << 10
 )
 

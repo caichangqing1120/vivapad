@@ -209,7 +209,7 @@ test('parseCliArgs and generateManifests support --cnb-repo and dual-source GitH
     assert.match(outputs['install.ps1'], /Failed to download and verify \$Asset from both primary and fallback sources/);
 
     const pwshCheck = spawnSync('pwsh', ['-NoProfile', '-Command',
-      `[void][System.Management.Automation.Language.Parser]::ParseFile('${path.join(dir, 'install.ps1').replace(/'/g, "''")}', [ref]$null, [ref]$errors); if ($errors) { throw ($errors -join '; ') }`
+      `$tokens = $null; $errors = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('${path.join(dir, 'install.ps1').replace(/'/g, "''")}', [ref]$tokens, [ref]$errors); if ($errors) { throw ($errors -join '; ') }`
     ], { encoding: 'utf8' });
     if (!pwshCheck.error) {
       assert.equal(pwshCheck.status, 0, pwshCheck.stderr);
