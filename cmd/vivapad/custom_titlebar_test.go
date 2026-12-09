@@ -355,3 +355,134 @@ func TestCustomTitlebarWindowsLinuxMenuStripHeadlessE2E(t *testing.T) {
 		t.Fatal("expected clicking postItRestoreID to exit Post-It mode")
 	}
 }
+
+func TestWindowsTwoLayerStudioChromeHeadlessE2E(t *testing.T) {
+	const trailingControls = 3 * app.WindowControlWidth // 138px on Windows 11
+
+	dir := t.TempDir()
+	jsonPath := filepath.Join(dir, "config.json")
+	goPath := filepath.Join(dir, "main.go")
+	if err := os.WriteFile(jsonPath, []byte("{\n  \"studio\": \"2-layer\"\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(goPath, []byte("package main\n\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	state := newModelWithFiles([]string{jsonPath, goPath})
+	state.space.Select(0)
+	state.showInActivePane(state.space.Documents[0])
+	state.language = "zh-CN"
+	state.resolveInterfaceLanguage()
+	state.command("Theme: Modern Dark")
+	state.testTitlebarInsets = &[2]float32{0, trailingControls}
+
+	cfg := newConfig(state)
+	// Use frameless mode in headless so simulated Windows 11 insets [0, 138] are tested authentically on all host OSes.
+	cfg.WindowMode = app.WindowFrameless
+
+	session, err := headless.Open(cfg, nil, headless.Options{Scale: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	driver := session.Driver()
+
+	if err := session.Resize(1280, 800); err != nil {
+		t.Fatal(err)
+	}
+	if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
+		t.Fatalf("Windows 2-layer 1280x800 layout problems: %+v", problems)
+	}
+
+	snap := session.Snapshot()
+	hitOf := func(id gfx.ID) (gfx.Rect, bool) {
+		for _, h := range snap.Hits {
+			if h.ID == id {
+				return h.Bounds, true
+			}
+		}
+		return gfx.Rect{}, false
+	}
+
+	// Layer 1 [0, 36): menus + centered command center + right view/app controls, all strictly < 1280-138.
+	usableRight := float32(1280) - trailingControls
+	for _, id := range []gfx.ID{
+		menuScope.At(menuIndexFile),
+		menuScope.At(menuIndexHelp),
+		toolbarCommandCenterID,
+		toolbarContextModeID,
+		toolbarSidebarID,
+		toolbarSplitID,
+		toolbarWrapID,
+		toolbarThemeID,
+		toolbarSettingsID,
+	} {
+		r, ok := hitOf(id)
+		if !ok {
+			t.Fatalf("expected Layer 1 control %v present at 1280x800", id)
+		}
+		if r.Y < 0 || r.Y+r.Height > menuHeight {
+			t.Fatalf("Layer 1 control %v outside [0, %v): %+v", id, menuHeight, r)
+		}
+		if r.X+r.Width > usableRight {
+			t.Fatalf("Layer 1 control %v intrudes into Windows 138px caption buttons (usableRight=%v): %+v", id, usableRight, r)
+		}
+	}
+
+	// Layer 2 [36, 70): tabs on left + 9-button Quick-Edit Action Dock on trailing right, editor starting at Y=70.
+	tabBarRect, ok := hitOf(tabBarID)
+	if !ok || tabBarRect.Y != menuHeight || tabBarRect.Height != tabHeight {
+		t.Fatalf("expected Layer 2 tabBarID at Y=%v H=%v, got %+v (ok=%v)", menuHeight, tabHeight, tabBarRect, ok)
+	}
+	for _, id := range []gfx.ID{newID, openID, saveID, undoID, redoID, cutID, copyID, pasteID, searchID} {
+		r, ok := hitOf(id)
+		if !ok {
+			t.Fatalf("expected Layer 2 Quick-Edit control %v at 1280x800", id)
+		}
+		if r.Y < menuHeight || r.Y+r.Height > menuHeight+tabHeight {
+			t.Fatalf("Layer 2 Quick-Edit control %v outside [%v, %v): %+v", id, menuHeight, menuHeight+tabHeight, r)
+		}
+		if r.X < tabBarRect.X+tabBarRect.Width {
+			t.Fatalf("Quick-Edit control %v overlaps tabBarID (%+v): %+v", id, tabBarRect, r)
+		}
+	}
+	editorRect, ok := hitOf(editorID)
+	if menuHeight+tabHeight != 70 {
+		t.Fatalf("expected 2-layer top chrome height = 70, got %v", menuHeight+tabHeight)
+	}
+	if !ok || editorRect.Y != state.topChromeHeight() {
+		t.Fatalf("expected editor at Y=%v (state.topChromeHeight()), got %+v (ok=%v)", state.topChromeHeight(), editorRect, ok)
+	}
+
+	// Verify Split View in 2-layer mode shares Layer 2 cleanly with trailing Quick-Edit Action Dock.
+	clickID(t, driver, toolbarSplitID)
+	if !state.splitEnabled {
+		t.Fatal("clicking Layer 1 toolbarSplitID did not enable Split View")
+	}
+	if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
+		t.Fatalf("Windows 2-layer Split View layout problems: %+v", problems)
+	}
+	snap = session.Snapshot()
+	rightPaneRect, ok := hitOf(rightPaneID)
+	newRect, okNew := hitOf(newID)
+	if !ok || !okNew || rightPaneRect.Y != menuHeight || rightPaneRect.X+rightPaneRect.Width > newRect.X {
+		t.Fatalf("split rightPaneID (%+v) must sit in Layer 2 left of Quick-Edit dock (%+v)", rightPaneRect, newRect)
+	}
+	clickID(t, driver, toolbarSplitID)
+
+	// Responsive medium width (540px -> usableWidth 402 < 460 for Layer 1 right buttons, Layer 2 compact 6-button dock).
+	if err := session.Resize(540, 400); err != nil {
+		t.Fatal(err)
+	}
+	if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
+		t.Fatalf("Windows 2-layer 540x400 layout problems: %+v", problems)
+	}
+	snap = session.Snapshot()
+	if _, hasSave := hitOf(saveID); !hasSave {
+		t.Fatal("expected compact 6-button Quick-Edit dock to retain saveID at 540px")
+	}
+	if _, hasCut := hitOf(cutID); hasCut {
+		t.Fatal("expected compact 6-button Quick-Edit dock to omit cutID at 540px")
+	}
+}

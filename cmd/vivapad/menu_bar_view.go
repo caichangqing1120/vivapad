@@ -639,8 +639,43 @@ func toolsCommandHasSubmenu(command string) bool {
 	return false
 }
 
+func (state *model) showMenuBarBrand(leading, usableWidth float32) bool {
+	return leading == 0 && usableWidth >= 520
+}
+
+func (state *model) menuBarItemsStartX(leading, usableWidth float32) float32 {
+	x := leading + 10
+	if state.showMenuBarBrand(leading, usableWidth) {
+		x += 26
+	}
+	return x
+}
+
+func (state *model) menuBarRightZoneLayout(width, usableRight, usableWidth float32) (rightControlsStartX, menuMaxRight float32, viewItems []toolbarToggleItem, showAppButtons bool) {
+	const buttonWidth, stride = float32(26), float32(28)
+	if usableWidth < 460 {
+		return usableRight, usableRight, nil, false
+	}
+	appStartX := usableRight - 6 - (buttonWidth + stride)
+	if usableWidth < 680 {
+		return appStartX, appStartX - 6, nil, true
+	}
+	if ctxBtn := state.activeToolbarContextModeItem(width); ctxBtn != nil {
+		viewItems = append(viewItems, *ctxBtn)
+	}
+	viewItems = append(viewItems,
+		toolbarToggleItem{toolbarSidebarID, sidebarIcon, state.tr("Toggle Workspace Panel", "切换工作区面板"), "Folder as Workspace", state.folderVisible},
+		toolbarToggleItem{toolbarSplitID, splitIcon, state.tr("Toggle Split View", "切换分屏视图"), "Split View", state.splitEnabled},
+		toolbarToggleItem{toolbarWrapID, wrapIcon, state.tr("Toggle Word Wrap", "切换自动换行"), "Word Wrap", state.wrap},
+	)
+	viewSpan := float32(len(viewItems))*stride - 2
+	startX := appStartX - 9 - viewSpan
+	return startX, startX - 6, viewItems, true
+}
+
 func (state *model) paintMenuBar(canvas *gfx.Canvas, width float32) {
 	palette := state.palette()
+	surface := state.settingsColors()
 	leading, trailing := state.titlebarInsets(canvas)
 	usableRight := max(leading, width-trailing)
 	usableWidth := max(0, usableRight-leading)
@@ -649,19 +684,28 @@ func (state *model) paintMenuBar(canvas *gfx.Canvas, width float32) {
 	if state.customTitlebar && !state.fullscreen {
 		canvas.MoveRegion(gfx.Rect{Y: 0, Width: usableRight, Height: menuHeight})
 	}
-	allWidth := float32(8)
+	if state.showMenuBarBrand(leading, usableWidth) {
+		crest := gfx.Rect{X: leading + 10, Y: (menuHeight - 20) / 2, Width: 20, Height: 20}
+		canvas.RoundedBorder(crest, 5, 1, surface.accentBorder, surface.accentSoft)
+		canvas.DrawIcon(codeIcon, crest.Inset(gfx.All(3.5)), palette.accent)
+	}
+	rightControlsStartX, menuMaxRight, viewItems, showAppButtons := state.menuBarRightZoneLayout(width, usableRight, usableWidth)
+	menuStartX := state.menuBarItemsStartX(leading, usableWidth)
+	menusSpan := float32(0)
 	fontSize := state.interfaceSize(11)
 	for _, index := range topMenuBarOrder {
 		if menuHidden(index) {
 			continue
 		}
-		allWidth += canvas.TextWidth(state.preferenceText(menuLabels[index]), fontSize) + 19
+		menusSpan += canvas.TextWidth(state.preferenceText(menuLabels[index]), fontSize) + 19
 	}
 	reserve := float32(0)
-	if allWidth > usableWidth-4 {
+	if menuStartX+menusSpan > menuMaxRight-4 {
 		reserve = 30
 	}
-	x := 8 + leading
+	const itemHeight = float32(26)
+	itemY := (menuHeight - itemHeight) / 2
+	x := menuStartX
 	state.menuFirstHidden = len(topMenuBarOrder)
 	hovered := canvas.Hovered()
 	for pos, index := range topMenuBarOrder {
@@ -670,11 +714,11 @@ func (state *model) paintMenuBar(canvas *gfx.Canvas, width float32) {
 		}
 		label := state.preferenceText(menuLabels[index])
 		itemWidth := canvas.TextWidth(label, fontSize) + 19
-		if x+itemWidth > usableRight-reserve-4 {
+		if x+itemWidth > menuMaxRight-reserve-4 {
 			state.menuFirstHidden = pos
 			break
 		}
-		item := gfx.Rect{X: x, Y: 1, Width: itemWidth, Height: 24}
+		item := gfx.Rect{X: x, Y: itemY, Width: itemWidth, Height: itemHeight}
 		id := menuScope.At(index)
 		enabled := index < len(menuCommands) && len(menuCommands[index]) > 0 && menuCommands[index][0] != ""
 		activeAnchor := state.menuOpen >= 0 && menuBarAnchorIndex(state.menuOpen) == index
@@ -684,13 +728,13 @@ func (state *model) paintMenuBar(canvas *gfx.Canvas, width float32) {
 			canvas.PushLayer(panelLayer)
 		}
 		if activeAnchor || hovered == id && enabled {
-			canvas.Rounded(item.Inset(gfx.All(2)), 5, palette.toolbarHover)
+			canvas.Rounded(item.Inset(gfx.All(1)), 5, palette.toolbarHover)
 		}
 		color := palette.text
 		if !enabled {
 			color = palette.muted
 		}
-		smallLabel(canvas, label, gfx.Rect{X: x + 9, Y: 1, Width: itemWidth - 11, Height: 24}, color, fontSize)
+		smallLabel(canvas, label, gfx.Rect{X: x + 9, Y: itemY, Width: itemWidth - 11, Height: itemHeight}, color, fontSize)
 		if enabled {
 			canvas.HitWithOptions(id, item, label, gfx.HitOptions{Role: gfx.RoleButton})
 			geo := state.menuHoverGeo()
@@ -718,15 +762,16 @@ func (state *model) paintMenuBar(canvas *gfx.Canvas, width float32) {
 		x += itemWidth
 	}
 	state.lastMenuHover = hovered
+	menuEndX := x
 	if reserve != 0 {
 		elevateOverflow := state.menuOpen >= 0 || state.menuOverflowOpen
 		if elevateOverflow {
 			_, panelLayer, _ := state.openMenuLayers()
 			canvas.PushLayer(panelLayer)
 		}
-		button := gfx.Rect{X: max(leading, usableRight-28), Y: 1, Width: 25, Height: 24}
+		button := gfx.Rect{X: max(leading, menuMaxRight-28), Y: itemY, Width: 25, Height: itemHeight}
 		if state.menuOverflowOpen || canvas.Hovered() == menuOverflowID {
-			canvas.Rounded(button.Inset(gfx.All(2)), 4, palette.toolbarHover)
+			canvas.Rounded(button.Inset(gfx.All(1)), 4, palette.toolbarHover)
 		}
 		canvas.DrawIcon(rightIcon, button.Inset(gfx.All(5)), palette.text)
 		canvas.HitWithOptions(menuOverflowID, button, state.tr("More menus", "更多菜单"), gfx.HitOptions{Role: gfx.RoleButton, Hint: state.tr("Show hidden menus", "显示隐藏菜单")})
@@ -737,8 +782,43 @@ func (state *model) paintMenuBar(canvas *gfx.Canvas, width float32) {
 		if elevateOverflow {
 			canvas.PopLayer()
 		}
+		menuEndX = max(menuEndX, button.X+button.Width)
 	} else {
 		state.menuOverflowOpen = false
+	}
+
+	if avail := rightControlsStartX - menuEndX; avail >= 210 {
+		pillW := min(float32(320), avail-28)
+		minX := menuEndX + 14
+		maxX := max(minX, rightControlsStartX-14-pillW)
+		pillX := min(max((width-pillW)/2, minX), maxX)
+		pill := gfx.Rect{X: pillX, Y: itemY, Width: pillW, Height: itemHeight}
+		state.paintCommandCenterPill(canvas, pill)
+	}
+
+	if showAppButtons {
+		const buttonWidth, stride = float32(26), float32(28)
+		btnY := (menuHeight - buttonWidth) / 2
+		appStartX := usableRight - 6 - (buttonWidth + stride)
+		if len(viewItems) > 0 {
+			rx := rightControlsStartX
+			for _, item := range viewItems {
+				b := gfx.Rect{X: rx, Y: btnY, Width: buttonWidth, Height: buttonWidth}
+				tint := palette.toolbarInk
+				if item.selected {
+					tint = palette.accent
+				}
+				if palette.toolbarButton(canvas, item.id, b, item.icon, item.label, tint, true, item.selected) {
+					state.command(item.command)
+				}
+				if canvas.Hovered() == item.id {
+					state.paintToolbarTooltip(canvas, b, item.label, width)
+				}
+				rx += stride
+			}
+			canvas.Fill(gfx.Rect{X: appStartX - 5, Y: (menuHeight - 14) / 2, Width: 1, Height: 14}, palette.toolbarSeparator)
+		}
+		state.paintThemeAndSettingsButtons(canvas, appStartX, btnY, buttonWidth, stride, width)
 	}
 }
 
@@ -800,7 +880,8 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	canvas.PopLayer()
 	anchorIndex := menuBarAnchorIndex(state.menuOpen)
-	x := 8 + leading
+	usableWidth := max(0, usableRight-leading)
+	x := state.menuBarItemsStartX(leading, usableWidth)
 	for _, index := range topMenuBarOrder {
 		if index == anchorIndex {
 			break

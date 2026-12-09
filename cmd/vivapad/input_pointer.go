@@ -302,7 +302,7 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 				if state.splitHorizontal {
 					h := max(140, state.splitHeight)
 					minimum := min(120, max(56, (h-8)/2))
-					topChrome := state.menuBarHeight() + toolbarHeight + tabHeight
+					topChrome := state.topChromeHeight()
 					position := event.Y - topChrome
 					state.splitRatio = min(max(position, minimum), h-minimum-8) / h
 				} else {

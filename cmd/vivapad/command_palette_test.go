@@ -123,6 +123,7 @@ func TestToolbarQuickThemeAndSettingsDoNotOverlap(t *testing.T) {
 			t.Fatal(err)
 		}
 		hits := driver.Snapshot().Hits
+		wantQuickActions := width >= 460
 		for _, id := range []gfx.ID{toolbarThemeID, toolbarSettingsID} {
 			found := false
 			for _, hit := range hits {
@@ -130,8 +131,11 @@ func TestToolbarQuickThemeAndSettingsDoNotOverlap(t *testing.T) {
 					continue
 				}
 				found = true
-				if hit.Bounds.X < 0 || hit.Bounds.X+hit.Bounds.Width > float32(width) {
-					t.Fatalf("quick action clipped at %d: %+v", width, hit.Bounds)
+				if !wantQuickActions {
+					t.Fatalf("expected quick action %q collapsed below 460px to yield space to menus, got %+v", hit.Label, hit.Bounds)
+				}
+				if hit.Bounds.X < 0 || hit.Bounds.X+hit.Bounds.Width > float32(width) || hit.Bounds.Y < 0 || hit.Bounds.Y+hit.Bounds.Height > menuHeight {
+					t.Fatalf("quick action clipped or outside titlebar row at %d: %+v", width, hit.Bounds)
 				}
 				if err := driver.Move(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
 					t.Fatal(err)
@@ -142,13 +146,13 @@ func TestToolbarQuickThemeAndSettingsDoNotOverlap(t *testing.T) {
 					t.Fatalf("missing tooltip for %q at %d", hit.Label, width)
 				}
 				for _, other := range hits {
-					if other.ID != id && other.Bounds.Y >= menuHeight && other.Bounds.Y < menuHeight+toolbarHeight &&
+					if !other.ID.IsZero() && other.ID != id && other.Bounds.Y < menuHeight &&
 						hit.Bounds.X < other.Bounds.X+other.Bounds.Width && other.Bounds.X < hit.Bounds.X+hit.Bounds.Width {
 						t.Fatalf("quick action %q overlaps %q at %d", hit.Label, other.Label, width)
 					}
 				}
 			}
-			if !found {
+			if wantQuickActions && !found {
 				t.Fatalf("missing quick action at %d", width)
 			}
 		}
@@ -157,6 +161,9 @@ func TestToolbarQuickThemeAndSettingsDoNotOverlap(t *testing.T) {
 				t.Fatalf("layout at %d: %+v", width, problems)
 			}
 		}
+	}
+	if err := driver.Resize(1280, 480); err != nil {
+		t.Fatal(err)
 	}
 	state.themeChoice = preferences.ClassicLight
 	clickID(t, driver, toolbarThemeID)

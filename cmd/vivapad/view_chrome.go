@@ -25,6 +25,195 @@ var (
 	}}
 )
 
+type toolbarToggleItem struct {
+	id       gfx.ID
+	icon     gfx.Icon
+	label    string
+	command  string
+	selected bool
+}
+
+func (state *model) activeToolbarContextModeItem(width float32) *toolbarToggleItem {
+	if width < 960 {
+		return nil
+	}
+	curDoc := state.space.Current()
+	if state.splitEnabled {
+		curDoc = state.paneDocument(state.activePane)
+	}
+	lang := state.languageFor(curDoc)
+	ext := strings.ToLower(filepath.Ext(curDoc.Name))
+	switch {
+	case lang == ".md" || ext == ".md" || ext == ".markdown":
+		return &toolbarToggleItem{toolbarContextModeID, eyeIcon, state.tr("Toggle Markdown Preview", "切换 Markdown 实时预览"), markdownPreviewCommand, state.markdownPreviewOpen}
+	case lang == ".csv" || ext == ".csv" || ext == ".tsv" || ext == ".jsonl" || ext == ".ndjson" || state.isCSVTableActive(curDoc):
+		return &toolbarToggleItem{toolbarContextModeID, csvTableIcon, state.tr("Toggle CSV Table View", "切换 CSV 表格视图"), csvTableCommand, state.isCSVTableActive(curDoc)}
+	case lang == ".json" || lang == ".json5" || lang == ".yaml" || lang == ".xml":
+		return &toolbarToggleItem{toolbarContextModeID, outlineTreeIcon, state.tr("Toggle Outline Panel", "切换结构大纲面板"), outlinePanelCommand, state.outlineVisible}
+	}
+	return nil
+}
+
+func (state *model) paintCommandCenterPill(canvas *gfx.Canvas, pill gfx.Rect) {
+	palette := state.palette()
+	bg, border := palette.inputBackground, palette.chromeLine
+	if canvas.Hovered() == toolbarCommandCenterID {
+		bg, border = palette.toolbarHover, palette.border
+	}
+	canvas.RoundedBorder(pill, 7, 1, border, bg)
+	canvas.DrawIcon(searchIcon, gfx.Rect{X: pill.X + 9, Y: pill.Y + (pill.Height-13)/2, Width: 13, Height: 13}, palette.muted)
+	badge := formatShortcut(state.shortcuts.Binding(shortcuts.QuickSwitcher))
+	badgeW := float32(0)
+	if badge != "" && pill.Width >= 200 {
+		badgeW = canvas.TextWidth(badge, 10) + 10
+		badgeRect := gfx.Rect{X: pill.X + pill.Width - badgeW - 5, Y: pill.Y + (pill.Height-18)/2, Width: badgeW, Height: 18}
+		canvas.RoundedBorder(badgeRect, 4, 1, palette.chromeLine, palette.popup)
+		canvas.LabelCenter(badge, badgeRect, gfx.TextStyle{Size: 10, Color: palette.muted})
+		badgeW += 10
+	}
+	prompt := state.tr("Search files, symbols, commands…", "搜索文件、符号或命令…")
+	promptRect := gfx.Rect{X: pill.X + 27, Y: pill.Y, Width: max(20, pill.Width-34-badgeW), Height: pill.Height}
+	state.interfaceLabel(canvas, canvas.FitLine(prompt, state.interfaceSize(11), gfx.WeightRegular, promptRect.Width), promptRect, palette.muted, 11)
+	if hitButton(canvas, toolbarCommandCenterID, pill, prompt) {
+		state.openCommandPalette(shortcuts.QuickSwitcher, state.commandEditorFocusID())
+	}
+}
+
+func (state *model) paintThemeAndSettingsButtons(canvas *gfx.Canvas, startX, btnY, buttonWidth, stride, viewportWidth float32) {
+	palette := state.palette()
+	bounds := gfx.Rect{X: startX, Y: btnY, Width: buttonWidth, Height: buttonWidth}
+	icon, label, command := moonIcon, state.tr("Switch to Modern Dark", "切换至现代深色"), "Theme: Modern Dark"
+	if state.renderTheme != syntax.ClassicLight {
+		icon, label, command = sunIcon, state.tr("Switch to Classic Light", "切换至经典浅色"), "Theme: Classic Light"
+	}
+	if palette.toolbarButton(canvas, toolbarThemeID, bounds, icon, label, palette.toolbarInk, true, false) {
+		state.command(command)
+	}
+	if canvas.Hovered() == toolbarThemeID {
+		state.paintToolbarTooltip(canvas, bounds, label, viewportWidth)
+	}
+	bounds.X += stride
+	label = state.tr("Preferences", "偏好设置")
+	if palette.toolbarButton(canvas, toolbarSettingsID, bounds, settingsIcon, label, palette.toolbarInk, true, false) {
+		state.command("Preferences...")
+	}
+	if canvas.Hovered() == toolbarSettingsID {
+		state.paintToolbarTooltip(canvas, bounds, label, viewportWidth)
+	}
+}
+
+func (state *model) quickEditDockSpec(availWidth float32, splitTwoPanes bool) (dockW float32, full bool) {
+	if state == nil || state.usesNativeMenuBar() || state.fullscreen || state.distractionFree || state.postIt.active {
+		return 0, false
+	}
+	if availWidth >= 620 {
+		return 278, true
+	}
+	minCompact := float32(460)
+	if splitTwoPanes {
+		minCompact = 520
+	}
+	if availWidth >= minCompact {
+		return 188, false
+	}
+	return 0, false
+}
+
+func (state *model) paintQuickEditDock(canvas *gfx.Canvas, y, dockX, dockW float32, full bool, viewportWidth float32) {
+	if dockW <= 0 {
+		return
+	}
+	palette := state.palette()
+	canvas.Fill(gfx.Rect{X: dockX, Y: y, Width: dockW, Height: tabHeight}, palette.tabs)
+	canvas.Fill(gfx.Rect{X: dockX, Y: y + tabHeight - 1, Width: dockW, Height: 1}, palette.chromeLine)
+	canvas.Fill(gfx.Rect{X: dockX, Y: y + 6, Width: 1, Height: tabHeight - 12}, palette.chromeLine)
+
+	const buttonWidth, stride = float32(26), float32(28)
+	btnY := y + (tabHeight-buttonWidth)/2
+	x := dockX + 5
+	limit := dockX + dockW - 4
+	button := func(id gfx.ID, icon gfx.Icon, english, chinese string, enabled bool) bool {
+		bounds := gfx.Rect{X: x, Y: btnY, Width: buttonWidth, Height: buttonWidth}
+		if bounds.X+bounds.Width > limit {
+			return false
+		}
+		x += stride
+		label := state.tr(english, chinese)
+		tint := palette.toolbarTint(enabled)
+		selected := id == searchID && state.searchOpen
+		if selected {
+			tint = palette.pin
+		}
+		clicked := palette.toolbarButton(canvas, id, bounds, icon, label, tint, enabled, selected)
+		if canvas.Hovered() == id {
+			state.paintToolbarTooltip(canvas, bounds, label, viewportWidth)
+		}
+		return clicked
+	}
+	separator := func() {
+		if x+6+buttonWidth <= limit {
+			canvas.Fill(gfx.Rect{X: x + 1.5, Y: y + (tabHeight-14)/2, Width: 1, Height: 14}, palette.toolbarSeparator)
+		}
+		x += 6
+	}
+
+	if button(newID, newIcon, "New", "新建", true) {
+		state.cancelMacroForCommand()
+		state.showInActivePane(state.space.NewDocument())
+	}
+	if button(openID, openIcon, "Open", "打开", true) {
+		canvas.AfterPaint(func() {
+			state.cancelMacroForCommand()
+			state.openFiles()
+		})
+	}
+	if button(saveID, saveIcon, "Save", "保存", true) {
+		canvas.AfterPaint(func() {
+			state.cancelMacroForCommand()
+			state.save(state.space.Active, false)
+		})
+	}
+
+	doc := state.space.Current()
+	editable := !state.isReadOnly(doc)
+	canUndo, canRedo := false, false
+	if doc.OverlayEditing() && !doc.OverlaySaving() {
+		_, canUndo = doc.Overlay().HistoryStart(false)
+		_, canRedo = doc.Overlay().HistoryStart(true)
+	} else if doc.LargeFile() == nil {
+		canUndo, canRedo = doc.CanUndo(), doc.CanRedo()
+	}
+
+	separator()
+	if button(undoID, undoIcon, "Undo", "撤销", editable && canUndo) {
+		state.command("Undo")
+	}
+	if button(redoID, redoIcon, "Redo", "重做", editable && canRedo) {
+		state.command("Redo")
+	}
+
+	if full {
+		separator()
+		if button(cutID, cutIcon, "Cut", "剪切", editable) {
+			state.command("Cut")
+		}
+		if button(copyID, copyIcon, "Copy", "复制", true) {
+			state.command("Copy")
+		}
+		if button(pasteID, pasteIcon, "Paste", "粘贴", editable) {
+			state.command("Paste")
+		}
+	}
+
+	separator()
+	if button(searchID, searchIcon, "Find", "查找", true) {
+		state.cancelMacroForCommand()
+		state.closeIncrementalSearch()
+		state.markDialogOpen = false
+		state.searchOpen, state.goToOpen = !state.searchOpen, false
+	}
+}
+
 func (state *model) paintToolbar(canvas *gfx.Canvas, width float32) {
 	palette := state.palette()
 	y := state.toolbarTopY()
@@ -34,30 +223,7 @@ func (state *model) paintToolbar(canvas *gfx.Canvas, width float32) {
 	btnY := y + (toolbarHeight-buttonWidth)/2
 	x, limit := float32(edge), width-edge
 	quickX := limit - stride - buttonWidth
-	type toolbarToggleItem struct {
-		id       gfx.ID
-		icon     gfx.Icon
-		label    string
-		command  string
-		selected bool
-	}
-	var ctxBtn *toolbarToggleItem
-	if width >= 960 {
-		curDoc := state.space.Current()
-		if state.splitEnabled {
-			curDoc = state.paneDocument(state.activePane)
-		}
-		lang := state.languageFor(curDoc)
-		ext := strings.ToLower(filepath.Ext(curDoc.Name))
-		switch {
-		case lang == ".md" || ext == ".md" || ext == ".markdown":
-			ctxBtn = &toolbarToggleItem{toolbarContextModeID, eyeIcon, state.tr("Toggle Markdown Preview", "切换 Markdown 实时预览"), markdownPreviewCommand, state.markdownPreviewOpen}
-		case lang == ".csv" || ext == ".csv" || ext == ".tsv" || ext == ".jsonl" || ext == ".ndjson" || state.isCSVTableActive(curDoc):
-			ctxBtn = &toolbarToggleItem{toolbarContextModeID, csvTableIcon, state.tr("Toggle CSV Table View", "切换 CSV 表格视图"), csvTableCommand, state.isCSVTableActive(curDoc)}
-		case lang == ".json" || lang == ".json5" || lang == ".yaml" || lang == ".xml":
-			ctxBtn = &toolbarToggleItem{toolbarContextModeID, outlineTreeIcon, state.tr("Toggle Outline Panel", "切换结构大纲面板"), outlinePanelCommand, state.outlineVisible}
-		}
-	}
+	ctxBtn := state.activeToolbarContextModeItem(width)
 	extraRight := 0
 	if quickX >= edge+340 {
 		extraRight = 3
@@ -174,48 +340,10 @@ func (state *model) paintToolbar(canvas *gfx.Canvas, width float32) {
 		pillW := min(float32(340), avail-24)
 		pillX := x + (avail-pillW)/2
 		pill := gfx.Rect{X: pillX, Y: y + (toolbarHeight-26)/2, Width: pillW, Height: 26}
-		bg, border := palette.inputBackground, palette.chromeLine
-		if canvas.Hovered() == toolbarCommandCenterID {
-			bg, border = palette.toolbarHover, palette.border
-		}
-		canvas.RoundedBorder(pill, 8, 1, border, bg)
-		canvas.DrawIcon(searchIcon, gfx.Rect{X: pill.X + 9, Y: pill.Y + 6, Width: 13, Height: 13}, palette.muted)
-		badge := formatShortcut(state.shortcuts.Binding(shortcuts.QuickSwitcher))
-		badgeW := float32(0)
-		if badge != "" && pill.Width >= 200 {
-			badgeW = canvas.TextWidth(badge, 10) + 10
-			badgeRect := gfx.Rect{X: pill.X + pill.Width - badgeW - 5, Y: pill.Y + 4, Width: badgeW, Height: 18}
-			canvas.RoundedBorder(badgeRect, 4, 1, palette.chromeLine, palette.popup)
-			canvas.LabelCenter(badge, badgeRect, gfx.TextStyle{Size: 10, Color: palette.muted})
-			badgeW += 10
-		}
-		prompt := state.tr("Search files, symbols, commands…", "搜索文件、符号或命令…")
-		promptRect := gfx.Rect{X: pill.X + 27, Y: pill.Y, Width: max(20, pill.Width-34-badgeW), Height: pill.Height}
-		state.interfaceLabel(canvas, canvas.FitLine(prompt, state.interfaceSize(11), gfx.WeightRegular, promptRect.Width), promptRect, palette.muted, 11)
-		if hitButton(canvas, toolbarCommandCenterID, pill, prompt) {
-			state.openCommandPalette(shortcuts.QuickSwitcher, state.commandEditorFocusID())
-		}
+		state.paintCommandCenterPill(canvas, pill)
 	}
 	if quickX >= edge {
-		bounds := gfx.Rect{X: quickX, Y: btnY, Width: buttonWidth, Height: buttonWidth}
-		icon, label, command := moonIcon, state.tr("Switch to Modern Dark", "切换至现代深色"), "Theme: Modern Dark"
-		if state.renderTheme != syntax.ClassicLight {
-			icon, label, command = sunIcon, state.tr("Switch to Classic Light", "切换至经典浅色"), "Theme: Classic Light"
-		}
-		if palette.toolbarButton(canvas, toolbarThemeID, bounds, icon, label, palette.toolbarInk, true, false) {
-			state.command(command)
-		}
-		if canvas.Hovered() == toolbarThemeID {
-			state.paintToolbarTooltip(canvas, bounds, label, width)
-		}
-		bounds.X += stride
-		label = state.tr("Preferences", "偏好设置")
-		if palette.toolbarButton(canvas, toolbarSettingsID, bounds, settingsIcon, label, palette.toolbarInk, true, false) {
-			state.command("Preferences...")
-		}
-		if canvas.Hovered() == toolbarSettingsID {
-			state.paintToolbarTooltip(canvas, bounds, label, width)
-		}
+		state.paintThemeAndSettingsButtons(canvas, quickX, btnY, buttonWidth, stride, width)
 	}
 }
 
@@ -257,10 +385,13 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 	y := state.tabBarTopY()
 	canvas.Fill(gfx.Rect{Y: y, Width: width, Height: tabHeight}, palette.tabs)
 	canvas.Fill(gfx.Rect{Y: y + tabHeight - 1, Width: width, Height: 1}, palette.chromeLine)
+	dockW, dockFull := state.quickEditDockSpec(width, false)
 	leftEdge := leading
 	rightEdge := max(leftEdge, width-trailing)
 	if state.fullscreen {
 		rightEdge = max(leftEdge, width-30)
+	} else if dockW > 0 {
+		rightEdge = max(leftEdge, width-dockW)
 	}
 	contentWidth := max(0, rightEdge-leftEdge)
 	canvas.HitWithOptions(tabBarID, gfx.Rect{X: leftEdge, Y: y, Width: contentWidth, Height: tabHeight}, state.tr("Double-click to create new tab", "双击空白处新建标签页"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
@@ -372,7 +503,7 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 		if canvas.Clicked(id) {
 			selected = index
 		}
-		pinRect := gfx.Rect{X: x + tw - 44, Y: y + 7, Width: 17, Height: 18}
+		pinRect := gfx.Rect{X: x + tw - 44, Y: y + 9, Width: 17, Height: 18}
 		if showPin {
 			if hovered == pinID {
 				canvas.Rounded(pinRect, 4, palette.toolbarHover)
@@ -390,7 +521,7 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 		if hitButton(canvas, pinID, pinRect, pinLabel) {
 			pinning = index
 		}
-		closeRect := gfx.Rect{X: x + tw - 22, Y: y + 7, Width: 17, Height: 18}
+		closeRect := gfx.Rect{X: x + tw - 22, Y: y + 9, Width: 17, Height: 18}
 		if showDirtyDot {
 			dot := gfx.Rect{X: closeRect.X + (closeRect.Width-7)/2, Y: closeRect.Y + (closeRect.Height-7)/2, Width: 7, Height: 7}
 			canvas.Rounded(dot, 3.5, palette.accent)
@@ -448,8 +579,8 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 		}
 	}
 	if overflow {
-		left := gfx.Rect{X: rightEdge - 73, Y: y + 5, Width: 22, Height: 22}
-		right := gfx.Rect{X: rightEdge - 49, Y: y + 5, Width: 22, Height: 22}
+		left := gfx.Rect{X: rightEdge - 73, Y: y + 6, Width: 22, Height: 22}
+		right := gfx.Rect{X: rightEdge - 49, Y: y + 6, Width: 22, Height: 22}
 		canvas.RoundedBorder(left, 5, 1, palette.border, palette.toolbar)
 		canvas.RoundedBorder(right, 5, 1, palette.border, palette.toolbar)
 		canvas.DrawIcon(leftIcon, controlIconBounds(left), palette.text)
@@ -462,7 +593,7 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 		}
 	}
 	if showQuickPicker {
-		pickerRect := gfx.Rect{X: rightEdge - 25, Y: y + 5, Width: 22, Height: 22}
+		pickerRect := gfx.Rect{X: rightEdge - 25, Y: y + 6, Width: 22, Height: 22}
 		pickerBg := palette.toolbar
 		if state.tabPicker.open {
 			pickerBg = palette.selectedRow
@@ -480,5 +611,8 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 		if canvas.Hovered() == tabPickerBtnID {
 			state.paintToolbarTooltip(canvas, pickerRect, pickerLabel, width)
 		}
+	}
+	if dockW > 0 {
+		state.paintQuickEditDock(canvas, y, width-dockW, dockW, dockFull, width)
 	}
 }

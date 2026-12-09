@@ -102,7 +102,7 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 		}
 		lines := wrapRichMarkdownSpans(canvas, spans, baseSize, baseWeight, monoCellW, availW)
 		for _, ln := range lines {
-			if curY+lineH >= 0 && curY <= body.Height {
+			if curY+lineH >= 4 && curY+6 <= body.Height {
 				x := startX
 				for _, f := range ln.frags {
 					if f.text == "" {
@@ -189,6 +189,10 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 				fenceMode := syntax.NormalizeFenceLanguage(b.Language)
 				y := box.Y + headH + 7
 				for _, cl := range codeLines {
+					if y+lineH < body.Y+4 || y+6 > body.Y+body.Height {
+						y += lineH
+						continue
+					}
 					lineRect := gfx.Rect{X: box.X + 10, Y: y, Width: max(16, contentW-20), Height: lineH}
 					if fenceMode != "" && len(cl) <= 512 {
 						runs := state.syntax.Highlight(fenceMode, cl, nil)
@@ -231,7 +235,7 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 					cb := gfx.Rect{X: body.X + padX + 2, Y: body.Y + curY + 4, Width: 14, Height: 14}
 					state.paintModernCheckbox(canvas, palette, cb, b.TaskState == 2)
 				}
-			} else if curY+lineH >= 0 && curY <= body.Height {
+			} else if curY+lineH >= 4 && curY+6 <= body.Height {
 				canvas.Label(b.Language, gfx.Rect{X: body.X + padX + 2, Y: body.Y + curY, Width: 20, Height: lineH}, gfx.TextStyle{
 					Size: 13, Weight: gfx.WeightSemibold, Color: palette.accent,
 				})
@@ -273,8 +277,10 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 						if cIdx > 0 {
 							canvas.Fill(gfx.Rect{X: body.X + padX + float32(cIdx)*colW, Y: ry, Width: 1, Height: rowH}, palette.border)
 						}
-						cellRect := gfx.Rect{X: body.X + padX + float32(cIdx)*colW + 8, Y: ry, Width: max(12, colW-14), Height: rowH}
-						canvas.Label(canvas.FitLine(row[cIdx], 12, w, cellRect.Width), cellRect, gfx.TextStyle{Size: 12, Weight: w, Color: palette.text})
+						if ry+rowH >= body.Y+4 && ry+6 <= body.Y+body.Height {
+							cellRect := gfx.Rect{X: body.X + padX + float32(cIdx)*colW + 8, Y: ry, Width: max(12, colW-14), Height: rowH}
+							canvas.Label(canvas.FitLine(row[cIdx], 12, w, cellRect.Width), cellRect, gfx.TextStyle{Size: 12, Weight: w, Color: palette.text})
+						}
 					}
 				}
 			}

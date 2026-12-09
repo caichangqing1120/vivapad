@@ -133,18 +133,27 @@ func (state *model) ensurePrefMapper() *shortcutMapper {
 	return state.prefMapper
 }
 
+var shortcutPlatformOverride string
+
+func shortcutDisplayGOOS() string {
+	if shortcutPlatformOverride != "" {
+		return shortcutPlatformOverride
+	}
+	return runtime.GOOS
+}
+
 func formatShortcut(binding shortcuts.Chord) string {
 	if binding.Empty() {
 		return "Unassigned"
 	}
-	return binding.Format(runtime.GOOS)
+	return binding.Format(shortcutDisplayGOOS())
 }
 
 func (state *model) formatShortcutLabel(binding shortcuts.Chord) string {
 	if binding.Empty() {
 		return state.tr("Unassigned", "未绑定")
 	}
-	return binding.Format(runtime.GOOS)
+	return binding.Format(shortcutDisplayGOOS())
 }
 
 func (state *model) mapperCommandDisplay(command shortcuts.Command) string {

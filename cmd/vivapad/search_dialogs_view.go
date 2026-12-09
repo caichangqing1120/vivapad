@@ -310,7 +310,7 @@ func (state *model) paintFilesDialog(canvas *gfx.Canvas, size gfx.Size) {
 	if state.filesReplaceMode {
 		height, shift, title = 384, 38, "Replace in Files"
 	}
-	topChrome := state.menuBarHeight() + toolbarHeight + tabHeight + 10
+	topChrome := state.topChromeHeight() + 10
 	x := max(16, size.Width-width-20)
 	y := min(max(16, topChrome), max(16, size.Height-height-36))
 	if size.Width < 760 {

@@ -123,7 +123,7 @@ func TestPinButtonsFitCompactTabs(t *testing.T) {
 		t.Fatal("single-view pin button did not toggle")
 	}
 	for _, hit := range driver.Snapshot().Hits {
-		if hit.ID == tabPinScope.At(state.tabHitIndex(state.space.Documents[0])) && (hit.Bounds.X+hit.Bounds.Width > 640 || hit.Bounds.Y+hit.Bounds.Height > menuHeight+toolbarHeight+tabHeight) {
+		if hit.ID == tabPinScope.At(state.tabHitIndex(state.space.Documents[0])) && (hit.Bounds.X+hit.Bounds.Width > 640 || hit.Bounds.Y+hit.Bounds.Height > state.topChromeHeight()) {
 			t.Fatalf("pin button is clipped: %+v", hit.Bounds)
 		}
 	}

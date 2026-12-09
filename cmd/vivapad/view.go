@@ -38,10 +38,10 @@ func fileMenuCount() int {
 }
 
 const (
-	menuHeight        float32 = 26
+	menuHeight        float32 = 36
 	fileMenuRowHeight float32 = 24
 	toolbarHeight     float32 = 38
-	tabHeight         float32 = 32
+	tabHeight         float32 = 34
 	statusHeight      float32 = 26
 	searchHeight      float32 = 90
 	goToHeight        float32 = 42
@@ -109,7 +109,23 @@ func (state *model) tabBarTopY() float32 {
 	if state != nil && (state.fullscreen || state.tabsInTitlebar()) {
 		return 0
 	}
-	return state.menuBarHeight() + toolbarHeight
+	if state.usesNativeMenuBar() {
+		return state.menuBarHeight() + toolbarHeight
+	}
+	return state.menuBarHeight()
+}
+
+func (state *model) topChromeHeight() float32 {
+	if state == nil || state.distractionFree {
+		return 0
+	}
+	if state.fullscreen || state.postIt.active {
+		return tabHeight
+	}
+	if state.usesNativeMenuBar() {
+		return tabHeight + toolbarHeight
+	}
+	return state.menuBarHeight() + tabHeight
 }
 
 func (state *model) menuBarHeight() float32 {
@@ -133,12 +149,14 @@ func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 			if !state.fullscreen {
 				state.paintToolbar(canvas, size.Width)
 			}
+		} else if state.usesNativeMenuBar() {
+			if !state.fullscreen {
+				state.paintToolbar(canvas, size.Width)
+			}
+			state.paintTabs(canvas, size.Width)
 		} else {
 			if !state.fullscreen {
-				if !state.usesNativeMenuBar() {
-					state.paintMenuBar(canvas, size.Width)
-				}
-				state.paintToolbar(canvas, size.Width)
+				state.paintMenuBar(canvas, size.Width)
 			}
 			state.paintTabs(canvas, size.Width)
 		}
@@ -226,12 +244,9 @@ func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	panelWidth := state.folderPanelWidth(size.Width)
 	mapWidth := state.documentMapWidth(size.Width)
-	top := state.menuBarHeight() + toolbarHeight + tabHeight
-	if state.fullscreen || postIt {
-		top = tabHeight
-	}
+	top := state.topChromeHeight()
 	if state.distractionFree {
-		panelWidth, mapWidth, top = 0, 0, 0
+		panelWidth, mapWidth = 0, 0
 	}
 	if doc := state.nextExternalChange(); doc != nil {
 		state.paintExternalBar(canvas, gfx.Rect{Y: top, Width: size.Width, Height: externalBarHeight}, doc)

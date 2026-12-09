@@ -302,7 +302,7 @@ func TestMacroCancelsOnMouseCaretMoveAndSearch(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.command("Record Macro")
-	if err := driver.Click(83, menuHeight+toolbarHeight+tabHeight+15); err != nil {
+	if err := driver.Click(83, state.topChromeHeight()+15); err != nil {
 		t.Fatal(err)
 	}
 	if state.macroRecording || !strings.Contains(state.notice, "selection") {

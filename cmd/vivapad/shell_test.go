@@ -850,7 +850,7 @@ func TestLongLineKeepsCaretVisible(t *testing.T) {
 		t.Fatal(err)
 	}
 	caret, ok := state.codeEditor().CaretBounds()
-	if !ok || caret.X < 10 || caret.X > 1270 || caret.Y < menuHeight+toolbarHeight+tabHeight || caret.Y >= 775 {
+	if !ok || caret.X < 10 || caret.X > 1270 || caret.Y < state.topChromeHeight() || caret.Y >= 775 {
 		t.Fatalf("caret not visible: %+v, %v", caret, ok)
 	}
 	bar := false
@@ -1065,7 +1065,7 @@ func TestViewMenuTogglesLineNumbersAndZoom(t *testing.T) {
 	state, driver := startDriver(t)
 	hasLineNumber := func() bool {
 		for _, label := range driver.Snapshot().Labels {
-			if label.Value == "1" && label.Bounds.Y >= menuHeight+toolbarHeight+tabHeight {
+			if label.Value == "1" && label.Bounds.Y >= state.topChromeHeight() {
 				return true
 			}
 		}
@@ -2001,7 +2001,7 @@ func TestWordWrapSwitchesHorizontalScrolling(t *testing.T) {
 	if !state.wrap || findHorizontalBar() {
 		t.Fatalf("word wrap=%v, horizontal scrollbar=%v", state.wrap, findHorizontalBar())
 	}
-	if caret, ok := state.codeEditor().CaretBounds(); !ok || caret.Y <= menuHeight+toolbarHeight+tabHeight+20 {
+	if caret, ok := state.codeEditor().CaretBounds(); !ok || caret.Y <= state.topChromeHeight()+20 {
 		t.Fatalf("wrapped caret = %+v, visible=%v", caret, ok)
 	}
 }

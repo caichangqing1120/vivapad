@@ -30,8 +30,11 @@ func TestNativeMenuBarHidesInWindowMenuAndShiftsLayout(t *testing.T) {
 	if !foundMenu {
 		t.Fatal("expected in-window menu bar hits when nativeMenuBar=false")
 	}
-	if newBtnBefore.Y < menuHeight {
-		t.Fatalf("expected toolbar below menuHeight (%v), got %+v", menuHeight, newBtnBefore)
+	if newBtnBefore.Y < menuHeight || newBtnBefore.Y+newBtnBefore.Height > menuHeight+tabHeight {
+		t.Fatalf("expected quick-edit New button in second row [%v, %v), got %+v", menuHeight, menuHeight+tabHeight, newBtnBefore)
+	}
+	if editorBefore.Y != menuHeight+tabHeight {
+		t.Fatalf("expected 2-layer in-window menu editor at Y=%v, got %+v", menuHeight+tabHeight, editorBefore)
 	}
 
 	// Simulate active native macOS menu bar and verify in-window menu disappears

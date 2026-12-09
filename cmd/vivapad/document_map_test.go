@@ -37,7 +37,7 @@ func TestDocumentMapClickDragAndCloseDoNotEditDocument(t *testing.T) {
 		t.Fatal("View command did not open Document Map")
 	}
 	mapBounds := documentMapHit(t, driver)
-	if mapBounds.X < 640 || mapBounds.X+mapBounds.Width > 1280 || mapBounds.Y < menuHeight+toolbarHeight+tabHeight || mapBounds.Y+mapBounds.Height > 800-statusHeight {
+	if mapBounds.X < 640 || mapBounds.X+mapBounds.Width > 1280 || mapBounds.Y < state.topChromeHeight() || mapBounds.Y+mapBounds.Height > 800-statusHeight {
 		t.Fatalf("right dock bounds = %+v", mapBounds)
 	}
 	if err := driver.Click(mapBounds.X+mapBounds.Width/2, mapBounds.Y+mapBounds.Height-12); err != nil {

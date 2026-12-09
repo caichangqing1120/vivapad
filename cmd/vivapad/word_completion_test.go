@@ -274,7 +274,7 @@ func TestWordCompletionPopupStaysInsideCompactViewportNearBottom(t *testing.T) {
 	for _, hit := range driver.Snapshot().Hits {
 		if hit.ID.Scope() == wordCompletionScope {
 			found = true
-			if hit.Bounds.Y < menuHeight+toolbarHeight+tabHeight || hit.Bounds.Y+hit.Bounds.Height > 400-statusHeight ||
+			if hit.Bounds.Y < state.topChromeHeight() || hit.Bounds.Y+hit.Bounds.Height > 400-statusHeight ||
 				caret.Y > 300 && hit.Bounds.Y >= caret.Y {
 				t.Fatalf("completion popup is clipped or below low caret: caret=%+v hit=%+v", caret, hit.Bounds)
 			}

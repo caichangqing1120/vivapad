@@ -188,6 +188,10 @@ func (state *model) paintSplitTabs(canvas *gfx.Canvas, width, origin float32) {
 		canvas.Fill(trailPad, palette.tabs)
 		canvas.Fill(gfx.Rect{X: trailPad.X, Y: y + tabHeight - 1, Width: trailPad.Width, Height: 1}, palette.chromeLine)
 	}
+	dockW, dockFull := state.quickEditDockSpec(max(0, rightEdge-startX), !state.splitHorizontal)
+	if dockW > 0 {
+		rightEdge = max(startX, totalWidth-dockW)
+	}
 	spanWidth := max(0, rightEdge-startX)
 	if state.splitHorizontal {
 		fullW := spanWidth
@@ -195,6 +199,9 @@ func (state *model) paintSplitTabs(canvas *gfx.Canvas, width, origin float32) {
 			fullW -= 30
 		}
 		state.paintPaneTabs(canvas, 0, gfx.Rect{X: startX, Y: y, Width: max(60, fullW), Height: tabHeight})
+		if dockW > 0 {
+			state.paintQuickEditDock(canvas, y, totalWidth-dockW, dockW, dockFull, totalWidth)
+		}
 		return
 	}
 	position := state.splitPosition(spanWidth)
@@ -210,6 +217,9 @@ func (state *model) paintSplitTabs(canvas *gfx.Canvas, width, origin float32) {
 		rightWidth -= 30
 	}
 	state.paintPaneTabs(canvas, 1, gfx.Rect{X: startX + position + 8, Y: y, Width: rightWidth, Height: tabHeight})
+	if dockW > 0 {
+		state.paintQuickEditDock(canvas, y, totalWidth-dockW, dockW, dockFull, totalWidth)
+	}
 }
 
 func (state *model) paintPaneTabs(canvas *gfx.Canvas, pane int, bounds gfx.Rect) {
@@ -293,7 +303,7 @@ func (state *model) paintPaneTabs(canvas *gfx.Canvas, pane int, bounds gfx.Rect)
 		if canvas.Clicked(id) {
 			chosen = global
 		}
-		pinRect := gfx.Rect{X: x + tabWidth - 42, Y: bounds.Y + 7, Width: 17, Height: 18}
+		pinRect := gfx.Rect{X: x + tabWidth - 42, Y: bounds.Y + 9, Width: 17, Height: 18}
 		if showPin {
 			if hovered == pinID {
 				canvas.Rounded(pinRect, 4, palette.toolbarHover)
@@ -311,7 +321,7 @@ func (state *model) paintPaneTabs(canvas *gfx.Canvas, pane int, bounds gfx.Rect)
 		if hitButton(canvas, pinID, pinRect, pinLabel) {
 			pinning = doc
 		}
-		closeRect := gfx.Rect{X: x + tabWidth - 22, Y: bounds.Y + 7, Width: 17, Height: 18}
+		closeRect := gfx.Rect{X: x + tabWidth - 22, Y: bounds.Y + 9, Width: 17, Height: 18}
 		if showDirtyDot {
 			dot := gfx.Rect{X: closeRect.X + (closeRect.Width-7)/2, Y: closeRect.Y + (closeRect.Height-7)/2, Width: 7, Height: 7}
 			canvas.Rounded(dot, 3.5, palette.accent)
@@ -342,8 +352,8 @@ func (state *model) paintPaneTabs(canvas *gfx.Canvas, pane int, bounds gfx.Rect)
 		state.togglePinned(pinning, pane)
 	}
 	if overflow {
-		left := gfx.Rect{X: bounds.X + bounds.Width - 49, Y: bounds.Y + 3, Width: 22, Height: 22}
-		right := gfx.Rect{X: bounds.X + bounds.Width - 25, Y: bounds.Y + 3, Width: 22, Height: 22}
+		left := gfx.Rect{X: bounds.X + bounds.Width - 49, Y: bounds.Y + 6, Width: 22, Height: 22}
+		right := gfx.Rect{X: bounds.X + bounds.Width - 25, Y: bounds.Y + 6, Width: 22, Height: 22}
 		canvas.Border(left, 1, palette.border, palette.toolbar)
 		canvas.Border(right, 1, palette.border, palette.toolbar)
 		canvas.DrawIcon(leftIcon, controlIconBounds(left), palette.text)

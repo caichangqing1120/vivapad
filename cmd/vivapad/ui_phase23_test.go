@@ -122,7 +122,7 @@ func TestTabsDragReorderAndWheelScroll(t *testing.T) {
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
 	}
-	if err := driver.Scroll(gfx.ScrollEvent{X: 200, Y: menuHeight + toolbarHeight + tabHeight/2, DeltaY: 120}); err != nil {
+	if err := driver.Scroll(gfx.ScrollEvent{X: 200, Y: state.tabBarTopY() + tabHeight/2, DeltaY: 120}); err != nil {
 		t.Fatal(err)
 	}
 	if state.tabOffset <= 0 {

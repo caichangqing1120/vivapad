@@ -91,7 +91,7 @@ func (state *model) paintWordCompletionPopup(canvas *gfx.Canvas, size gfx.Size) 
 	x := min(max(4, caret.X), size.Width-width-4)
 	y := caret.Y + caret.Height + 2
 	if y+height > size.Height-statusHeight-2 {
-		y = max(menuHeight+toolbarHeight+tabHeight, caret.Y-height-2)
+		y = max(state.topChromeHeight(), caret.Y-height-2)
 	}
 	canvas.PushLayer(3)
 	canvas.Border(gfx.Rect{X: x, Y: y, Width: width, Height: height}, 1, palette.border, palette.popup)

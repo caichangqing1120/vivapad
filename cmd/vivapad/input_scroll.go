@@ -240,7 +240,7 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 	}
 	if state.folderVisible && (event.Target == folderPanelID || event.Target.Scope() == folderRowScope) {
 		state.folderWatchRefreshPending = false
-		visible := max(1, int((event.Viewport.Height-state.menuBarHeight()-toolbarHeight-tabHeight-statusHeight-36)/22))
+		visible := max(1, int((event.Viewport.Height-state.topChromeHeight()-statusHeight-36)/22))
 		return scrollBoundedOffset(&state.folderOffset, len(state.folderRows()), visible, 1, 22, event)
 	}
 	if _, pane, ok := state.tabByHitTarget(event.Target); ok || event.Target == tabBarID || (state.splitEnabled && (event.Target == leftPaneID || event.Target == rightPaneID)) {

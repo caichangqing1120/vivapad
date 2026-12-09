@@ -205,7 +205,11 @@ func (state *model) paintTabOverflowPicker(canvas *gfx.Canvas, size gfx.Size) {
 		_, trailing = state.titlebarInsets(canvas)
 	}
 	panelW := min(float32(360), max(220, size.Width-24))
-	panelX := max(12, size.Width-trailing-panelW-10)
+	rightAnchor := size.Width - trailing - 10
+	if btnRect, ok := canvas.HitBounds(tabPickerBtnID); ok && btnRect.Width > 0 {
+		rightAnchor = btnRect.X + btnRect.Width
+	}
+	panelX := max(12, min(rightAnchor-panelW, size.Width-panelW-10))
 	const headerH = float32(44)
 	const rowH = float32(30)
 	maxListH := max(rowH, min(float32(330), size.Height-topY-statusHeight-headerH-20))
