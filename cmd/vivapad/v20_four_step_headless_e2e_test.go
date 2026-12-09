@@ -182,7 +182,12 @@ func TestV20FourStepP0ToP3HeadlessE2E(t *testing.T) {
 		drv := session.Driver()
 		checkDualViewport(t, session, "slim-menu-main")
 
-		// Verify exactly 7 top-level menu buttons exist.
+		// Verify exactly 7 top-level menu buttons exist (directly or via Scheme A app-menu root card).
+		openedAppMenu := false
+		if snapshotHasHit(session.Snapshot(), winAppMenuButtonID) {
+			clickID(t, drv, winAppMenuButtonID)
+			openedAppMenu = true
+		}
 		topMenus := 0
 		for _, h := range session.Snapshot().Hits {
 			if h.ID.Scope() == menuScope {
@@ -191,6 +196,9 @@ func TestV20FourStepP0ToP3HeadlessE2E(t *testing.T) {
 		}
 		if topMenus != 7 {
 			t.Fatalf("top-level menus = %d, want 7", topMenus)
+		}
+		if openedAppMenu {
+			clickID(t, drv, winAppMenuButtonID)
 		}
 		saveShot(session, "03-p0-slim7-menus-semantic-colors-light.png")
 

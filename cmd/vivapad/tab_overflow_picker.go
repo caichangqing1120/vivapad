@@ -199,7 +199,7 @@ func (state *model) paintTabOverflowPicker(canvas *gfx.Canvas, size gfx.Size) {
 		state.tabPicker.selected = min(max(0, state.tabPicker.selected), len(entries)-1)
 	}
 
-	topY := state.tabBarTopY() + tabHeight + 4
+	topY := state.tabBarTopY() + state.tabStripHeight() + 4
 	var trailing float32
 	if state.tabsInTitlebar() {
 		_, trailing = state.titlebarInsets(canvas)

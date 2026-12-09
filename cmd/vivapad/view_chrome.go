@@ -102,115 +102,45 @@ func (state *model) paintThemeAndSettingsButtons(canvas *gfx.Canvas, startX, btn
 	}
 }
 
-func (state *model) quickEditDockSpec(availWidth float32, splitTwoPanes bool) (dockW float32, full bool) {
-	if state == nil || state.usesNativeMenuBar() || state.fullscreen || state.distractionFree || state.postIt.active {
-		return 0, false
-	}
-	if availWidth >= 620 {
-		return 278, true
-	}
-	minCompact := float32(460)
-	if splitTwoPanes {
-		minCompact = 520
-	}
-	if availWidth >= minCompact {
-		return 188, false
-	}
-	return 0, false
-}
-
-func (state *model) paintQuickEditDock(canvas *gfx.Canvas, y, dockX, dockW float32, full bool, viewportWidth float32) {
-	if dockW <= 0 {
+func (state *model) paintWinAppMenuButton(canvas *gfx.Canvas, leading, rightEdge, y, stripH, viewportWidth float32) {
+	if !state.winSchemeATitleTabs() || leading+40 > rightEdge {
 		return
 	}
 	palette := state.palette()
-	canvas.Fill(gfx.Rect{X: dockX, Y: y, Width: dockW, Height: tabHeight}, palette.tabs)
-	canvas.Fill(gfx.Rect{X: dockX, Y: y + tabHeight - 1, Width: dockW, Height: 1}, palette.chromeLine)
-	canvas.Fill(gfx.Rect{X: dockX, Y: y + 6, Width: 1, Height: tabHeight - 12}, palette.chromeLine)
-
-	const buttonWidth, stride = float32(26), float32(28)
-	btnY := y + (tabHeight-buttonWidth)/2
-	x := dockX + 5
-	limit := dockX + dockW - 4
-	button := func(id gfx.ID, icon gfx.Icon, english, chinese string, enabled bool) bool {
-		bounds := gfx.Rect{X: x, Y: btnY, Width: buttonWidth, Height: buttonWidth}
-		if bounds.X+bounds.Width > limit {
-			return false
-		}
-		x += stride
-		label := state.tr(english, chinese)
-		tint := palette.toolbarTint(enabled)
-		selected := id == searchID && state.searchOpen
-		if selected {
-			tint = palette.pin
-		}
-		clicked := palette.toolbarButton(canvas, id, bounds, icon, label, tint, enabled, selected)
-		if canvas.Hovered() == id {
-			state.paintToolbarTooltip(canvas, bounds, label, viewportWidth)
-		}
-		return clicked
+	bounds := gfx.Rect{X: leading + 8, Y: y + (stripH-26)/2, Width: 32, Height: 26}
+	active := state.winAppMenuOpen || state.menuOpen >= 0
+	if active {
+		canvas.PushLayer(state.winAppRootLayer())
 	}
-	separator := func() {
-		if x+6+buttonWidth <= limit {
-			canvas.Fill(gfx.Rect{X: x + 1.5, Y: y + (tabHeight-14)/2, Width: 1, Height: 14}, palette.toolbarSeparator)
-		}
-		x += 6
+	hovered := canvas.Hovered() == winAppMenuButtonID
+	if active || hovered {
+		canvas.Rounded(bounds, 6, palette.toolbarHover)
 	}
-
-	if button(newID, newIcon, "New", "新建", true) {
-		state.cancelMacroForCommand()
-		state.showInActivePane(state.space.NewDocument())
+	tint := palette.toolbarInk
+	if active {
+		tint = palette.text
 	}
-	if button(openID, openIcon, "Open", "打开", true) {
-		canvas.AfterPaint(func() {
-			state.cancelMacroForCommand()
-			state.openFiles()
-		})
-	}
-	if button(saveID, saveIcon, "Save", "保存", true) {
-		canvas.AfterPaint(func() {
-			state.cancelMacroForCommand()
-			state.save(state.space.Active, false)
-		})
-	}
-
-	doc := state.space.Current()
-	editable := !state.isReadOnly(doc)
-	canUndo, canRedo := false, false
-	if doc.OverlayEditing() && !doc.OverlaySaving() {
-		_, canUndo = doc.Overlay().HistoryStart(false)
-		_, canRedo = doc.Overlay().HistoryStart(true)
-	} else if doc.LargeFile() == nil {
-		canUndo, canRedo = doc.CanUndo(), doc.CanRedo()
-	}
-
-	separator()
-	if button(undoID, undoIcon, "Undo", "撤销", editable && canUndo) {
-		state.command("Undo")
-	}
-	if button(redoID, redoIcon, "Redo", "重做", editable && canRedo) {
-		state.command("Redo")
-	}
-
-	if full {
-		separator()
-		if button(cutID, cutIcon, "Cut", "剪切", editable) {
-			state.command("Cut")
-		}
-		if button(copyID, copyIcon, "Copy", "复制", true) {
-			state.command("Copy")
-		}
-		if button(pasteID, pasteIcon, "Paste", "粘贴", editable) {
-			state.command("Paste")
+	canvas.DrawIcon(hamburgerMenuIcon, gfx.Rect{X: bounds.X + 8.5, Y: bounds.Y + 5.5, Width: 15, Height: 15}, tint)
+	label := state.tr("Main Menu", "主菜单")
+	if hitButton(canvas, winAppMenuButtonID, bounds, label) {
+		if active {
+			state.winAppMenuOpen, state.winAppMenuHadChild = false, false
+			state.menuOpen, state.menuOverflowOpen = -1, false
+			state.closeAllMenuSubmenus()
+		} else {
+			state.winAppMenuOpen, state.winAppMenuHadChild = true, false
+			state.menuOpen, state.menuOverflowOpen = -1, false
+			state.closeAllMenuSubmenus()
 		}
 	}
-
-	separator()
-	if button(searchID, searchIcon, "Find", "查找", true) {
-		state.cancelMacroForCommand()
-		state.closeIncrementalSearch()
-		state.markDialogOpen = false
-		state.searchOpen, state.goToOpen = !state.searchOpen, false
+	if !active && hovered {
+		state.paintToolbarTooltip(canvas, bounds, label, viewportWidth)
+	}
+	if active {
+		canvas.PopLayer()
+	}
+	if leading+46 < rightEdge {
+		canvas.Fill(gfx.Rect{X: leading + 43, Y: y + (stripH-14)/2, Width: 1, Height: 14}, palette.chromeLine)
 	}
 }
 
@@ -338,7 +268,9 @@ func (state *model) paintToolbar(canvas *gfx.Canvas, width float32) {
 	}
 	if avail := rightStart - x; avail >= 230 {
 		pillW := min(float32(340), avail-24)
-		pillX := x + (avail-pillW)/2
+		minX := x + 12
+		maxX := max(minX, rightStart-12-pillW)
+		pillX := min(max((width-pillW)/2, minX), maxX)
 		pill := gfx.Rect{X: pillX, Y: y + (toolbarHeight-26)/2, Width: pillW, Height: 26}
 		state.paintCommandCenterPill(canvas, pill)
 	}
@@ -348,7 +280,7 @@ func (state *model) paintToolbar(canvas *gfx.Canvas, width float32) {
 }
 
 func (state *model) paintToolbarTooltip(canvas *gfx.Canvas, bounds gfx.Rect, label string, viewportWidth float32) {
-	if state.editorCommandFocusBlocked() || state.menuOverflowOpen || !state.statusPopup.kind.IsZero() || !canvas.Pressed().IsZero() {
+	if state.editorCommandFocusBlocked() || state.menuOverflowOpen || state.winAppMenuOpen || !state.statusPopup.kind.IsZero() || !canvas.Pressed().IsZero() {
 		return
 	}
 	palette := state.palette()
@@ -383,20 +315,24 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 		leading, trailing = state.titlebarInsets(canvas)
 	}
 	y := state.tabBarTopY()
-	canvas.Fill(gfx.Rect{Y: y, Width: width, Height: tabHeight}, palette.tabs)
-	canvas.Fill(gfx.Rect{Y: y + tabHeight - 1, Width: width, Height: 1}, palette.chromeLine)
-	dockW, dockFull := state.quickEditDockSpec(width, false)
+	stripH := state.tabStripHeight()
+	canvas.Fill(gfx.Rect{Y: y, Width: width, Height: stripH}, palette.tabs)
+	canvas.Fill(gfx.Rect{Y: y + stripH - 1, Width: width, Height: 1}, palette.chromeLine)
 	leftEdge := leading
 	rightEdge := max(leftEdge, width-trailing)
 	if state.fullscreen {
 		rightEdge = max(leftEdge, width-30)
-	} else if dockW > 0 {
-		rightEdge = max(leftEdge, width-dockW)
+	}
+	if state.winSchemeATitleTabs() {
+		state.paintWinAppMenuButton(canvas, leading, rightEdge, y, stripH, width)
+		if leading+46 <= rightEdge {
+			leftEdge = leading + 46
+		}
 	}
 	contentWidth := max(0, rightEdge-leftEdge)
-	canvas.HitWithOptions(tabBarID, gfx.Rect{X: leftEdge, Y: y, Width: contentWidth, Height: tabHeight}, state.tr("Double-click to create new tab", "双击空白处新建标签页"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
+	canvas.HitWithOptions(tabBarID, gfx.Rect{X: leftEdge, Y: y, Width: contentWidth, Height: stripH}, state.tr("Double-click to create new tab", "双击空白处新建标签页"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
 	if inTitlebar && state.customTitlebar {
-		canvas.MoveRegion(gfx.Rect{Y: y, Width: rightEdge, Height: tabHeight})
+		canvas.MoveRegion(gfx.Rect{Y: y, Width: rightEdge, Height: stripH})
 	}
 	const tabGap = float32(4)
 	if state.tabCloseLockedWidth > 0 {
@@ -435,12 +371,33 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 		totalTabsW += tabWidthFor(i) + tabGap
 	}
 	overflow := totalTabsW > contentWidth-10
-	if !overflow && len(state.space.Documents) >= 2 && 7+totalTabsW+26 > contentWidth-30 {
+	if state.usesNativeMenuBar() {
+		if !overflow && len(state.space.Documents) >= 2 && 7+totalTabsW+26 > contentWidth-30 {
+			overflow = true
+		}
+	} else if !overflow && 7+totalTabsW+26 > contentWidth-6 {
 		overflow = true
 	}
 	availTabSpan := contentWidth - 10
 	if overflow {
 		availTabSpan = contentWidth - 82
+	}
+	maxTabW := max(float32(56), availTabSpan-tabGap)
+	effectiveTabWidth := func(index int) float32 {
+		return min(maxTabW, tabWidthFor(index))
+	}
+	countVisibleFrom = func(from int, avail float32) int {
+		used := float32(0)
+		n := 0
+		for i := from; i < len(state.space.Documents); i++ {
+			strideW := effectiveTabWidth(i) + tabGap
+			if n > 0 && used+strideW > avail {
+				break
+			}
+			used += strideW
+			n++
+		}
+		return max(1, n)
 	}
 	startGuess := min(max(0, state.tabOffset), max(0, len(state.space.Documents)-1))
 	visible := countVisibleFrom(startGuess, availTabSpan)
@@ -468,7 +425,7 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 	slotXs := make([]float32, renderedCount+1)
 	slotXs[0] = leftEdge + 7
 	for s := 0; s < renderedCount; s++ {
-		slotXs[s+1] = slotXs[s] + tabWidthFor(start+s) + tabGap
+		slotXs[s+1] = slotXs[s] + effectiveTabWidth(start+s) + tabGap
 	}
 	if dragActive {
 		dragSlot = renderedCount
@@ -485,8 +442,8 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 		doc := state.space.Documents[index]
 		slotIdx := index - start
 		x := slotXs[slotIdx]
-		tw := tabWidthFor(index)
-		rect := gfx.Rect{X: x, Y: y + 4, Width: tw, Height: tabHeight - 4}
+		tw := effectiveTabWidth(index)
+		rect := gfx.Rect{X: x, Y: y + 4, Width: tw, Height: stripH - 4}
 		label := state.tabDisplayName(doc, index)
 		hitIndex := state.tabHitIndex(doc)
 		id, pinID, closeID := tabScope.At(hitIndex), tabPinScope.At(hitIndex), tabCloseScope.At(hitIndex)
@@ -503,7 +460,8 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 		if canvas.Clicked(id) {
 			selected = index
 		}
-		pinRect := gfx.Rect{X: x + tw - 44, Y: y + 9, Width: 17, Height: 18}
+		ctrlY := y + stripH - 25
+		pinRect := gfx.Rect{X: x + tw - 44, Y: ctrlY, Width: 17, Height: 18}
 		if showPin {
 			if hovered == pinID {
 				canvas.Rounded(pinRect, 4, palette.toolbarHover)
@@ -521,7 +479,7 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 		if hitButton(canvas, pinID, pinRect, pinLabel) {
 			pinning = index
 		}
-		closeRect := gfx.Rect{X: x + tw - 22, Y: y + 9, Width: 17, Height: 18}
+		closeRect := gfx.Rect{X: x + tw - 22, Y: ctrlY, Width: 17, Height: 18}
 		if showDirtyDot {
 			dot := gfx.Rect{X: closeRect.X + (closeRect.Width-7)/2, Y: closeRect.Y + (closeRect.Height-7)/2, Width: 7, Height: 7}
 			canvas.Rounded(dot, 3.5, palette.accent)
@@ -541,7 +499,7 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 	}
 	if dragActive && dragSlot >= 0 && dragSlot < len(slotXs) {
 		indicatorX := slotXs[dragSlot] - 2
-		canvas.Rounded(gfx.Rect{X: indicatorX, Y: y + 6, Width: 2, Height: tabHeight - 10}, 1, palette.accent)
+		canvas.Rounded(gfx.Rect{X: indicatorX, Y: y + 6, Width: 2, Height: stripH - 10}, 1, palette.accent)
 	}
 	if selected >= 0 {
 		state.space.Select(selected)
@@ -549,20 +507,24 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 		state.focusEditorOnTabClick(canvas)
 	}
 	if closed >= 0 {
-		state.tabCloseLockedWidth = tabWidthFor(closed)
+		state.tabCloseLockedWidth = effectiveTabWidth(closed)
 		state.closeTab(closed)
 	}
 	if pinning >= 0 {
 		state.togglePinned(state.space.Documents[pinning], 0)
 	}
 	plusLimit := rightEdge - 6
-	showQuickPicker := overflow || len(state.space.Documents) >= 2
+	showQuickPicker := overflow
+	if state.usesNativeMenuBar() {
+		showQuickPicker = overflow || len(state.space.Documents) >= 2
+	}
 	if overflow {
 		plusLimit = rightEdge - 78
 	} else if showQuickPicker {
 		plusLimit = rightEdge - 32
 	}
-	plusRect := gfx.Rect{X: slotXs[renderedCount] + 2, Y: y + 6, Width: 22, Height: 22}
+	btnY := y + (stripH-22)/2
+	plusRect := gfx.Rect{X: slotXs[renderedCount] + 2, Y: btnY, Width: 22, Height: 22}
 	if plusRect.X+plusRect.Width <= plusLimit {
 		if canvas.Hovered() == tabNewID {
 			canvas.Rounded(plusRect, 5, palette.toolbarHover)
@@ -579,8 +541,8 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 		}
 	}
 	if overflow {
-		left := gfx.Rect{X: rightEdge - 73, Y: y + 6, Width: 22, Height: 22}
-		right := gfx.Rect{X: rightEdge - 49, Y: y + 6, Width: 22, Height: 22}
+		left := gfx.Rect{X: rightEdge - 73, Y: btnY, Width: 22, Height: 22}
+		right := gfx.Rect{X: rightEdge - 49, Y: btnY, Width: 22, Height: 22}
 		canvas.RoundedBorder(left, 5, 1, palette.border, palette.toolbar)
 		canvas.RoundedBorder(right, 5, 1, palette.border, palette.toolbar)
 		canvas.DrawIcon(leftIcon, controlIconBounds(left), palette.text)
@@ -593,7 +555,7 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 		}
 	}
 	if showQuickPicker {
-		pickerRect := gfx.Rect{X: rightEdge - 25, Y: y + 6, Width: 22, Height: 22}
+		pickerRect := gfx.Rect{X: rightEdge - 25, Y: btnY, Width: 22, Height: 22}
 		pickerBg := palette.toolbar
 		if state.tabPicker.open {
 			pickerBg = palette.selectedRow
@@ -611,8 +573,5 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 		if canvas.Hovered() == tabPickerBtnID {
 			state.paintToolbarTooltip(canvas, pickerRect, pickerLabel, width)
 		}
-	}
-	if dockW > 0 {
-		state.paintQuickEditDock(canvas, y, width-dockW, dockW, dockFull, width)
 	}
 }

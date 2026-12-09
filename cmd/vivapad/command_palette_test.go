@@ -117,66 +117,75 @@ func TestCommandPaletteBilingualLabels(t *testing.T) {
 }
 
 func TestToolbarQuickThemeAndSettingsDoNotOverlap(t *testing.T) {
-	state, driver := startDriver(t)
-	for _, width := range []int{1280, 800, 640, 320} {
-		if err := driver.Resize(width, 480); err != nil {
-			t.Fatal(err)
-		}
-		hits := driver.Snapshot().Hits
-		wantQuickActions := width >= 460
-		for _, id := range []gfx.ID{toolbarThemeID, toolbarSettingsID} {
-			found := false
-			for _, hit := range hits {
-				if hit.ID != id {
-					continue
-				}
-				found = true
-				if !wantQuickActions {
-					t.Fatalf("expected quick action %q collapsed below 460px to yield space to menus, got %+v", hit.Label, hit.Bounds)
-				}
-				if hit.Bounds.X < 0 || hit.Bounds.X+hit.Bounds.Width > float32(width) || hit.Bounds.Y < 0 || hit.Bounds.Y+hit.Bounds.Height > menuHeight {
-					t.Fatalf("quick action clipped or outside titlebar row at %d: %+v", width, hit.Bounds)
-				}
-				if err := driver.Move(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+	for _, scheme := range []string{"A", "B"} {
+		t.Run("Scheme_"+scheme, func(t *testing.T) {
+			state, driver := startDriver(t)
+			state.winHeaderScheme = scheme
+			for _, width := range []int{1280, 800, 640, 320} {
+				if err := driver.Resize(width, 480); err != nil {
 					t.Fatal(err)
 				}
-				if !slices.ContainsFunc(driver.Snapshot().Texts, func(label gfx.Text) bool {
-					return label.Layer > 0 && label.Value == hit.Label
-				}) {
-					t.Fatalf("missing tooltip for %q at %d", hit.Label, width)
+				hits := driver.Snapshot().Hits
+				wantQuickActions := scheme == "A" || width >= 460
+				rowMinY, rowMaxY := float32(0), menuHeight
+				if scheme == "A" {
+					rowMinY, rowMaxY = menuHeight, menuHeight+toolbarHeight
 				}
-				for _, other := range hits {
-					if !other.ID.IsZero() && other.ID != id && other.Bounds.Y < menuHeight &&
-						hit.Bounds.X < other.Bounds.X+other.Bounds.Width && other.Bounds.X < hit.Bounds.X+hit.Bounds.Width {
-						t.Fatalf("quick action %q overlaps %q at %d", hit.Label, other.Label, width)
+				for _, id := range []gfx.ID{toolbarThemeID, toolbarSettingsID} {
+					found := false
+					for _, hit := range hits {
+						if hit.ID != id {
+							continue
+						}
+						found = true
+						if !wantQuickActions {
+							t.Fatalf("expected quick action %q collapsed below 460px to yield space to menus, got %+v", hit.Label, hit.Bounds)
+						}
+						if hit.Bounds.X < 0 || hit.Bounds.X+hit.Bounds.Width > float32(width) || hit.Bounds.Y < rowMinY || hit.Bounds.Y+hit.Bounds.Height > rowMaxY {
+							t.Fatalf("quick action clipped or outside expected row [%v,%v) at %d: %+v", rowMinY, rowMaxY, width, hit.Bounds)
+						}
+						if err := driver.Move(hit.Bounds.X+hit.Bounds.Width/2, hit.Bounds.Y+hit.Bounds.Height/2); err != nil {
+							t.Fatal(err)
+						}
+						if !slices.ContainsFunc(driver.Snapshot().Texts, func(label gfx.Text) bool {
+							return label.Layer > 0 && label.Value == hit.Label
+						}) {
+							t.Fatalf("missing tooltip for %q at %d", hit.Label, width)
+						}
+						for _, other := range hits {
+							if !other.ID.IsZero() && other.ID != id && other.Bounds.Y >= rowMinY && other.Bounds.Y < rowMaxY &&
+								hit.Bounds.X < other.Bounds.X+other.Bounds.Width && other.Bounds.X < hit.Bounds.X+hit.Bounds.Width {
+								t.Fatalf("quick action %q overlaps %q at %d", hit.Label, other.Label, width)
+							}
+						}
+					}
+					if wantQuickActions && !found {
+						t.Fatalf("missing quick action at %d", width)
+					}
+				}
+				if width >= 640 {
+					if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
+						t.Fatalf("layout at %d: %+v", width, problems)
 					}
 				}
 			}
-			if wantQuickActions && !found {
-				t.Fatalf("missing quick action at %d", width)
+			if err := driver.Resize(1280, 480); err != nil {
+				t.Fatal(err)
 			}
-		}
-		if width >= 640 {
-			if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
-				t.Fatalf("layout at %d: %+v", width, problems)
+			state.themeChoice = preferences.ClassicLight
+			clickID(t, driver, toolbarThemeID)
+			if state.themeChoice != preferences.ModernDark {
+				t.Fatalf("theme quick toggle = %v", state.themeChoice)
 			}
-		}
-	}
-	if err := driver.Resize(1280, 480); err != nil {
-		t.Fatal(err)
-	}
-	state.themeChoice = preferences.ClassicLight
-	clickID(t, driver, toolbarThemeID)
-	if state.themeChoice != preferences.ModernDark {
-		t.Fatalf("theme quick toggle = %v", state.themeChoice)
-	}
-	clickID(t, driver, toolbarThemeID)
-	if state.themeChoice != preferences.ClassicLight {
-		t.Fatalf("theme quick toggle did not return to light: %v", state.themeChoice)
-	}
-	clickID(t, driver, toolbarSettingsID)
-	if !state.preferencesOpen {
-		t.Fatal("settings quick action did not open Preferences")
+			clickID(t, driver, toolbarThemeID)
+			if state.themeChoice != preferences.ClassicLight {
+				t.Fatalf("theme quick toggle did not return to light: %v", state.themeChoice)
+			}
+			clickID(t, driver, toolbarSettingsID)
+			if !state.preferencesOpen {
+				t.Fatal("settings quick action did not open Preferences")
+			}
+		})
 	}
 }
 

@@ -401,6 +401,7 @@ func TestCaptureEditorCommandFocusWhenRequested(t *testing.T) {
 
 func TestPendingEditorFocusYieldsToMenuOverflow(t *testing.T) {
 	state, driver := startDriver(t)
+	state.winHeaderScheme = "B"
 	if err := driver.Resize(260, 400); err != nil {
 		t.Fatal(err)
 	}

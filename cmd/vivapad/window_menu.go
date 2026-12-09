@@ -190,7 +190,14 @@ func (state *model) paintWindowSortMenu(canvas *gfx.Canvas, size gfx.Size, paren
 	width := min(float32(252), size.Width-8)
 	x := parentRight
 	if x+width > size.Width-4 {
-		x = max(4, parentRight-300-width)
+		parentLeft := max(0, parentRight-300)
+		if parentLeft >= width+4 {
+			x = parentLeft - width
+		} else if parentLeft < size.Width-parentRight {
+			x = max(4, size.Width-width-4)
+		} else {
+			x = 4
+		}
 	}
 	height := float32(len(windowSortCommands))*24 + 8
 	if parentY <= 0 {

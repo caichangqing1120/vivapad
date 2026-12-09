@@ -214,6 +214,9 @@ type modelMenuOverlayState struct {
 	fileMenuOffset        int
 	fileMenuVisible       int
 	menuOverflowOpen      bool
+	winHeaderScheme       string
+	winAppMenuOpen        bool
+	winAppMenuHadChild    bool
 	menuFirstHidden       int
 	windowSortMenuOpen    bool
 	nativeMenuBar         bool

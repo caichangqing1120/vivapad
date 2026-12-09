@@ -3,6 +3,7 @@ package main
 import "github.com/vivaui/viva/gfx"
 
 func (state *model) handleKey(event gfx.KeyEvent) gfx.EventResult {
+	state.syncWinAppMenuState()
 	if result, handled := state.largeCompositionKey(event); handled {
 		return result
 	}
@@ -42,7 +43,7 @@ func (state *model) handleKey(event gfx.KeyEvent) gfx.EventResult {
 		}
 		return gfx.EventResult{}
 	}
-	menuActive := state.menuOpen >= 0 || state.menuOverflowOpen
+	menuActive := state.menuOpen >= 0 || state.menuOverflowOpen || state.winAppMenuOpen
 	if !menuActive && event.Key == gfx.KeyEscape && state.largeSearch != nil {
 		if event.Release {
 			return gfx.EventResult{Handled: true}
@@ -192,13 +193,15 @@ func (state *model) handleKey(event gfx.KeyEvent) gfx.EventResult {
 		}
 		wasMenuOpen := state.menuOpen >= 0
 		wasOverflowOpen := state.menuOverflowOpen
+		wasAppMenuOpen := state.winAppMenuOpen
 		if res, handled := state.handleEscapeKey(event); handled {
+			state.syncWinAppMenuState()
 			if wasMenuOpen && state.menuOpen < 0 {
 				state.closeAllMenuSubmenus()
 				if res.Focus.IsZero() && (event.Target == languageFilterID || isMenuOrSubmenuTarget(event.Target)) && !state.editorCommandFocusBlocked() {
 					res.Focus = state.commandEditorFocusID()
 				}
-			} else if wasOverflowOpen && !state.menuOverflowOpen && res.Focus.IsZero() && isMenuOrSubmenuTarget(event.Target) && !state.editorCommandFocusBlocked() {
+			} else if (wasOverflowOpen && !state.menuOverflowOpen || wasAppMenuOpen && !state.winAppMenuOpen) && res.Focus.IsZero() && isMenuOrSubmenuTarget(event.Target) && !state.editorCommandFocusBlocked() {
 				res.Focus = state.commandEditorFocusID()
 			}
 			return res

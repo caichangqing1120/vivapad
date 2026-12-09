@@ -100,6 +100,31 @@ func clickID(t *testing.T, driver *app.Driver, id gfx.ID) {
 			return
 		}
 	}
+	if id.Scope() == menuScope && !slices.Contains([]gfx.ID{
+		menuScope.At(4), menuScope.At(5), menuScope.At(6),
+		menuScope.At(8), menuScope.At(9), menuScope.At(11),
+	}, id) {
+		for _, hit := range driver.Snapshot().Hits {
+			if hit.ID == winAppMenuButtonID {
+				bounds := hit.Bounds
+				for range 2 {
+					if err := driver.Click(bounds.X+bounds.Width/2, bounds.Y+bounds.Height/2); err != nil {
+						t.Fatal(err)
+					}
+					for _, h2 := range driver.Snapshot().Hits {
+						if h2.ID == id {
+							b2 := h2.Bounds
+							if err := driver.Click(b2.X+b2.Width/2, b2.Y+b2.Height/2); err != nil {
+								t.Fatal(err)
+							}
+							return
+						}
+					}
+				}
+				break
+			}
+		}
+	}
 	if id == menuScope.At(4) {
 		clickID(t, driver, menuScope.At(0))
 		clickID(t, driver, menuItemScope.At(slices.Index(menuCommands[0], encodingSubmenuCommand)))
@@ -451,7 +476,7 @@ func TestClickOutsideMenuClosesWithoutChangingDocument(t *testing.T) {
 	if state.menuOpen != 0 {
 		t.Fatal("File menu did not open")
 	}
-	if err := driver.Click(500, 400); err != nil {
+	if err := driver.Click(700, 400); err != nil {
 		t.Fatal(err)
 	}
 	if state.menuOpen != -1 || len(state.space.Documents) != 1 {

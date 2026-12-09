@@ -43,7 +43,7 @@ func numericSortForCommand(command string) (document.SortMode, bool, bool) {
 
 func (state *model) paintLineMenu(canvas *gfx.Canvas, size gfx.Size, parentRight float32) {
 	palette := state.palette()
-	width := min(float32(310), size.Width-parentRight-4)
+	width := min(float32(310), size.Width-8)
 	available := size.Height - menuHeight - statusHeight - 8
 	rowHeight := float32(24)
 	scrolling := float32(len(lineCommands))*rowHeight+8 > available
@@ -59,7 +59,7 @@ func (state *model) paintLineMenu(canvas *gfx.Canvas, size gfx.Size, parentRight
 		controls = 44
 	}
 	height := float32(visible)*rowHeight + controls + 8
-	x := parentRight
+	x := max(4, min(parentRight, size.Width-width-4))
 	y := min(menuHeight+4+10*27, max(menuHeight, size.Height-statusHeight-height-4))
 	_, _, childLayer := state.openMenuLayers()
 	canvas.PushLayer(childLayer)

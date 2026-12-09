@@ -163,34 +163,39 @@ func (state *model) paintSplitTabs(canvas *gfx.Canvas, width, origin float32) {
 		leading, trailing = state.titlebarInsets(canvas)
 	}
 	y := state.tabBarTopY()
+	stripH := state.tabStripHeight()
 	if origin > 0 {
-		stub := gfx.Rect{X: 0, Y: y, Width: origin, Height: tabHeight}
+		stub := gfx.Rect{X: 0, Y: y, Width: origin, Height: stripH}
 		canvas.Fill(stub, palette.tabs)
-		canvas.Fill(gfx.Rect{X: 0, Y: y + tabHeight - 1, Width: origin, Height: 1}, palette.chromeLine)
-		canvas.Fill(gfx.Rect{X: origin - 1, Y: y, Width: 1, Height: tabHeight}, palette.border)
+		canvas.Fill(gfx.Rect{X: 0, Y: y + stripH - 1, Width: origin, Height: 1}, palette.chromeLine)
+		canvas.Fill(gfx.Rect{X: origin - 1, Y: y, Width: 1, Height: stripH}, palette.border)
 		if inTitlebar && state.customTitlebar {
 			canvas.MoveRegion(stub)
 		}
 	}
 	startX := origin
-	if leading > startX {
-		leadPad := gfx.Rect{X: startX, Y: y, Width: leading - startX, Height: tabHeight}
+	rightEdge := max(leading, totalWidth-trailing)
+	leadReserve := leading
+	if state.winSchemeATitleTabs() && leading+46 <= rightEdge {
+		leadReserve = leading + 46
+	}
+	if leadReserve > startX {
+		leadPad := gfx.Rect{X: startX, Y: y, Width: leadReserve - startX, Height: stripH}
 		canvas.Fill(leadPad, palette.tabs)
-		canvas.Fill(gfx.Rect{X: leadPad.X, Y: y + tabHeight - 1, Width: leadPad.Width, Height: 1}, palette.chromeLine)
+		canvas.Fill(gfx.Rect{X: leadPad.X, Y: y + stripH - 1, Width: leadPad.Width, Height: 1}, palette.chromeLine)
 		if inTitlebar && state.customTitlebar {
 			canvas.MoveRegion(leadPad)
 		}
-		startX = leading
+		startX = leadReserve
 	}
-	rightEdge := max(startX, totalWidth-trailing)
+	rightEdge = max(startX, totalWidth-trailing)
 	if trailing > 0 {
-		trailPad := gfx.Rect{X: rightEdge, Y: y, Width: totalWidth - rightEdge, Height: tabHeight}
+		trailPad := gfx.Rect{X: rightEdge, Y: y, Width: totalWidth - rightEdge, Height: stripH}
 		canvas.Fill(trailPad, palette.tabs)
-		canvas.Fill(gfx.Rect{X: trailPad.X, Y: y + tabHeight - 1, Width: trailPad.Width, Height: 1}, palette.chromeLine)
+		canvas.Fill(gfx.Rect{X: trailPad.X, Y: y + stripH - 1, Width: trailPad.Width, Height: 1}, palette.chromeLine)
 	}
-	dockW, dockFull := state.quickEditDockSpec(max(0, rightEdge-startX), !state.splitHorizontal)
-	if dockW > 0 {
-		rightEdge = max(startX, totalWidth-dockW)
+	if state.winSchemeATitleTabs() {
+		state.paintWinAppMenuButton(canvas, leading, max(leading, totalWidth-trailing), y, stripH, totalWidth)
 	}
 	spanWidth := max(0, rightEdge-startX)
 	if state.splitHorizontal {
@@ -198,17 +203,14 @@ func (state *model) paintSplitTabs(canvas *gfx.Canvas, width, origin float32) {
 		if state.fullscreen {
 			fullW -= 30
 		}
-		state.paintPaneTabs(canvas, 0, gfx.Rect{X: startX, Y: y, Width: max(60, fullW), Height: tabHeight})
-		if dockW > 0 {
-			state.paintQuickEditDock(canvas, y, totalWidth-dockW, dockW, dockFull, totalWidth)
-		}
+		state.paintPaneTabs(canvas, 0, gfx.Rect{X: startX, Y: y, Width: max(60, fullW), Height: stripH})
 		return
 	}
 	position := state.splitPosition(spanWidth)
-	state.paintPaneTabs(canvas, 0, gfx.Rect{X: startX, Y: y, Width: position, Height: tabHeight})
-	divider := gfx.Rect{X: startX + position, Y: y, Width: 8, Height: tabHeight}
+	state.paintPaneTabs(canvas, 0, gfx.Rect{X: startX, Y: y, Width: position, Height: stripH})
+	divider := gfx.Rect{X: startX + position, Y: y, Width: 8, Height: stripH}
 	canvas.Fill(divider, palette.tabs)
-	canvas.Fill(gfx.Rect{X: divider.X + 3, Y: y, Width: 1, Height: tabHeight}, palette.chromeLine)
+	canvas.Fill(gfx.Rect{X: divider.X + 3, Y: y, Width: 1, Height: stripH}, palette.chromeLine)
 	if inTitlebar && state.customTitlebar {
 		canvas.MoveRegion(divider)
 	}
@@ -216,10 +218,7 @@ func (state *model) paintSplitTabs(canvas *gfx.Canvas, width, origin float32) {
 	if state.fullscreen {
 		rightWidth -= 30
 	}
-	state.paintPaneTabs(canvas, 1, gfx.Rect{X: startX + position + 8, Y: y, Width: rightWidth, Height: tabHeight})
-	if dockW > 0 {
-		state.paintQuickEditDock(canvas, y, totalWidth-dockW, dockW, dockFull, totalWidth)
-	}
+	state.paintPaneTabs(canvas, 1, gfx.Rect{X: startX + position + 8, Y: y, Width: rightWidth, Height: stripH})
 }
 
 func (state *model) paintPaneTabs(canvas *gfx.Canvas, pane int, bounds gfx.Rect) {
@@ -286,7 +285,7 @@ func (state *model) paintPaneTabs(canvas *gfx.Canvas, pane int, bounds gfx.Rect)
 			continue
 		}
 		x := bounds.X + 7 + float32(local-state.paneTabOffset[pane])*(tabWidth+4)
-		rect := gfx.Rect{X: x, Y: bounds.Y + 4, Width: tabWidth, Height: tabHeight - 4}
+		rect := gfx.Rect{X: x, Y: bounds.Y + 4, Width: tabWidth, Height: bounds.Height - 4}
 		label := state.tabDisplayName(doc, local)
 		hitIndex := state.tabHitIndex(doc)
 		id, pinID, closeID := tabScope.At(hitIndex), pinScope.At(hitIndex), closeScope.At(hitIndex)
@@ -303,7 +302,8 @@ func (state *model) paintPaneTabs(canvas *gfx.Canvas, pane int, bounds gfx.Rect)
 		if canvas.Clicked(id) {
 			chosen = global
 		}
-		pinRect := gfx.Rect{X: x + tabWidth - 42, Y: bounds.Y + 9, Width: 17, Height: 18}
+		ctrlY := bounds.Y + bounds.Height - 25
+		pinRect := gfx.Rect{X: x + tabWidth - 42, Y: ctrlY, Width: 17, Height: 18}
 		if showPin {
 			if hovered == pinID {
 				canvas.Rounded(pinRect, 4, palette.toolbarHover)
@@ -321,7 +321,7 @@ func (state *model) paintPaneTabs(canvas *gfx.Canvas, pane int, bounds gfx.Rect)
 		if hitButton(canvas, pinID, pinRect, pinLabel) {
 			pinning = doc
 		}
-		closeRect := gfx.Rect{X: x + tabWidth - 22, Y: bounds.Y + 9, Width: 17, Height: 18}
+		closeRect := gfx.Rect{X: x + tabWidth - 22, Y: ctrlY, Width: 17, Height: 18}
 		if showDirtyDot {
 			dot := gfx.Rect{X: closeRect.X + (closeRect.Width-7)/2, Y: closeRect.Y + (closeRect.Height-7)/2, Width: 7, Height: 7}
 			canvas.Rounded(dot, 3.5, palette.accent)
@@ -337,7 +337,7 @@ func (state *model) paintPaneTabs(canvas *gfx.Canvas, pane int, bounds gfx.Rect)
 	}
 	if dragActive && dragSlot >= 0 {
 		indicatorX := bounds.X + 5 + float32(dragSlot)*(tabWidth+4)
-		canvas.Rounded(gfx.Rect{X: indicatorX, Y: bounds.Y + 6, Width: 2, Height: tabHeight - 10}, 1, palette.accent)
+		canvas.Rounded(gfx.Rect{X: indicatorX, Y: bounds.Y + 6, Width: 2, Height: bounds.Height - 10}, 1, palette.accent)
 	}
 	if chosen >= 0 {
 		state.activePane = pane
@@ -352,8 +352,9 @@ func (state *model) paintPaneTabs(canvas *gfx.Canvas, pane int, bounds gfx.Rect)
 		state.togglePinned(pinning, pane)
 	}
 	if overflow {
-		left := gfx.Rect{X: bounds.X + bounds.Width - 49, Y: bounds.Y + 6, Width: 22, Height: 22}
-		right := gfx.Rect{X: bounds.X + bounds.Width - 25, Y: bounds.Y + 6, Width: 22, Height: 22}
+		btnY := bounds.Y + (bounds.Height-22)/2
+		left := gfx.Rect{X: bounds.X + bounds.Width - 49, Y: btnY, Width: 22, Height: 22}
+		right := gfx.Rect{X: bounds.X + bounds.Width - 25, Y: btnY, Width: 22, Height: 22}
 		canvas.Border(left, 1, palette.border, palette.toolbar)
 		canvas.Border(right, 1, palette.border, palette.toolbar)
 		canvas.DrawIcon(leftIcon, controlIconBounds(left), palette.text)

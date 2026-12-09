@@ -264,7 +264,9 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 		switch {
 		case event.Target == resultsPaneID || event.Target.Scope() == resultScope:
 			state.resultFocusMode = true
-		case event.Target.Scope() == menuScope || event.Target.Scope() == menuItemScope:
+		case event.Target.Scope() == menuScope || event.Target.Scope() == menuItemScope ||
+			event.Target.Scope() == hiddenMenuScope || event.Target == winAppMenuButtonID ||
+			event.Target == winAppMenuPanelID || event.Target == menuOverflowID:
 		default:
 			state.resultFocusMode = false
 		}

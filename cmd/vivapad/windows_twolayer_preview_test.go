@@ -65,7 +65,7 @@ func newWin11PreviewConfig(state *model) app.Config {
 		cy := menuHeight / 2
 		startX := size.Width - 3*slotW
 		glyphs := [3]gfx.Icon{win11MinimizeGlyph, win11MaximizeGlyph, win11CloseGlyph}
-		canvas.PushLayer(6)
+		canvas.PushLayer(5)
 		for i, glyph := range glyphs {
 			cx := startX + float32(i)*slotW + slotW/2
 			canvas.DrawIcon(glyph, gfx.Rect{X: cx - 5, Y: cy - 5, Width: 10, Height: 10}, fg)
@@ -134,89 +134,49 @@ func TestCaptureWindows11TwoLayerHeaderPreviews(t *testing.T) {
 		}
 	}
 
-	// 1 & 2. Windows 11 Classic Light: clean 2-layer 70px studio header & multi-color token markers Before/After comparison.
-	{
+	newBenchmarkState := func(t *testing.T, scheme string, theme preferences.Theme) *model {
+		t.Helper()
 		dir := t.TempDir()
 		goFile := filepath.Join(dir, "vivapad_v1.go")
-		goCode := win11ShowcaseGoSource()
-		if err := os.WriteFile(goFile, []byte(goCode), 0o600); err != nil {
+		if err := os.WriteFile(goFile, []byte(win11ShowcaseGoSource()), 0o600); err != nil {
 			t.Fatal(err)
 		}
-
 		state := newStartupModel([]string{goFile}, filepath.Join(dir, "session.json"))
+		state.winHeaderScheme = scheme
 		state.chineseUI = true
 		state.language = "zh-CN"
 		state.resolveInterfaceLanguage()
-		state.themeChoice = preferences.ClassicLight
+		state.themeChoice = theme
+		state.onboarding.tipDismissed = true
 		state.pinned[state.space.Current()] = true
 
 		sqlTab := state.space.NewDocument()
 		sqlTab.Editor.Insert("SELECT trace_id, latency_ms FROM gateway_logs WHERE status = 500 ORDER BY ts DESC;")
 		state.space.Select(0)
 		state.showInActivePane(state.space.Documents[0])
-
-		session, err := headless.Open(newWin11PreviewConfig(state), nil, headless.Options{Scale: 2})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer session.Close()
-		driver := session.Driver()
-		if err := session.Resize(1280, 800); err != nil {
-			t.Fatal(err)
-		}
-		if err := driver.Pump(); err != nil {
-			t.Fatal(err)
-		}
-		saveAndVerify(t, session, "win11_2layer_light_clean.png")
-
-		// Light up READY (1) & PipelineConfig (2) multi-color token markers for direct 1:1 comparison.
-		mainDoc := state.space.Current()
-		idxStatus := strings.Index(goCode, "READY")
-		mainDoc.Editor.SetSelection(gfxTextRange(mainDoc.Editor.RuneIndex(idxStatus), mainDoc.Editor.RuneIndex(idxStatus+len("READY"))))
-		state.command(highlightTokenAutoCommand)
-		idxCfg := strings.Index(goCode, "PipelineConfig")
-		mainDoc.Editor.SetSelection(gfxTextRange(mainDoc.Editor.RuneIndex(idxCfg), mainDoc.Editor.RuneIndex(idxCfg+len("PipelineConfig"))))
-		state.command(highlightTokenAutoCommand)
-		mainDoc.Editor.SetSelection(gfxTextRange(0, 0))
-		state.invalidator.Invalidate()
-		if err := driver.Pump(); err != nil {
-			t.Fatal(err)
-		}
-		saveAndVerify(t, session, "win11_2layer_light_tokens.png")
+		return state
 	}
 
-	// 3. Windows 11 Modern Dark: 2-layer header + Tools -> Hash -> SHA-256 dual-level flyout submenu.
-	{
-		dir := t.TempDir()
-		goFile := filepath.Join(dir, "vivapad_v1.go")
-		yamlFile := filepath.Join(dir, "pipeline.yaml")
-		if err := os.WriteFile(goFile, []byte(win11ShowcaseGoSource()), 0o600); err != nil {
+	renderDailyScene := func(t *testing.T, scheme string, theme preferences.Theme, filename string) {
+		t.Helper()
+		state := newBenchmarkState(t, scheme, theme)
+		session, err := headless.Open(newWin11PreviewConfig(state), nil, headless.Options{Scale: 2})
+		if err != nil {
 			t.Fatal(err)
 		}
-		yamlCode := strings.Join([]string{
-			"studio:",
-			"  headerLayers: 2",
-			"  titlebarHeight: 36",
-			"  tabStripHeight: 34",
-			"  platform: windows-11",
-			"pipeline:",
-			"  directArchiveStream: true",
-			"  largeFileViewportMiB: 512",
-			"  checksumVerify: sha256",
-		}, "\n") + "\n"
-		if err := os.WriteFile(yamlFile, []byte(yamlCode), 0o600); err != nil {
+		defer session.Close()
+		if err := session.Resize(1280, 800); err != nil {
 			t.Fatal(err)
 		}
+		if err := session.Driver().Pump(); err != nil {
+			t.Fatal(err)
+		}
+		saveAndVerify(t, session, filename)
+	}
 
-		state := newStartupModel([]string{goFile, yamlFile}, filepath.Join(dir, "session.json"))
-		state.chineseUI = true
-		state.language = "zh-CN"
-		state.resolveInterfaceLanguage()
-		state.themeChoice = preferences.ModernDark
-		state.pinned[state.space.Documents[0]] = true
-		state.space.Select(0)
-		state.showInActivePane(state.space.Documents[0])
-
+	renderToolsHashMenuScene := func(t *testing.T, scheme string, filename string) {
+		t.Helper()
+		state := newBenchmarkState(t, scheme, preferences.ModernDark)
 		session, err := headless.Open(newWin11PreviewConfig(state), nil, headless.Options{Scale: 2})
 		if err != nil {
 			t.Fatal(err)
@@ -230,7 +190,12 @@ func TestCaptureWindows11TwoLayerHeaderPreviews(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		clickID(t, driver, menuScope.At(menuIndexTools))
+		if scheme == "A" {
+			clickID(t, driver, winAppMenuButtonID)
+			moveToHitCenter(t, driver, menuScope.At(menuIndexTools))
+		} else {
+			clickID(t, driver, menuScope.At(menuIndexTools))
+		}
 		hashIdx := slices.Index(menuCommands[menuIndexTools], hashToolsMenu)
 		if hashIdx < 0 {
 			t.Fatal("Tools menu missing Hash entry")
@@ -238,88 +203,21 @@ func TestCaptureWindows11TwoLayerHeaderPreviews(t *testing.T) {
 		moveToHitCenter(t, driver, menuItemScope.At(hashIdx))
 		moveToHitCenter(t, driver, productivityScope.At(2)) // SHA-256
 		if !state.hashMenuOpen || state.hashAlgorithm != hashops.SHA256 {
-			t.Fatalf("expected Tools -> Hash -> SHA-256 flyout open, got open=%t alg=%v", state.hashMenuOpen, state.hashAlgorithm)
+			t.Fatalf("scheme %s expected Tools -> Hash -> SHA-256 flyout open, got open=%t alg=%v", scheme, state.hashMenuOpen, state.hashAlgorithm)
 		}
 		moveToHitCenter(t, driver, hashScope.At(0))
-		saveAndVerify(t, session, "win11_2layer_dark_flyout.png")
+		saveAndVerify(t, session, filename)
 	}
 
-	// 4. Windows 11 Modern Dark: Left/Right Split View + trailing Quick-Edit Action Dock.
-	{
-		dir := t.TempDir()
-		goFile := filepath.Join(dir, "vivapad_v1.go")
-		workerFile := filepath.Join(dir, "stream_worker.go")
-		yamlFile := filepath.Join(dir, "pipeline.yaml")
-		if err := os.WriteFile(goFile, []byte(win11ShowcaseGoSource()), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		workerCode := strings.Join([]string{
-			"package main",
-			"",
-			"import \"time\"",
-			"",
-			"type ChunkMetrics struct {",
-			"\tThroughputMiB float64",
-			"\tLatencyP99    time.Duration",
-			"\tZeroCopy      bool",
-			"}",
-		}, "\n") + "\n"
-		if err := os.WriteFile(workerFile, []byte(workerCode), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		yamlCode := strings.Join([]string{
-			"# VivaPad Studio — Split Comparison & Live Config",
-			"workbench:",
-			"  chrome:",
-			"    mode: two-layer-studio",
-			"    topRowPx: 36",
-			"    tabDockRowPx: 34",
-			"    totalTopPx: 70",
-			"  streaming:",
-			"    zeroExtractionArchives: [\".gz\", \".zip\", \".tar.gz\"]",
-			"    mmapWindowBytes: 262144",
-			"    tailFollowIntervalMs: 120",
-			"  diagnostics:",
-			"    layoutAudit: strict-zero-overlap",
-			"    crossPlatform: [\"windows\", \"linux\", \"darwin\"]",
-		}, "\n") + "\n"
-		if err := os.WriteFile(yamlFile, []byte(yamlCode), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	// 1 & 2. Windows 11 Classic Light Apple-to-Apple comparison (Scheme A vs Scheme B).
+	renderDailyScene(t, "A", preferences.ClassicLight, "compare_A_light.png")
+	renderDailyScene(t, "B", preferences.ClassicLight, "compare_B_light.png")
 
-		state := newStartupModel([]string{goFile, workerFile, yamlFile}, filepath.Join(dir, "session.json"))
-		state.chineseUI = true
-		state.language = "zh-CN"
-		state.resolveInterfaceLanguage()
-		state.themeChoice = preferences.ModernDark
-		state.pinned[state.space.Documents[0]] = true
+	// 3 & 4. Windows 11 Modern Dark Apple-to-Apple comparison (Scheme A vs Scheme B).
+	renderDailyScene(t, "A", preferences.ModernDark, "compare_A_dark.png")
+	renderDailyScene(t, "B", preferences.ModernDark, "compare_B_dark.png")
 
-		// Enable Split View: Pane 0 holds vivapad_v1.go (pinned) + stream_worker.go; Pane 1 holds pipeline.yaml + SQL scratch tab.
-		state.command("Split View")
-		state.paneOwner[state.space.Documents[0]] = 0
-		state.paneOwner[state.space.Documents[1]] = 0
-		state.paneOwner[state.space.Documents[2]] = 1
-		state.paneDocs[0] = state.space.Documents[0]
-		state.paneDocs[1] = state.space.Documents[2]
-		state.activePane = 1
-		sqlScratch := state.space.NewDocument()
-		state.paneOwner[sqlScratch] = 1
-		sqlScratch.Editor.Insert("SELECT service, p99_ms FROM stream_metrics WHERE zero_copy = true;")
-		state.space.Select(2)
-		state.paneDocs[1] = state.space.Documents[2]
-
-		session, err := headless.Open(newWin11PreviewConfig(state), nil, headless.Options{Scale: 2})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer session.Close()
-		driver := session.Driver()
-		if err := session.Resize(1280, 800); err != nil {
-			t.Fatal(err)
-		}
-		if err := driver.Pump(); err != nil {
-			t.Fatal(err)
-		}
-		saveAndVerify(t, session, "win11_2layer_dark_split.png")
-	}
+	// 5 & 6. Windows 11 Modern Dark Tools -> Hash -> SHA-256 Menu Cascade comparison (Scheme A vs Scheme B).
+	renderToolsHashMenuScene(t, "A", "compare_A_dark_menu.png")
+	renderToolsHashMenuScene(t, "B", "compare_B_dark_menu.png")
 }

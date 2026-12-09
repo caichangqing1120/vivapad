@@ -42,7 +42,7 @@ func isMenuOrSubmenuTarget(id gfx.ID) bool {
 		return true
 	}
 	switch id {
-	case menuBackID, menuDismissID, menuOverflowID,
+	case menuBackID, menuDismissID, menuBarDismissID, menuOverflowID, winAppMenuButtonID, winAppMenuPanelID,
 		recentRestoreID, recentDraftTrashID, recentClearID,
 		runOpenID, udlManagerID, languageMoreToggleID:
 		return true
@@ -108,7 +108,7 @@ func (state *model) productivityMenuKey(event gfx.KeyEvent) (gfx.EventResult, bo
 		return gfx.EventResult{}, false
 	}
 	if event.Release {
-		if (state.menuOpen >= 0 || state.menuOverflowOpen || isMenuOrSubmenuTarget(event.Target)) && isMenuControlKey(event.Key) {
+		if (state.menuOpen >= 0 || state.menuOverflowOpen || state.winAppMenuOpen || isMenuOrSubmenuTarget(event.Target)) && isMenuControlKey(event.Key) {
 			return gfx.EventResult{Handled: true}, true
 		}
 		return gfx.EventResult{}, false

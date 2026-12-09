@@ -53,7 +53,7 @@ func TestHelpDialogsCopyExplicitlyAndRestoreFocus(t *testing.T) {
 			}
 			clickID(t, driver, editorID)
 			openHelpMenu := func() {
-				if slices.ContainsFunc(driver.Snapshot().Hits, func(hit gfx.Hit) bool { return hit.ID == menuScope.At(12) }) {
+				if slices.ContainsFunc(driver.Snapshot().Hits, func(hit gfx.Hit) bool { return hit.ID == menuScope.At(12) || hit.ID == winAppMenuButtonID }) {
 					clickID(t, driver, menuScope.At(12))
 					return
 				}
@@ -110,7 +110,7 @@ func TestHelpProjectPageOpensOnlyTheOfficialRepository(t *testing.T) {
 			if index < 0 {
 				t.Fatal("Help menu does not offer Project Page")
 			}
-			if slices.ContainsFunc(driver.Snapshot().Hits, func(hit gfx.Hit) bool { return hit.ID == menuScope.At(12) }) {
+			if slices.ContainsFunc(driver.Snapshot().Hits, func(hit gfx.Hit) bool { return hit.ID == menuScope.At(12) || hit.ID == winAppMenuButtonID }) {
 				clickID(t, driver, menuScope.At(12))
 			} else {
 				clickID(t, driver, menuOverflowID)
@@ -216,7 +216,7 @@ func TestHelpOpensPublishedInstructions(t *testing.T) {
 				if index < 0 {
 					t.Fatalf("Help menu does not offer %s", item.label)
 				}
-				if slices.ContainsFunc(driver.Snapshot().Hits, func(hit gfx.Hit) bool { return hit.ID == menuScope.At(12) }) {
+				if slices.ContainsFunc(driver.Snapshot().Hits, func(hit gfx.Hit) bool { return hit.ID == menuScope.At(12) || hit.ID == winAppMenuButtonID }) {
 					clickID(t, driver, menuScope.At(12))
 				} else {
 					clickID(t, driver, menuOverflowID)

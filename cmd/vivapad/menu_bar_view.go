@@ -23,6 +23,9 @@ type menuHoverGeometry struct {
 	inPaintOpenMenu      bool
 	surfaceDepth         int
 	hoverOpenedTopMenu   int
+	rootPanelRect        gfx.Rect
+	openRootTriggerID    gfx.ID
+	openRootTriggerRect  gfx.Rect
 	parentPanelRect      gfx.Rect
 	subPanelRect         gfx.Rect
 	subChildPanelRect    gfx.Rect
@@ -215,7 +218,14 @@ func (state *model) resetLanguageMenuFilter() {
 	state.languageOffset = 0
 }
 
+func (state *model) winAppRootLayer() uint16 {
+	return 7
+}
+
 func (state *model) openMenuLayers() (dismissLayer, panelLayer, childLayer uint16) {
+	if state != nil && !state.usesNativeMenuBar() && state.effectiveWinHeaderScheme() == "A" {
+		return 6, 8, 9
+	}
 	return 7, 8, 9
 }
 
@@ -504,7 +514,8 @@ func (state *model) openFlyoutSubmenu(menu int, command string) bool {
 }
 
 func (state *model) handleMenuPointerMove(event gfx.PointerEvent) (gfx.EventResult, bool) {
-	if state.usesNativeMenuBar() || state.menuOpen < 0 || event.Kind != gfx.PointerMove {
+	state.syncWinAppMenuState()
+	if state.usesNativeMenuBar() || (state.menuOpen < 0 && !state.winAppMenuOpen) || event.Kind != gfx.PointerMove {
 		return gfx.EventResult{}, false
 	}
 	geo := state.menuHoverGeo()
@@ -512,8 +523,37 @@ func (state *model) handleMenuPointerMove(event gfx.PointerEvent) (gfx.EventResu
 	prevPt, hasPrev := geo.lastPointer, geo.hasPointer
 	geo.lastPointer, geo.hasPointer = pt, true
 
-	if pt.Y >= menuHeight {
+	if state.winAppMenuOpen {
+		if geo.rootPanelRect.Width > 0 && !pointInMenuRect(pt, geo.rootPanelRect) {
+			geo.hoverOpenedTopMenu = -1
+		}
+	} else if pt.Y >= menuHeight {
 		geo.hoverOpenedTopMenu = -1
+	}
+	if state.winAppMenuOpen && (state.menuOpen >= 0 || event.Viewport.Width >= 760) && event.Target.Scope() == menuScope {
+		hoveredTop := -1
+		for _, index := range topMenuBarOrder {
+			if !menuHidden(index) && event.Target == menuScope.At(index) {
+				hoveredTop = index
+				break
+			}
+		}
+		if hoveredTop >= 0 {
+			if state.menuOpen >= 0 && menuBarAnchorIndex(state.menuOpen) == hoveredTop {
+				return gfx.EventResult{}, false
+			}
+			if state.menuOpen >= 0 && geo.parentPanelRect.Width > 0 &&
+				inSubmenuAimCorridor(prevPt, pt, hasPrev, geo.openRootTriggerRect, geo.parentPanelRect) {
+				return gfx.EventResult{Repaint: true}, true
+			}
+			state.selectTopMenu(hoveredTop)
+			state.winAppMenuHadChild = true
+			geo.hoverOpenedTopMenu = hoveredTop
+			return gfx.EventResult{Repaint: true}, true
+		}
+	}
+	if state.menuOpen < 0 {
+		return gfx.EventResult{}, false
 	}
 	if state.menuOpen == menuIndexTools && state.productivityMenu == hashToolsMenu {
 		if geo.subChildPanelRect.Width > 0 && pointInMenuRect(pt, geo.subChildPanelRect) {
@@ -822,19 +862,159 @@ func (state *model) paintMenuBar(canvas *gfx.Canvas, width float32) {
 	}
 }
 
+func (state *model) paintWinAppRootMenu(canvas *gfx.Canvas, size gfx.Size, leading float32) (rootPanel gfx.Rect, closed bool) {
+	palette := state.palette()
+	rootX := leading + 8
+	rootW := min(float32(176), max(120, size.Width-rootX-4))
+	if rootX+rootW > size.Width-2 {
+		rootX = max(2, size.Width-rootW-2)
+	}
+	const rowH = float32(28)
+	visibleCount := 0
+	for _, index := range topMenuBarOrder {
+		if !menuHidden(index) {
+			visibleCount++
+		}
+	}
+	rootH := float32(visibleCount)*rowH + 8
+	rootPanel = gfx.Rect{X: rootX, Y: menuHeight, Width: rootW, Height: rootH}
+	geo := state.menuHoverGeo()
+	geo.rootPanelRect = rootPanel
+	geo.openRootTriggerID = gfx.ID{}
+	geo.openRootTriggerRect = gfx.Rect{}
+
+	canvas.PushLayer(state.winAppRootLayer())
+	canvas.PushOverlayClip(gfx.Rect{Width: size.Width, Height: size.Height})
+	state.paintElevatedSurface(canvas, rootPanel, 8)
+	canvas.HitWithOptions(winAppMenuPanelID, rootPanel, state.tr("Main Menu", "主菜单"), gfx.HitOptions{Role: gfx.RoleMenu, SkipFocus: true})
+
+	hovered := canvas.Hovered()
+	focused := canvas.FocusVisible()
+	fontSize := state.interfaceSize(12)
+	row := 0
+	for _, index := range topMenuBarOrder {
+		if menuHidden(index) {
+			continue
+		}
+		item := gfx.Rect{X: rootPanel.X + 4, Y: rootPanel.Y + 4 + float32(row)*rowH, Width: rootPanel.Width - 8, Height: rowH}
+		row++
+		id := menuScope.At(index)
+		enabled := index < len(menuCommands) && len(menuCommands[index]) > 0 && menuCommands[index][0] != ""
+		activeAnchor := state.menuOpen >= 0 && menuBarAnchorIndex(state.menuOpen) == index
+		hot := hovered == id || focused == id
+		if activeAnchor || (hot && enabled) {
+			canvas.Rounded(item, 5, palette.hover)
+		}
+		iconColor := palette.muted
+		if !enabled {
+			iconColor.Alpha *= 0.45
+		} else if activeAnchor {
+			iconColor = palette.accent
+		} else if hot {
+			iconColor = palette.text
+		}
+		iconY := item.Y + (rowH-14)/2
+		canvas.DrawIcon(topMenuIcon(index), gfx.Rect{X: item.X + 8, Y: iconY, Width: 14, Height: 14}, iconColor)
+		arrowColor := palette.muted
+		if activeAnchor || hot {
+			arrowColor = palette.text
+		}
+		canvas.DrawIcon(rightIcon, gfx.Rect{X: item.X + item.Width - 20, Y: iconY, Width: 14, Height: 14}, arrowColor)
+		label := state.preferenceText(menuLabels[index])
+		textColor := palette.text
+		if !enabled {
+			textColor = palette.muted
+		}
+		smallLabel(canvas, label, gfx.Rect{X: item.X + 30, Y: item.Y, Width: max(20, item.Width-52), Height: item.Height}, textColor, fontSize)
+		if activeAnchor {
+			geo.openRootTriggerID = id
+			geo.openRootTriggerRect = item
+		}
+		if enabled {
+			canvas.HitWithOptions(id, item, label, gfx.HitOptions{Role: gfx.RoleMenuItem, Hint: label})
+			if canvas.Clicked(id) {
+				if activeAnchor {
+					if geo.hoverOpenedTopMenu == index {
+						geo.hoverOpenedTopMenu = -1
+					} else {
+						state.closeAllMenuSubmenus()
+						state.menuOpen = -1
+						state.winAppMenuOpen, state.winAppMenuHadChild = false, false
+						geo.hoverOpenedTopMenu = -1
+						closed = true
+					}
+				} else {
+					state.selectTopMenu(index)
+					state.winAppMenuHadChild = true
+					geo.hoverOpenedTopMenu = -1
+				}
+			}
+		}
+	}
+	canvas.PopOverlayClip()
+	canvas.PopLayer()
+	return rootPanel, closed
+}
+
 func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
+	state.syncWinAppMenuState()
 	palette := state.palette()
 	if state.hasBlockingModal() {
 		state.menuOpen = -1
+		state.winAppMenuOpen, state.winAppMenuHadChild = false, false
 		state.closeAllMenuSubmenus()
 		return
 	}
-	if state.menuOpen < 0 || state.menuOpen >= len(menuCommands) || menuHidden(state.menuOpen) {
+	hasOpenSubmenu := state.menuOpen >= 0 && state.menuOpen < len(menuCommands) && !menuHidden(state.menuOpen)
+	if !hasOpenSubmenu && !state.winAppMenuOpen {
 		geo := state.menuHoverGeo()
 		*geo = menuHoverGeometry{hoverOpenedTopMenu: -1}
 		return
 	}
+	dismissLayer, _, _ := state.openMenuLayers()
+	leading, trailing := state.titlebarInsets(canvas)
+	usableRight := max(leading, size.Width-trailing)
+	canvas.SetEscapeTarget(menuDismissID)
+	canvas.PushLayer(dismissLayer)
+	canvas.HitWithOptions(menuBarDismissID, gfx.Rect{X: leading, Y: 0, Width: max(0, usableRight-leading), Height: menuHeight}, state.preferenceText("Close menu"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
+	canvas.HitWithOptions(menuDismissID, gfx.Rect{Y: menuHeight, Width: size.Width, Height: max(0, size.Height-menuHeight)}, state.preferenceText("Close menu"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
+	if canvas.Clicked(menuDismissID) || canvas.Clicked(menuBarDismissID) {
+		state.menuOpen = -1
+		state.winAppMenuOpen, state.winAppMenuHadChild = false, false
+		state.closeAllMenuSubmenus()
+		canvas.PopLayer()
+		return
+	}
+	canvas.PopLayer()
+
 	geo := state.menuHoverGeo()
+	geo.inPaintOpenMenu = false
+	var rootPanel gfx.Rect
+	showSideBySideRoot := state.winAppMenuOpen && (state.menuOpen < 0 || size.Width >= 760)
+	if showSideBySideRoot {
+		var closed bool
+		rootPanel, closed = state.paintWinAppRootMenu(canvas, size, leading)
+		if closed {
+			*geo = menuHoverGeometry{hoverOpenedTopMenu: -1}
+			return
+		}
+	} else {
+		geo.rootPanelRect = gfx.Rect{}
+		geo.openRootTriggerID = gfx.ID{}
+		geo.openRootTriggerRect = gfx.Rect{}
+	}
+	if state.menuOpen < 0 || state.menuOpen >= len(menuCommands) || menuHidden(state.menuOpen) {
+		geo.parentPanelRect = gfx.Rect{}
+		geo.subPanelRect = gfx.Rect{}
+		geo.subChildPanelRect = gfx.Rect{}
+		geo.openFlyoutCmd = ""
+		geo.openTriggerID = gfx.ID{}
+		geo.openTriggerRect = gfx.Rect{}
+		geo.openChildTriggerID = gfx.ID{}
+		geo.openChildTriggerRect = gfx.Rect{}
+		return
+	}
+	_, panelLayer, _ := state.openMenuLayers()
 	geo.inPaintOpenMenu = true
 	geo.surfaceDepth = 0
 	geo.parentPanelRect = gfx.Rect{}
@@ -865,31 +1045,24 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 			}
 		}
 	}()
-	dismissLayer, panelLayer, _ := state.openMenuLayers()
-	leading, trailing := state.titlebarInsets(canvas)
-	usableRight := max(leading, size.Width-trailing)
-	canvas.SetEscapeTarget(menuDismissID)
-	canvas.PushLayer(dismissLayer)
-	canvas.HitWithOptions(menuBarDismissID, gfx.Rect{X: leading, Y: 0, Width: max(0, usableRight-leading), Height: menuHeight}, state.preferenceText("Close menu"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
-	canvas.HitWithOptions(menuDismissID, gfx.Rect{Y: menuHeight, Width: size.Width, Height: max(0, size.Height-menuHeight)}, state.preferenceText("Close menu"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
-	if canvas.Clicked(menuDismissID) || canvas.Clicked(menuBarDismissID) {
-		state.menuOpen = -1
-		state.closeAllMenuSubmenus()
-		canvas.PopLayer()
-		return
-	}
-	canvas.PopLayer()
 	anchorIndex := menuBarAnchorIndex(state.menuOpen)
-	usableWidth := max(0, usableRight-leading)
-	x := state.menuBarItemsStartX(leading, usableWidth)
-	for _, index := range topMenuBarOrder {
-		if index == anchorIndex {
-			break
+	var x float32
+	if showSideBySideRoot {
+		x = rootPanel.X + rootPanel.Width + 4
+	} else if state.effectiveWinHeaderScheme() == "A" {
+		x = leading + 8
+	} else {
+		usableWidth := max(0, usableRight-leading)
+		x = state.menuBarItemsStartX(leading, usableWidth)
+		for _, index := range topMenuBarOrder {
+			if index == anchorIndex {
+				break
+			}
+			if menuHidden(index) {
+				continue
+			}
+			x += canvas.TextWidth(state.preferenceText(menuLabels[index]), state.interfaceSize(11)) + 19
 		}
-		if menuHidden(index) {
-			continue
-		}
-		x += canvas.TextWidth(state.preferenceText(menuLabels[index]), state.interfaceSize(11)) + 19
 	}
 	if state.menuOpen == menuIndexWindow {
 		state.paintWindowSubmenu(canvas, size, x)

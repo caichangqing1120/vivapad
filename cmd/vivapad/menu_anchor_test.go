@@ -18,6 +18,7 @@ func TestMacroMenuAnchorsToTranslatedLabel(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			state, driver := startDriver(t)
+			state.winHeaderScheme = "B"
 			state.chineseUI = test.chinese
 			state.uiTextSize = test.textSize
 			if err := driver.Resize(1600, 900); err != nil {

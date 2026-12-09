@@ -15,26 +15,55 @@ func TestNativeMenuBarHidesInWindowMenuAndShiftsLayout(t *testing.T) {
 	}
 
 	snap := driver.Snapshot()
-	foundMenu := false
-	var newBtnBefore, editorBefore gfx.Rect
+	foundAppMenu := false
+	var newBtnA, tabBarA, editorA gfx.Rect
 	for _, hit := range snap.Hits {
+		switch hit.ID {
+		case winAppMenuButtonID:
+			foundAppMenu = true
+		case tabBarID:
+			tabBarA = hit.Bounds
+		case newID:
+			newBtnA = hit.Bounds
+		case editorID:
+			editorA = hit.Bounds
+		}
+	}
+	if !foundAppMenu {
+		t.Fatal("expected Scheme A winAppMenuButtonID when nativeMenuBar=false")
+	}
+	if tabBarA.Y != 0 || tabBarA.Height != menuHeight {
+		t.Fatalf("expected Scheme A titlebar tab strip at Y=0 H=%v, got %+v", menuHeight, tabBarA)
+	}
+	if newBtnA.Y < menuHeight || newBtnA.Y+newBtnA.Height > menuHeight+toolbarHeight {
+		t.Fatalf("expected Scheme A toolbar New button in second row [%v, %v), got %+v", menuHeight, menuHeight+toolbarHeight, newBtnA)
+	}
+	if editorA.Y != menuHeight+toolbarHeight {
+		t.Fatalf("expected Scheme A editor at Y=%v, got %+v", menuHeight+toolbarHeight, editorA)
+	}
+
+	// Verify Scheme B (in-window horizontal menu bar + pure Layer 2 tab bar, Y=70).
+	state.winHeaderScheme = "B"
+	state.invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	snapB := driver.Snapshot()
+	foundMenu := false
+	var editorBefore gfx.Rect
+	for _, hit := range snapB.Hits {
 		switch hit.ID {
 		case menuScope.At(0):
 			foundMenu = true
-		case newID:
-			newBtnBefore = hit.Bounds
 		case editorID:
 			editorBefore = hit.Bounds
 		}
 	}
 	if !foundMenu {
-		t.Fatal("expected in-window menu bar hits when nativeMenuBar=false")
-	}
-	if newBtnBefore.Y < menuHeight || newBtnBefore.Y+newBtnBefore.Height > menuHeight+tabHeight {
-		t.Fatalf("expected quick-edit New button in second row [%v, %v), got %+v", menuHeight, menuHeight+tabHeight, newBtnBefore)
+		t.Fatal("expected Scheme B in-window menu bar hits when nativeMenuBar=false")
 	}
 	if editorBefore.Y != menuHeight+tabHeight {
-		t.Fatalf("expected 2-layer in-window menu editor at Y=%v, got %+v", menuHeight+tabHeight, editorBefore)
+		t.Fatalf("expected Scheme B 2-layer editor at Y=%v, got %+v", menuHeight+tabHeight, editorBefore)
 	}
 
 	// Simulate active native macOS menu bar and verify in-window menu disappears
@@ -50,7 +79,7 @@ func TestNativeMenuBarHidesInWindowMenuAndShiftsLayout(t *testing.T) {
 	snapNative := driver.Snapshot()
 	var newBtnAfter, tabBarAfter, editorAfter gfx.Rect
 	for _, hit := range snapNative.Hits {
-		if hit.ID.Scope() == menuScope {
+		if hit.ID.Scope() == menuScope || hit.ID == winAppMenuButtonID {
 			t.Fatalf("in-window menu hit %+v must not render when nativeMenuBar=true", hit)
 		}
 		switch hit.ID {

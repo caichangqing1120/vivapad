@@ -4,12 +4,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
+	"vivapad/internal/hashops"
 	"vivapad/internal/syntax"
 )
 
@@ -260,6 +262,7 @@ func TestCustomTitlebarWindowsLinuxMenuStripHeadlessE2E(t *testing.T) {
 	const trailingControls = 3 * app.WindowControlWidth // 138px on Windows/Linux
 
 	state := newModel()
+	state.winHeaderScheme = "B"
 	state.language = "zh-CN"
 	state.resolveInterfaceLanguage()
 	state.command("Theme: Modern Dark")
@@ -356,133 +359,306 @@ func TestCustomTitlebarWindowsLinuxMenuStripHeadlessE2E(t *testing.T) {
 	}
 }
 
-func TestWindowsTwoLayerStudioChromeHeadlessE2E(t *testing.T) {
+func TestWindowsTwoLayerSchemeAAndSchemeBHeadlessE2E(t *testing.T) {
 	const trailingControls = 3 * app.WindowControlWidth // 138px on Windows 11
-
-	dir := t.TempDir()
-	jsonPath := filepath.Join(dir, "config.json")
-	goPath := filepath.Join(dir, "main.go")
-	if err := os.WriteFile(jsonPath, []byte("{\n  \"studio\": \"2-layer\"\n}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(goPath, []byte("package main\n\nfunc main() {}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	state := newModelWithFiles([]string{jsonPath, goPath})
-	state.space.Select(0)
-	state.showInActivePane(state.space.Documents[0])
-	state.language = "zh-CN"
-	state.resolveInterfaceLanguage()
-	state.command("Theme: Modern Dark")
-	state.testTitlebarInsets = &[2]float32{0, trailingControls}
-
-	cfg := newConfig(state)
-	// Use frameless mode in headless so simulated Windows 11 insets [0, 138] are tested authentically on all host OSes.
-	cfg.WindowMode = app.WindowFrameless
-
-	session, err := headless.Open(cfg, nil, headless.Options{Scale: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer session.Close()
-	driver := session.Driver()
-
-	if err := session.Resize(1280, 800); err != nil {
-		t.Fatal(err)
-	}
-	if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
-		t.Fatalf("Windows 2-layer 1280x800 layout problems: %+v", problems)
+	viewports := []struct {
+		name string
+		w, h int
+	}{
+		{"1280x800", 1280, 800},
+		{"800x600", 800, 600},
+		{"640x400", 640, 400},
+		{"380x400", 380, 400},
 	}
 
-	snap := session.Snapshot()
-	hitOf := func(id gfx.ID) (gfx.Rect, bool) {
-		for _, h := range snap.Hits {
-			if h.ID == id {
-				return h.Bounds, true
+	t.Run("SchemeA_MergedTabsAndFullLeftToolbar", func(t *testing.T) {
+		dir := t.TempDir()
+		jsonPath := filepath.Join(dir, "config.json")
+		goPath := filepath.Join(dir, "main.go")
+		if err := os.WriteFile(jsonPath, []byte("{\n  \"scheme\": \"A\"\n}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(goPath, []byte("package main\n\nfunc main() {}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		state := newModelWithFiles([]string{jsonPath, goPath})
+		if state.winHeaderScheme != "A" {
+			t.Fatalf("expected default winHeaderScheme=\"A\", got %q", state.winHeaderScheme)
+		}
+		state.space.Select(0)
+		state.showInActivePane(state.space.Documents[0])
+		state.language = "zh-CN"
+		state.resolveInterfaceLanguage()
+		state.command("Theme: Modern Dark")
+		state.onboarding.tipDismissed = true
+		state.testTitlebarInsets = &[2]float32{0, trailingControls}
+
+		cfg := newConfig(state)
+		cfg.WindowMode = app.WindowFrameless
+
+		session, err := headless.Open(cfg, nil, headless.Options{Scale: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		driver := session.Driver()
+
+		for _, vp := range viewports {
+			if err := session.Resize(vp.w, vp.h); err != nil {
+				t.Fatal(err)
+			}
+			if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
+				t.Fatalf("Scheme A %s layout problems: %+v", vp.name, problems)
 			}
 		}
-		return gfx.Rect{}, false
-	}
 
-	// Layer 1 [0, 36): menus + centered command center + right view/app controls, all strictly < 1280-138.
-	usableRight := float32(1280) - trailingControls
-	for _, id := range []gfx.ID{
-		menuScope.At(menuIndexFile),
-		menuScope.At(menuIndexHelp),
-		toolbarCommandCenterID,
-		toolbarContextModeID,
-		toolbarSidebarID,
-		toolbarSplitID,
-		toolbarWrapID,
-		toolbarThemeID,
-		toolbarSettingsID,
-	} {
-		r, ok := hitOf(id)
+		if err := session.Resize(1280, 800); err != nil {
+			t.Fatal(err)
+		}
+		snap := session.Snapshot()
+		hitOf := func(id gfx.ID) (gfx.Rect, bool) {
+			for _, h := range snap.Hits {
+				if h.ID == id {
+					return h.Bounds, true
+				}
+			}
+			return gfx.Rect{}, false
+		}
+
+		usableRight := float32(1280) - trailingControls
+		appMenuBtn, ok := hitOf(winAppMenuButtonID)
+		if !ok || appMenuBtn.X != 8 || appMenuBtn.Y != 5 || appMenuBtn.Width != 32 || appMenuBtn.Height != 26 {
+			t.Fatalf("expected winAppMenuButtonID at (8,5,32,26), got %+v (ok=%t)", appMenuBtn, ok)
+		}
+		tabBarRect, ok := hitOf(tabBarID)
+		if !ok || tabBarRect.X != 46 || tabBarRect.Y != 0 || tabBarRect.Height != menuHeight || tabBarRect.X+tabBarRect.Width != usableRight {
+			t.Fatalf("expected Scheme A Layer 1 tabBarID at X=46 Y=0 H=%v right=%v, got %+v", menuHeight, usableRight, tabBarRect)
+		}
+		if _, hasPicker := hitOf(tabPickerBtnID); hasPicker {
+			t.Fatal("Scheme A must not render tabPickerBtnID when 2 tabs do not overflow")
+		}
+
+		// Layer 2 [36, 74): full left-hand toolbar + centered command center + right view/theme/settings buttons.
+		for _, id := range []gfx.ID{
+			newID, openID, saveID, undoID, redoID, cutID, copyID, pasteID, searchID,
+			toolbarCommandCenterID,
+			toolbarContextModeID, toolbarSidebarID, toolbarSplitID, toolbarWrapID,
+			toolbarThemeID, toolbarSettingsID,
+		} {
+			r, ok := hitOf(id)
+			if !ok {
+				t.Fatalf("expected Scheme A Layer 2 control %v at 1280x800", id)
+			}
+			if r.Y < menuHeight || r.Y+r.Height > menuHeight+toolbarHeight {
+				t.Fatalf("Scheme A Layer 2 control %v outside [%v, %v): %+v", id, menuHeight, menuHeight+toolbarHeight, r)
+			}
+		}
+		saveRect, _ := hitOf(saveID)
+		if saveRect.X > 120 {
+			t.Fatalf("expected Scheme A saveID on comfortable left side (X <= 120), got %+v", saveRect)
+		}
+		editorRect, ok := hitOf(editorID)
+		if state.topChromeHeight() != 74 || !ok || editorRect.Y != 74 {
+			t.Fatalf("expected Scheme A editor at Y=74 (topChromeHeight=%v), got %+v", state.topChromeHeight(), editorRect)
+		}
+
+		// Verify cascading menu interaction: click ☰ -> hover Tools -> Hash -> SHA-256 without tab shift.
+		firstTabID := tabScope.At(state.tabHitIndex(state.space.Documents[0]))
+		firstTabBefore, _ := hitOf(firstTabID)
+		clickID(t, driver, winAppMenuButtonID)
+		if !state.winAppMenuOpen {
+			t.Fatal("clicking winAppMenuButtonID did not open root menu card")
+		}
+		snap = session.Snapshot()
+		rootPanelRect, ok := hitOf(winAppMenuPanelID)
+		if !ok || rootPanelRect.X != 8 || rootPanelRect.Y != menuHeight || rootPanelRect.Width != 176 {
+			t.Fatalf("expected root menu card at (8, %v, 176, *), got %+v (ok=%t)", menuHeight, rootPanelRect, ok)
+		}
+		if problems := headless.CheckLayout(snap); len(problems) != 0 {
+			t.Fatalf("Scheme A root menu card layout problems: %+v", problems)
+		}
+
+		moveToHitCenter(t, driver, menuScope.At(menuIndexTools))
+		if state.menuOpen != menuIndexTools {
+			t.Fatalf("hovering Tools in root card did not cascade Tools menu: menuOpen=%d", state.menuOpen)
+		}
+		hashIdx := slices.Index(menuCommands[menuIndexTools], hashToolsMenu)
+		moveToHitCenter(t, driver, menuItemScope.At(hashIdx))
+		moveToHitCenter(t, driver, productivityScope.At(2))
+		if !state.hashMenuOpen || state.hashAlgorithm != hashops.SHA256 {
+			t.Fatalf("expected cascaded Tools -> Hash -> SHA-256 open, got open=%t alg=%v", state.hashMenuOpen, state.hashAlgorithm)
+		}
+		snap = session.Snapshot()
+		firstTabDuring, _ := hitOf(firstTabID)
+		if firstTabDuring != firstTabBefore {
+			t.Fatalf("opening Scheme A menu shifted Layer 1 tab: before=%+v during=%+v", firstTabBefore, firstTabDuring)
+		}
+		toolsFirstItem, ok := hitOf(menuItemScope.At(0))
+		if !ok || toolsFirstItem.X != 8+176+4+4 {
+			t.Fatalf("expected Tools panel cascaded at X=%d (first row X=%d), got %+v", 8+176+4, 8+176+4+4, toolsFirstItem)
+		}
+		if problems := headless.CheckLayout(snap); len(problems) != 0 {
+			t.Fatalf("Scheme A 4-level cascaded menu layout problems: %+v", problems)
+		}
+
+		// Outside click closes entire cascade cleanly.
+		if err := driver.Click(920, 420); err != nil {
+			t.Fatal(err)
+		}
+		if state.winAppMenuOpen || state.menuOpen != -1 || state.hashMenuOpen {
+			t.Fatalf("outside click did not close Scheme A cascade: appMenu=%t menuOpen=%d hash=%t", state.winAppMenuOpen, state.menuOpen, state.hashMenuOpen)
+		}
+
+		// Verify SubmenuSafe diagonal corridor from root menu row ('编辑 >') across lower sibling root rows into cascaded Edit panel, plus Esc dismiss.
+		clickID(t, driver, winAppMenuButtonID)
+		editTriggerPt := moveToHitCenter(t, driver, menuScope.At(menuIndexEdit))
+		if state.menuOpen != menuIndexEdit {
+			t.Fatalf("expected Edit menu cascaded open, got %d", state.menuOpen)
+		}
+		snap = session.Snapshot()
+		targetEditItem, ok := hitOf(menuItemScope.At(8))
 		if !ok {
-			t.Fatalf("expected Layer 1 control %v present at 1280x800", id)
+			t.Fatal("expected Edit menu item 8 visible for diagonal glide")
 		}
-		if r.Y < 0 || r.Y+r.Height > menuHeight {
-			t.Fatalf("Layer 1 control %v outside [0, %v): %+v", id, menuHeight, r)
+		endPt := gfx.Point{X: targetEditItem.X + targetEditItem.Width/2, Y: targetEditItem.Y + targetEditItem.Height/2}
+		for step := 1; step < 6; step++ {
+			frac := float32(step) / 6
+			wp := gfx.Point{
+				X: editTriggerPt.X + frac*(endPt.X-editTriggerPt.X),
+				Y: editTriggerPt.Y + frac*(endPt.Y-editTriggerPt.Y),
+			}
+			if err := driver.Move(wp.X, wp.Y); err != nil {
+				t.Fatal(err)
+			}
+			if state.menuOpen != menuIndexEdit {
+				t.Fatalf("diagonal glide step %d (%+v) prematurely switched root menu from Edit to %d", step, wp, state.menuOpen)
+			}
 		}
-		if r.X+r.Width > usableRight {
-			t.Fatalf("Layer 1 control %v intrudes into Windows 138px caption buttons (usableRight=%v): %+v", id, usableRight, r)
+		if err := driver.Key(gfx.KeyEscape, 0); err != nil {
+			t.Fatal(err)
 		}
-	}
+		if state.winAppMenuOpen || state.menuOpen != -1 {
+			t.Fatalf("Escape did not close Scheme A root + cascaded menu: appMenu=%t menuOpen=%d", state.winAppMenuOpen, state.menuOpen)
+		}
 
-	// Layer 2 [36, 70): tabs on left + 9-button Quick-Edit Action Dock on trailing right, editor starting at Y=70.
-	tabBarRect, ok := hitOf(tabBarID)
-	if !ok || tabBarRect.Y != menuHeight || tabBarRect.Height != tabHeight {
-		t.Fatalf("expected Layer 2 tabBarID at Y=%v H=%v, got %+v (ok=%v)", menuHeight, tabHeight, tabBarRect, ok)
-	}
-	for _, id := range []gfx.ID{newID, openID, saveID, undoID, redoID, cutID, copyID, pasteID, searchID} {
-		r, ok := hitOf(id)
-		if !ok {
-			t.Fatalf("expected Layer 2 Quick-Edit control %v at 1280x800", id)
+		// Split View in Scheme A merges cleanly beside winAppMenuButtonID in Layer 1.
+		clickID(t, driver, toolbarSplitID)
+		if !state.splitEnabled {
+			t.Fatal("clicking toolbarSplitID did not enable Split View")
 		}
-		if r.Y < menuHeight || r.Y+r.Height > menuHeight+tabHeight {
-			t.Fatalf("Layer 2 Quick-Edit control %v outside [%v, %v): %+v", id, menuHeight, menuHeight+tabHeight, r)
+		if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
+			t.Fatalf("Scheme A Split View layout problems: %+v", problems)
 		}
-		if r.X < tabBarRect.X+tabBarRect.Width {
-			t.Fatalf("Quick-Edit control %v overlaps tabBarID (%+v): %+v", id, tabBarRect, r)
+		snap = session.Snapshot()
+		leftPaneRect, ok := hitOf(leftPaneID)
+		if !ok || leftPaneRect.X < 46 || leftPaneRect.Y != 0 {
+			t.Fatalf("Scheme A split leftPaneID must clear winAppMenuButtonID (X>=46, Y=0), got %+v", leftPaneRect)
 		}
-	}
-	editorRect, ok := hitOf(editorID)
-	if menuHeight+tabHeight != 70 {
-		t.Fatalf("expected 2-layer top chrome height = 70, got %v", menuHeight+tabHeight)
-	}
-	if !ok || editorRect.Y != state.topChromeHeight() {
-		t.Fatalf("expected editor at Y=%v (state.topChromeHeight()), got %+v (ok=%v)", state.topChromeHeight(), editorRect, ok)
-	}
+	})
 
-	// Verify Split View in 2-layer mode shares Layer 2 cleanly with trailing Quick-Edit Action Dock.
-	clickID(t, driver, toolbarSplitID)
-	if !state.splitEnabled {
-		t.Fatal("clicking Layer 1 toolbarSplitID did not enable Split View")
-	}
-	if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
-		t.Fatalf("Windows 2-layer Split View layout problems: %+v", problems)
-	}
-	snap = session.Snapshot()
-	rightPaneRect, ok := hitOf(rightPaneID)
-	newRect, okNew := hitOf(newID)
-	if !ok || !okNew || rightPaneRect.Y != menuHeight || rightPaneRect.X+rightPaneRect.Width > newRect.X {
-		t.Fatalf("split rightPaneID (%+v) must sit in Layer 2 left of Quick-Edit dock (%+v)", rightPaneRect, newRect)
-	}
-	clickID(t, driver, toolbarSplitID)
+	t.Run("SchemeB_DirectMenuBarAndPureTabStrip", func(t *testing.T) {
+		dir := t.TempDir()
+		jsonPath := filepath.Join(dir, "config.json")
+		goPath := filepath.Join(dir, "main.go")
+		if err := os.WriteFile(jsonPath, []byte("{\n  \"scheme\": \"B\"\n}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(goPath, []byte("package main\n\nfunc main() {}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 
-	// Responsive medium width (540px -> usableWidth 402 < 460 for Layer 1 right buttons, Layer 2 compact 6-button dock).
-	if err := session.Resize(540, 400); err != nil {
-		t.Fatal(err)
-	}
-	if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
-		t.Fatalf("Windows 2-layer 540x400 layout problems: %+v", problems)
-	}
-	snap = session.Snapshot()
-	if _, hasSave := hitOf(saveID); !hasSave {
-		t.Fatal("expected compact 6-button Quick-Edit dock to retain saveID at 540px")
-	}
-	if _, hasCut := hitOf(cutID); hasCut {
-		t.Fatal("expected compact 6-button Quick-Edit dock to omit cutID at 540px")
-	}
+		state := newModelWithFiles([]string{jsonPath, goPath})
+		state.winHeaderScheme = "B"
+		state.space.Select(0)
+		state.showInActivePane(state.space.Documents[0])
+		state.language = "zh-CN"
+		state.resolveInterfaceLanguage()
+		state.command("Theme: Modern Dark")
+		state.onboarding.tipDismissed = true
+		state.testTitlebarInsets = &[2]float32{0, trailingControls}
+
+		cfg := newConfig(state)
+		cfg.WindowMode = app.WindowFrameless
+
+		session, err := headless.Open(cfg, nil, headless.Options{Scale: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		driver := session.Driver()
+
+		for _, vp := range viewports {
+			if err := session.Resize(vp.w, vp.h); err != nil {
+				t.Fatal(err)
+			}
+			if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
+				t.Fatalf("Scheme B %s layout problems: %+v", vp.name, problems)
+			}
+		}
+
+		if err := session.Resize(1280, 800); err != nil {
+			t.Fatal(err)
+		}
+		snap := session.Snapshot()
+		hitOf := func(id gfx.ID) (gfx.Rect, bool) {
+			for _, h := range snap.Hits {
+				if h.ID == id {
+					return h.Bounds, true
+				}
+			}
+			return gfx.Rect{}, false
+		}
+
+		if _, hasHamburger := hitOf(winAppMenuButtonID); hasHamburger {
+			t.Fatal("Scheme B must not render Scheme A winAppMenuButtonID")
+		}
+		usableRight := float32(1280) - trailingControls
+		for _, id := range []gfx.ID{
+			menuScope.At(menuIndexFile),
+			menuScope.At(menuIndexHelp),
+			toolbarCommandCenterID,
+			toolbarContextModeID,
+			toolbarSidebarID,
+			toolbarSplitID,
+			toolbarWrapID,
+			toolbarThemeID,
+			toolbarSettingsID,
+		} {
+			r, ok := hitOf(id)
+			if !ok {
+				t.Fatalf("expected Scheme B Layer 1 control %v at 1280x800", id)
+			}
+			if r.Y < 0 || r.Y+r.Height > menuHeight {
+				t.Fatalf("Scheme B Layer 1 control %v outside [0, %v): %+v", id, menuHeight, r)
+			}
+			if r.X+r.Width > usableRight {
+				t.Fatalf("Scheme B Layer 1 control %v intrudes into Windows 138px caption buttons: %+v", id, r)
+			}
+		}
+
+		// Layer 2 [36, 70): pure full-width tab strip with NO right-hand quick-edit icons and NO non-overflow '⌄'.
+		tabBarRect, ok := hitOf(tabBarID)
+		if !ok || tabBarRect.X != 0 || tabBarRect.Y != menuHeight || tabBarRect.Width != 1280 || tabBarRect.Height != tabHeight {
+			t.Fatalf("expected Scheme B pure full-width tabBarID at (0,%v,1280,%v), got %+v", menuHeight, tabHeight, tabBarRect)
+		}
+		for _, removedID := range []gfx.ID{newID, openID, saveID, undoID, redoID, cutID, copyID, pasteID, searchID, tabPickerBtnID} {
+			if r, exists := hitOf(removedID); exists {
+				t.Fatalf("Scheme B Layer 2 must be pure tabs without %v, found %+v", removedID, r)
+			}
+		}
+		editorRect, ok := hitOf(editorID)
+		if state.topChromeHeight() != 70 || !ok || editorRect.Y != 70 {
+			t.Fatalf("expected Scheme B editor at Y=70 (topChromeHeight=%v), got %+v", state.topChromeHeight(), editorRect)
+		}
+
+		// Split View in Scheme B spans full Layer 2 width cleanly.
+		clickID(t, driver, toolbarSplitID)
+		if !state.splitEnabled {
+			t.Fatal("clicking Scheme B toolbarSplitID did not enable Split View")
+		}
+		if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
+			t.Fatalf("Scheme B Split View layout problems: %+v", problems)
+		}
+	})
 }

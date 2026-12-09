@@ -47,7 +47,7 @@ func (state *model) closeFeedbackDialog() {
 }
 
 func (state *model) closeMenusAndPopups() {
-	state.menuOpen, state.menuOverflowOpen = -1, false
+	state.menuOpen, state.menuOverflowOpen, state.winAppMenuOpen, state.winAppMenuHadChild = -1, false, false, false
 	state.closeAllMenuSubmenus()
 	state.statusPopup = statusPopup{}
 }

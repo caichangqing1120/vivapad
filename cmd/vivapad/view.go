@@ -7,7 +7,11 @@ import (
 	"github.com/vivaui/viva/gfx"
 )
 
-var toolbarContextModeID = tree.ID(page, "toolbar-context-mode")
+var (
+	toolbarContextModeID = tree.ID(page, "toolbar-context-mode")
+	winAppMenuButtonID   = tree.ID(page, "win-app-menu-button")
+	winAppMenuPanelID    = tree.ID(page, "win-app-menu-panel")
+)
 
 var menuLabels = defaultMenuLabels()
 
@@ -94,13 +98,52 @@ func (state *model) usesNativeMenuBar() bool {
 	return state != nil && state.nativeMenuBar
 }
 
+func (state *model) effectiveWinHeaderScheme() string {
+	if state != nil && (state.winHeaderScheme == "B" || state.winHeaderScheme == "b") {
+		return "B"
+	}
+	return "A"
+}
+
+func (state *model) syncWinAppMenuState() {
+	if state == nil {
+		return
+	}
+	if state.usesNativeMenuBar() || state.effectiveWinHeaderScheme() != "A" || state.fullscreen || state.distractionFree || state.postIt.active {
+		state.winAppMenuOpen = false
+		state.winAppMenuHadChild = false
+		return
+	}
+	if state.menuOpen >= 0 && state.winAppMenuOpen {
+		state.winAppMenuHadChild = true
+	} else if state.winAppMenuOpen && state.winAppMenuHadChild && state.menuOpen < 0 {
+		state.winAppMenuOpen = false
+		state.winAppMenuHadChild = false
+	}
+}
+
+func (state *model) winSchemeATitleTabs() bool {
+	return state != nil && !state.usesNativeMenuBar() && state.effectiveWinHeaderScheme() == "A" &&
+		!state.fullscreen && !state.distractionFree && !state.postIt.active
+}
+
 func (state *model) tabsInTitlebar() bool {
-	return state != nil && state.usesNativeMenuBar() && !state.fullscreen && !state.distractionFree && !state.postIt.active
+	if state == nil || state.fullscreen || state.distractionFree || state.postIt.active {
+		return false
+	}
+	return state.usesNativeMenuBar() || state.effectiveWinHeaderScheme() == "A"
+}
+
+func (state *model) tabStripHeight() float32 {
+	if state.winSchemeATitleTabs() {
+		return menuHeight
+	}
+	return tabHeight
 }
 
 func (state *model) toolbarTopY() float32 {
 	if state.tabsInTitlebar() {
-		return tabHeight
+		return state.tabStripHeight()
 	}
 	return state.menuBarHeight()
 }
@@ -125,6 +168,9 @@ func (state *model) topChromeHeight() float32 {
 	if state.usesNativeMenuBar() {
 		return tabHeight + toolbarHeight
 	}
+	if state.effectiveWinHeaderScheme() == "A" {
+		return menuHeight + toolbarHeight
+	}
 	return state.menuBarHeight() + tabHeight
 }
 
@@ -136,6 +182,7 @@ func (state *model) menuBarHeight() float32 {
 }
 
 func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
+	state.syncWinAppMenuState()
 	palette := state.palette()
 	if job := state.largeEnd; job != nil && (state.space.Current() != job.doc || state.activePane != job.pane) {
 		state.cancelLargeEnd()
@@ -343,7 +390,7 @@ func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.paintStatusPopup(canvas, size)
 	state.paintTabOverflowPicker(canvas, size)
 	if state.usesNativeMenuBar() {
-		state.menuOpen, state.menuOverflowOpen = -1, false
+		state.menuOpen, state.menuOverflowOpen, state.winAppMenuOpen, state.winAppMenuHadChild = -1, false, false, false
 	} else {
 		if !state.fullscreen && !postIt {
 			state.paintOpenMenu(canvas, size)

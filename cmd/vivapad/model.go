@@ -523,6 +523,7 @@ func newModel() *model {
 		rainbowCSV: true, autoDetectLanguage: true, editorConfigEnabled: true,
 		lastRecovery: recovery.State{Active: -1},
 	}
+	state.winHeaderScheme = "A"
 	state.fontLigatures = true
 	state.smoothWheel = true
 	state.shortcuts, _ = shortcuts.Load("", state.shortcutCatalog())

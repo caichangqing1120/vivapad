@@ -156,6 +156,15 @@ var (
 		gfx.MoveTo(12, 6.5), gfx.CubicTo(14, 5, 17.5, 5, 20, 6), gfx.LineTo(20, 18.5), gfx.CubicTo(17.5, 17.5, 14, 17.5, 12, 19),
 		gfx.MoveTo(12, 6.5), gfx.LineTo(12, 19),
 	}}
+	hamburgerMenuIcon = gfx.Icon{ViewBox: 24, Stroke: 1.9, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(4, 7), gfx.LineTo(20, 7),
+		gfx.MoveTo(4, 12), gfx.LineTo(20, 12),
+		gfx.MoveTo(4, 17), gfx.LineTo(20, 17),
+	}}
+	editPencilIcon = gfx.Icon{ViewBox: 24, Stroke: 1.9, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(16.5, 3.5), gfx.LineTo(20.5, 7.5), gfx.LineTo(8, 20), gfx.LineTo(4, 20), gfx.LineTo(4, 16), gfx.ClosePath(),
+		gfx.MoveTo(13.5, 6.5), gfx.LineTo(17.5, 10.5),
+	}}
 	chatBubbleIcon = gfx.Icon{ViewBox: 24, Stroke: 1.9, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
 		gfx.MoveTo(4, 5.5), gfx.LineTo(20, 5.5), gfx.LineTo(20, 15.5), gfx.LineTo(9.5, 15.5), gfx.LineTo(5, 19.5), gfx.LineTo(5, 15.5), gfx.LineTo(4, 15.5), gfx.ClosePath(),
 		gfx.MoveTo(8, 10.5), gfx.LineTo(16, 10.5),
@@ -318,6 +327,27 @@ func menuCommandIcon(command string) (gfx.Icon, bool) {
 		return fileIcon, true
 	}
 	return gfx.Icon{}, false
+}
+
+func topMenuIcon(index int) gfx.Icon {
+	switch index {
+	case menuIndexFile:
+		return folderIcon
+	case menuIndexEdit:
+		return editPencilIcon
+	case menuIndexSelection:
+		return selectAllIcon
+	case menuIndexSearch:
+		return searchIcon
+	case menuIndexView:
+		return eyeIcon
+	case menuIndexTools:
+		return terminalIcon
+	case menuIndexHelp:
+		return bookGuideIcon
+	default:
+		return codeIcon
+	}
 }
 
 func isDestructiveMenuCommand(command string) bool {

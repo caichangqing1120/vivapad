@@ -179,7 +179,14 @@ func (state *model) handleEscapeKey(event gfx.KeyEvent) (gfx.EventResult, bool) 
 	}
 	if state.menuOpen >= 0 {
 		state.menuOpen = -1
+		state.winAppMenuOpen = false
+		state.winAppMenuHadChild = false
 		return gfx.EventResult{Handled: true, Repaint: true}, true
+	}
+	if state.winAppMenuOpen {
+		state.winAppMenuOpen = false
+		state.winAppMenuHadChild = false
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}, true
 	}
 	if state.searchAssist.popover != searchPopoverNone {
 		state.searchAssist.popover = searchPopoverNone

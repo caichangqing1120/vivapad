@@ -7,7 +7,8 @@ import (
 )
 
 func (state *model) editorCommandFocusBlocked() bool {
-	return state.menuOpen >= 0 || state.commandPalette != nil || state.editorDialogOpen()
+	state.syncWinAppMenuState()
+	return state.menuOpen >= 0 || state.winAppMenuOpen || state.commandPalette != nil || state.editorDialogOpen()
 }
 
 func (state *model) editorDialogOpen() bool {
