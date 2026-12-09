@@ -124,6 +124,14 @@ func (doc *Document) Overlay() *largefile.ObservedOverlay { return doc.overlay }
 func (doc *Document) OverlayEditing() bool                { return doc.overlay != nil }
 func (doc *Document) OverlaySaving() bool                 { return doc.overlaySave != nil }
 
+// DisableCleanOverlay returns a successfully saved file to its read-only viewer
+// when recovery is unavailable. Never detach an unsaved or in-flight overlay.
+func (doc *Document) DisableCleanOverlay() {
+	if doc.overlay != nil && !doc.OverlaySaving() && !doc.Dirty() {
+		doc.overlay = nil
+	}
+}
+
 func (doc *Document) LargeContentLen() int64 {
 	if doc.overlaySave != nil {
 		return doc.overlaySave.length
@@ -189,7 +197,7 @@ func (doc *Document) BeginOverlaySaveAs(targetPath string) (*OverlaySave, error)
 	return job, nil
 }
 
-func (job *OverlaySave) Run(ctx context.Context) {
+func (job *OverlaySave) Run(ctx context.Context) error {
 	defer func() { job.done = true }()
 	if !job.written {
 		if job.saveAs {
@@ -198,7 +206,7 @@ func (job *OverlaySave) Run(ctx context.Context) {
 			job.err = job.overlay.Overlay.Save(ctx)
 		}
 		if job.err != nil {
-			return
+			return job.err
 		}
 		job.written = true
 		if overlayAfterWriteTestHook != nil {
@@ -217,6 +225,7 @@ func (job *OverlaySave) Run(ctx context.Context) {
 		_ = job.next.Close()
 		job.next = nil
 	}
+	return job.err
 }
 
 func (doc *Document) FinishOverlaySave(job *OverlaySave) error {

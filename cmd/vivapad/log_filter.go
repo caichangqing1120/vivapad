@@ -44,6 +44,7 @@ var logFilterPresets = [...]struct {
 
 type logFilterJob struct {
 	doc    *document.Document
+	source documentSnapshot
 	cancel context.CancelFunc
 	reply  chan logFilterReply
 }
@@ -63,6 +64,7 @@ type logFilterState struct {
 	running   bool
 	errText   string
 	result    logfilter.Result
+	source    documentSnapshot
 	offset    int
 	selected  int
 	visible   int
@@ -119,7 +121,6 @@ func (state *model) logLevelColor(lvl logfilter.Level, palette *themePalette) gf
 func (state *model) openLogFilter() {
 	lf := state.ensureLogFilter()
 	lf.open = true
-	lf.doc = state.space.Current()
 	lf.focusPend = true
 	state.activeBottomDock = "logfilter"
 	state.closeIncrementalSearch()
@@ -154,6 +155,9 @@ func (state *model) runLogFilter() {
 	query := lf.query.String()
 	doc := state.space.Current()
 	lf.doc = doc
+	lf.result = logfilter.Result{}
+	lf.offset, lf.selected = 0, -1
+	lf.source = captureDocumentSnapshot(doc)
 	if query == "" {
 		lf.result = logfilter.Result{}
 		lf.offset, lf.selected = 0, -1
@@ -172,31 +176,14 @@ func (state *model) runLogFilter() {
 		MaxLines:  logfilter.DefaultMaxLines,
 	}
 
-	var (
-		overlayReader = doc.Overlay()
-		isLarge       = doc.LargeFile() != nil
-		largePath     = doc.Path
-		inMemText     string
-	)
-	if !isLarge {
-		inMemText = doc.Editor.String()
-	}
-
 	ctx, cancel := context.WithCancel(context.Background())
-	job := &logFilterJob{doc: doc, cancel: cancel, reply: make(chan logFilterReply, 1)}
+	job := &logFilterJob{doc: doc, source: lf.source, cancel: cancel, reply: make(chan logFilterReply, 1)}
 	lf.job = job
 	wake := state.invalidator.Invalidate
 
 	crashguard.Go(func() {
 		var reply logFilterReply
-		switch {
-		case overlayReader != nil:
-			reply.result, reply.err = logfilter.FilterReadAt(ctx, overlayReader, overlayReader.Len(), opts)
-		case isLarge:
-			reply.result, reply.err = logfilter.FilterFilePath(ctx, largePath, opts)
-		default:
-			reply.result, reply.err = logfilter.FilterString(ctx, inMemText, opts)
-		}
+		reply.result, reply.err = logfilter.FilterReadAt(ctx, job.source.reader(), job.source.size, opts)
 		job.reply <- reply
 		wake()
 	})
@@ -214,6 +201,12 @@ func (state *model) consumeLogFilter() {
 		lf.job = nil
 		lf.running = false
 		job.cancel()
+		if state.documentIndex(job.doc) < 0 || !job.source.current() {
+			lf.result = logfilter.Result{}
+			lf.errText = staleSearchResultNotice
+			state.invalidator.Invalidate()
+			return
+		}
 		if reply.err != nil {
 			lf.errText = reply.err.Error()
 			lf.result = logfilter.Result{}
@@ -252,6 +245,10 @@ func (state *model) jumpToLogFilterMatch(index int) {
 	}
 	lf.selected = index
 	doc := lf.doc
+	if !lf.source.current() {
+		state.notice = staleSearchResultNotice
+		return
+	}
 	docIdx := state.documentIndex(doc)
 	if docIdx < 0 {
 		state.notice = state.tr("Source document is closed", "源文档已关闭")
@@ -274,7 +271,19 @@ func (state *model) exportLogFilterToNewTab() {
 	if lf == nil || len(lf.result.Matches) == 0 {
 		return
 	}
-	exported := logfilter.FormatLines(lf.result.Matches, false)
+	if state.documentIndex(lf.doc) < 0 || !lf.source.current() {
+		state.notice = staleSearchResultNotice
+		return
+	}
+	exported, err := logfilter.ExportLines(context.Background(), lf.source.reader(), lf.result.Matches)
+	if err != nil {
+		state.notice = err.Error()
+		return
+	}
+	if !lf.source.current() {
+		state.notice = staleSearchResultNotice
+		return
+	}
 	created := state.space.NewDocument()
 	if exported != "" {
 		created.Editor.Insert(exported)

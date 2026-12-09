@@ -107,22 +107,31 @@ func FindLargeDocument(ctx context.Context, doc *document.Document, query string
 	overlay := doc.Overlay()
 	overlayMode := doc.OverlayEditing() && overlay != nil
 	var (
-		reader io.ReaderAt = lf
-		size               = lf.Progress().Size
-		rev                = lf.Progress().Revision
+		size = lf.Progress().Size
+		rev  = lf.Progress().Revision
 	)
 	if overlayMode {
-		reader = overlay
 		size = overlay.Len()
 		rev = overlay.Version()
 	}
 
+	return FindLargeSource(ctx, doc.Path, doc.Encoding(), lf, overlay, size, rev, query, search, maxMatches)
+}
+
+// FindLargeSource uses captured handles and metadata, never a mutable Document.
+func FindLargeSource(ctx context.Context, path string, encoding document.Encoding, lf *largefile.File, overlay *largefile.ObservedOverlay, size int64, rev uint64, query string, search document.SearchOptions, maxMatches int) (Result, error) {
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
+	overlayMode := overlay != nil
+	var reader io.ReaderAt = lf
 	if overlayMode {
+		reader = overlay
 		lres, err := overlay.Search(ctx, query, largefile.SearchOptions(search), maxMatches)
 		if err != nil {
 			return Result{}, err
 		}
-		return convertLargeSearchResult(doc.Path, doc.Encoding(), lres, size, rev, true), nil
+		return convertLargeSearchResult(path, encoding, lres, size, rev, true), nil
 	}
 
 	if search.Regex && regexengine.RequiresPCRE(query) {
@@ -133,7 +142,7 @@ func FindLargeDocument(ctx context.Context, doc *document.Document, query string
 		if err != nil {
 			return Result{}, err
 		}
-		return convertLargeSearchResult(doc.Path, doc.Encoding(), lres, size, rev, false), nil
+		return convertLargeSearchResult(path, encoding, lres, size, rev, false), nil
 	}
 
 	fres, err := fastsearch.SearchReaderAt(ctx, reader, size, query, fastsearch.Options{
@@ -148,8 +157,8 @@ func FindLargeDocument(ctx context.Context, doc *document.Document, query string
 	matches := make([]Match, len(fres.Matches))
 	for i, m := range fres.Matches {
 		matches[i] = Match{
-			Path:          doc.Path,
-			Encoding:      doc.Encoding(),
+			Path:          path,
+			Encoding:      encoding,
 			Line:          m.Line,
 			Column:        m.Column,
 			Preview:       m.Preview,

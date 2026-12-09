@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"vivapad/internal/document"
+	"vivapad/internal/logfilter"
 	"vivapad/internal/searchfiles"
 	"vivapad/internal/workspace"
 )
@@ -33,6 +34,18 @@ func (state *model) closeTab(index int) {
 }
 
 func (state *model) releaseDocument(doc *document.Document) {
+	if job := state.openSearch; job != nil {
+		for _, source := range job.sources {
+			if source.snapshot.doc == doc {
+				state.cancelOpenSearch()
+				break
+			}
+		}
+	}
+	if state.logFilter != nil && state.logFilter.doc == doc {
+		state.cancelLogFilterJob()
+		state.logFilter.result = logfilter.Result{}
+	}
 	if state.largeCopy != nil && state.largeCopy.doc == doc {
 		state.cancelLargeCopy()
 	}

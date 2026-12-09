@@ -1,9 +1,11 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/app"
@@ -100,64 +102,80 @@ func (state *model) importSharePackFromFile(path string) (sharepack.Summary, err
 
 func (state *model) applyImportedSharePack(pack sharepack.Pack) (sharepack.Summary, error) {
 	var sum sharepack.Summary
-	for _, th := range pack.Themes {
-		replaced := false
-		for i := range state.customThemes {
-			if strings.EqualFold(state.customThemes[i].Name, th.Name) {
-				state.customThemes[i] = th
-				replaced = true
-				break
+	if len(pack.Themes) > 0 {
+		path := state.customThemesPath()
+		if path == "" {
+			return sum, errors.New(state.tr("Theme storage is unavailable", "主题存储不可用"))
+		}
+		themes, err := themeimport.LoadCustomThemes(path)
+		if err != nil {
+			return sum, fmt.Errorf("%s: %w", state.tr("Could not read saved themes", "无法读取已保存的主题"), err)
+		}
+		for _, th := range pack.Themes {
+			i := slices.IndexFunc(themes, func(existing themeimport.Theme) bool { return strings.EqualFold(existing.Name, th.Name) })
+			if i >= 0 {
+				themes[i] = th
+			} else {
+				themes = append(themes, th)
 			}
 		}
-		if !replaced {
-			state.customThemes = append(state.customThemes, th)
+		if err := themeimport.SaveCustomThemes(path, themes); err != nil {
+			return sum, fmt.Errorf("%s: %w", state.tr("Could not save themes", "无法保存主题"), err)
 		}
-		sum.Themes++
+		state.customThemes = themes
+		sum.Themes = len(pack.Themes)
 	}
-	if sum.Themes > 0 {
-		if p := state.customThemesPath(); p != "" {
-			_ = themeimport.SaveCustomThemes(p, state.customThemes)
+	if len(pack.LogRuleSets) > 0 {
+		path := state.logRuleSetsPath()
+		if path == "" {
+			return sum, errors.New(state.tr("Log rule storage is unavailable", "日志规则存储不可用"))
 		}
-	}
-	for _, rs := range pack.LogRuleSets {
-		replaced := false
-		for i := range state.savedLogRuleSets {
-			if strings.EqualFold(state.savedLogRuleSets[i].Name, rs.Name) {
-				state.savedLogRuleSets[i] = rs
-				replaced = true
-				break
+		sets, err := logfilter.LoadRuleSets(path)
+		if err != nil {
+			return sum, fmt.Errorf("%s: %w", state.tr("Could not read saved log rules", "无法读取已保存的日志规则"), err)
+		}
+		for _, rs := range pack.LogRuleSets {
+			i := slices.IndexFunc(sets, func(existing logfilter.RuleSet) bool { return strings.EqualFold(existing.Name, rs.Name) })
+			if i >= 0 {
+				sets[i] = rs
+			} else {
+				sets = append(sets, rs)
 			}
 		}
-		if !replaced {
-			state.savedLogRuleSets = append(state.savedLogRuleSets, rs)
+		if err := logfilter.SaveRuleSets(path, sets); err != nil {
+			return sum, fmt.Errorf("%s: %w", state.tr("Could not save log rules", "无法保存日志规则"), err)
 		}
-		sum.LogRuleSets++
-	}
-	if sum.LogRuleSets > 0 {
-		if p := state.logRuleSetsPath(); p != "" {
-			_ = logfilter.SaveRuleSets(p, state.savedLogRuleSets)
-		}
+		state.savedLogRuleSets = sets
+		sum.LogRuleSets = len(pack.LogRuleSets)
 	}
 	if len(pack.Snippets) > 0 {
-		existing, _ := snippets.Load(state.snippetsStorePath())
+		path := state.snippetsStorePath()
+		if path == "" {
+			return sum, errors.New(state.tr("Snippet storage is unavailable", "代码片段存储不可用"))
+		}
+		existing, err := snippets.Load(path)
+		if err != nil {
+			return sum, fmt.Errorf("%s: %w", state.tr("Could not read saved snippets", "无法读取已保存的代码片段"), err)
+		}
 		for _, sn := range pack.Snippets {
 			sn.Builtin = false
-			replaced := false
-			for i := range existing {
-				if existing[i].Prefix == sn.Prefix && existing[i].Name == sn.Name {
-					existing[i] = sn
-					replaced = true
-					break
-				}
-			}
-			if !replaced {
+			i := slices.IndexFunc(existing, func(item snippets.Snippet) bool { return item.Prefix == sn.Prefix && item.Name == sn.Name })
+			if i >= 0 {
+				existing[i] = sn
+			} else {
 				existing = append(existing, sn)
 			}
-			sum.Snippets++
 		}
-		if sp := state.snippetsStorePath(); sp != "" {
-			_ = snippets.Save(sp, existing)
+		if err := snippets.Save(path, existing); err != nil {
+			return sum, fmt.Errorf("%s: %w", state.tr("Could not save snippets", "无法保存代码片段"), err)
 		}
+		if ui := state.snippetsUI; ui != nil {
+			ui.items = existing
+			ui.loaded = true
+			ui.lastFilter = "\x00"
+			state.syncSnippetsFilter(ui)
+		}
+		sum.Snippets = len(pack.Snippets)
 	}
 	return sum, nil
 }
@@ -333,13 +351,19 @@ func (state *model) paintSharePackDialog(canvas *gfx.Canvas, size gfx.Size) {
 				sum, ierr := state.importSharePackFromFile(paths[0])
 				if ierr != nil {
 					state.sharePackUI.statusText = ierr.Error()
-				} else {
-					state.sharePackUI.statusText = fmt.Sprintf(
-						state.tr("Imported %d themes, %d rule sets, %d snippets", "已导入 %d 套主题、%d 套规则集、%d 条片段"),
-						sum.Themes, sum.LogRuleSets, sum.Snippets,
-					)
-					state.showToast(state.sharePackUI.statusText)
+					if sum != (sharepack.Summary{}) {
+						state.sharePackUI.statusText = fmt.Sprintf(
+							state.tr("Import stopped (%d themes, %d rule sets, %d snippets saved). %v", "导入中止（已保存 %d 套主题、%d 套规则集、%d 条片段）。%v"),
+							sum.Themes, sum.LogRuleSets, sum.Snippets, ierr,
+						)
+					}
+					return
 				}
+				state.sharePackUI.statusText = fmt.Sprintf(
+					state.tr("Imported %d themes, %d rule sets, %d snippets", "已导入 %d 套主题、%d 套规则集、%d 条片段"),
+					sum.Themes, sum.LogRuleSets, sum.Snippets,
+				)
+				state.showToast(state.sharePackUI.statusText)
 			}
 		})
 	}

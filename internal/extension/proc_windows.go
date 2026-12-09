@@ -42,9 +42,14 @@ func startProcess(cmd *exec.Cmd) (processHandle, error) {
 		return processHandle{}, err
 	}
 	if job != 0 {
-		if ph, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid)); err == nil {
-			_ = windows.AssignProcessToJobObject(job, ph)
+		ph, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
+		if err == nil {
+			err = windows.AssignProcessToJobObject(job, ph)
 			_ = windows.CloseHandle(ph)
+		}
+		if err != nil {
+			_ = windows.CloseHandle(job)
+			job = 0 // An unattached job cannot terminate the invocation.
 		}
 	}
 	return processHandle{cmd: cmd, job: job}, nil
@@ -52,9 +57,9 @@ func startProcess(cmd *exec.Cmd) (processHandle, error) {
 
 func killProcessTree(h processHandle) {
 	if h.job != 0 {
-		_ = windows.TerminateJobObject(h.job, 1)
-		_ = windows.CloseHandle(h.job)
-		return
+		if err := windows.TerminateJobObject(h.job, 1); err == nil {
+			return
+		}
 	}
 	if h.cmd != nil && h.cmd.Process != nil {
 		_ = h.cmd.Process.Kill()

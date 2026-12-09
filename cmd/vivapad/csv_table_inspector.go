@@ -92,20 +92,30 @@ func (state *model) applyCSVCellEdit(doc *document.Document, st *csvTableState) 
 	if doc == nil || st == nil || st.table == nil || st.isVirtual() || doc.LargeFile() != nil || state.isReadOnly(doc) {
 		return
 	}
+	if !st.matchesEditor(doc) {
+		msg := state.tr("The source changed. Select the cell again.", "源码已修改，请重新选择单元格。")
+		state.notice = msg
+		state.showToast(msg)
+		state.invalidator.Invalidate()
+		return
+	}
+	old := st.table.Cell(st.editRow, st.editCol)
 	if !st.table.SetCell(st.editRow, st.editCol, st.cellEditor.String()) {
 		return
 	}
 	serialized, err := st.table.Serialize()
+	if err == nil {
+		state.recordLocalHistory(doc, "format")
+		err = replaceDocumentText(doc, serialized)
+	}
 	if err != nil {
+		st.table.SetCell(st.editRow, st.editCol, old)
 		state.notice = err.Error()
 		return
 	}
-	state.recordLocalHistory(doc, "format")
-	if err := replaceDocumentText(doc, serialized); err != nil {
-		state.notice = err.Error()
-		return
-	}
-	st.sigLen, st.sigHash = contentSignature(serialized)
+	st.sourceRevision = doc.Editor.TrackEdits()
+	st.lastFilter = "\x00"
+
 	msg := state.tr("Updated CSV cell (Ctrl/Cmd+Z to undo)", "已更新单元格并写回源码（支持 Ctrl/Cmd+Z 撤销）")
 	state.notice = msg
 	state.showToast(msg)

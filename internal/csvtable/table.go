@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Stats summarizes the visible values of a single CSV column.
@@ -267,6 +268,29 @@ func (t *Table) ExportJSON(indices []int) (string, error) {
 	if t == nil || len(t.Headers) == 0 {
 		return "[]\n", nil
 	}
+	// Account for indentation, escaped keys and values before growing the
+	// complete JSON array. Repeated header names can dominate the output size.
+	headerCost := 0
+	for _, h := range t.Headers {
+		headerCost += jsonStringBytes(h) + len("    : ,\n")
+		if headerCost > MaxExportBytes {
+			return "", ErrTableByteLimit
+		}
+	}
+	size := len("[\n]\n")
+	for _, r := range indices {
+		size += headerCost + len("  {\n  },\n")
+		if size > MaxExportBytes {
+			return "", ErrTableByteLimit
+		}
+		for c := range t.Headers {
+			size += jsonStringBytes(t.cell(r, c))
+			if size > MaxExportBytes {
+				return "", ErrTableByteLimit
+			}
+		}
+	}
+
 	items := make([]map[string]string, 0, len(indices))
 	for _, r := range indices {
 		obj := make(map[string]string, len(t.Headers))
@@ -282,73 +306,151 @@ func (t *Table) ExportJSON(indices []int) (string, error) {
 	return string(raw) + "\n", nil
 }
 
+func jsonStringBytes(s string) int {
+	size := 2
+	for len(s) > 0 {
+		r, width := utf8.DecodeRuneInString(s)
+		switch {
+		case r == '"' || r == '\\' || r == '\b' || r == '\f' || r == '\n' || r == '\r' || r == '\t':
+			size += 2
+		case r < ' ' || r == '<' || r == '>' || r == '&' || r == '\u2028' || r == '\u2029' || r == utf8.RuneError && width == 1:
+			size += 6
+		default:
+			size += width
+		}
+		s = s[width:]
+	}
+	return size
+}
+
 // ExportMarkdown formats the filtered rows as a GitHub-flavored Markdown table.
-func (t *Table) ExportMarkdown(indices []int) string {
+func (t *Table) ExportMarkdown(indices []int) (string, error) {
 	if t == nil || len(t.Headers) == 0 {
-		return ""
+		return "", nil
+	}
+	const separator = " --- |"
+	base := len("|\n")
+	if len(t.Headers) > (MaxExportBytes-base)/len(separator) {
+		return "", ErrTableByteLimit
 	}
 	var b strings.Builder
-	writeRow := func(cols []string) {
+	writeRow := func(row []string) error {
+		if b.Len()+base > MaxExportBytes {
+			return ErrTableByteLimit
+		}
 		b.WriteByte('|')
-		for _, c := range cols {
-			esc := strings.ReplaceAll(c, "|", `\|`)
+		for c := range t.Headers {
+			val := ""
+			if c < len(row) {
+				val = row[c]
+			}
+			if b.Len()+len(val)+strings.Count(val, "|")+len("  |\n") > MaxExportBytes {
+				return ErrTableByteLimit
+			}
+			esc := strings.ReplaceAll(val, "|", `\|`)
 			esc = strings.ReplaceAll(esc, "\n", " ")
 			b.WriteByte(' ')
 			b.WriteString(esc)
 			b.WriteString(" |")
 		}
 		b.WriteByte('\n')
+		return nil
 	}
-	writeRow(t.Headers)
+	if err := writeRow(t.Headers); err != nil {
+		return "", err
+	}
+	if b.Len()+base+len(t.Headers)*len(separator) > MaxExportBytes {
+		return "", ErrTableByteLimit
+	}
 	b.WriteByte('|')
 	for range t.Headers {
-		b.WriteString(" --- |")
+		b.WriteString(separator)
 	}
 	b.WriteByte('\n')
 	for _, r := range indices {
-		row := make([]string, len(t.Headers))
-		for c := range t.Headers {
-			row[c] = t.cell(r, c)
+		var row []string
+		if r >= 0 && r < len(t.Rows) {
+			row = t.Rows[r]
 		}
-		writeRow(row)
+		if err := writeRow(row); err != nil {
+			return "", err
+		}
 	}
-	return b.String()
+	return b.String(), nil
 }
 
 // ExportSQL formats the filtered rows as SQL INSERT statements.
-func (t *Table) ExportSQL(tableName string, indices []int) string {
+func (t *Table) ExportSQL(tableName string, indices []int) (string, error) {
 	if t == nil || len(t.Headers) == 0 || len(indices) == 0 {
-		return ""
+		return "", nil
 	}
 	safeTable := sanitizeSQLIdent(tableName)
 	if safeTable == "" {
 		safeTable = "data_table"
 	}
-	cols := make([]string, len(t.Headers))
+	var prefix strings.Builder
+	fmt.Fprintf(&prefix, "INSERT INTO %s (", safeTable)
 	for i, h := range t.Headers {
 		ident := sanitizeSQLIdent(h)
 		if ident == "" {
 			ident = fmt.Sprintf("col_%d", i+1)
 		}
-		cols[i] = ident
+		if prefix.Len()+len(ident)+len(", ) VALUES (;\n") > MaxExportBytes {
+			return "", ErrTableByteLimit
+		}
+		if i > 0 {
+			prefix.WriteString(", ")
+		}
+		prefix.WriteString(ident)
 	}
-	colList := strings.Join(cols, ", ")
+	prefix.WriteString(") VALUES (")
+	const tail = ");\n"
 	var b strings.Builder
 	for _, r := range indices {
-		vals := make([]string, len(t.Headers))
+		if b.Len()+prefix.Len()+len(tail) > MaxExportBytes {
+			return "", ErrTableByteLimit
+		}
+		b.WriteString(prefix.String())
 		for c := range t.Headers {
 			cell := t.cell(r, c)
+			val := cell
+			quoted := false
+			size := len(cell)
 			if cell == "" {
-				vals[c] = "NULL"
-			} else if _, err := strconv.ParseFloat(strings.TrimSpace(cell), 64); err == nil {
-				vals[c] = strings.TrimSpace(cell)
+				val = "NULL"
+				size = len(val)
+			} else if trimmed := strings.TrimSpace(cell); isSQLNumber(trimmed) {
+				val = trimmed
+				size = len(val)
 			} else {
-				vals[c] = "'" + strings.ReplaceAll(cell, "'", "''") + "'"
+				quoted = true
+				size += strings.Count(cell, "'") + 2
+			}
+			if c > 0 {
+				size += len(", ")
+			}
+			if b.Len()+size+len(tail) > MaxExportBytes {
+				return "", ErrTableByteLimit
+			}
+			if c > 0 {
+				b.WriteString(", ")
+			}
+			if quoted {
+				b.WriteByte('\'')
+				b.WriteString(strings.ReplaceAll(val, "'", "''"))
+				b.WriteByte('\'')
+			} else {
+				b.WriteString(val)
 			}
 		}
-		fmt.Fprintf(&b, "INSERT INTO %s (%s) VALUES (%s);\n", safeTable, colList, strings.Join(vals, ", "))
+		b.WriteString(tail)
 	}
-	return b.String()
+	return b.String(), nil
+}
+
+func isSQLNumber(s string) bool {
+	_, err := strconv.ParseFloat(s, 64)
+	return err == nil
 }
 
 func sanitizeSQLIdent(s string) string {

@@ -35,11 +35,17 @@ func TestParseSortFilterStatsAndExports(t *testing.T) {
 	if err != nil || !strings.Contains(js, `"name": "Alice"`) {
 		t.Fatalf("ExportJSON = %q, %v", js, err)
 	}
-	md := tbl.ExportMarkdown(all[:1])
+	md, err := tbl.ExportMarkdown(all[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(md, "| id | name | score |") || !strings.Contains(md, "| 1 | Alice | 95.0 |") {
 		t.Fatalf("ExportMarkdown = %q", md)
 	}
-	sql := tbl.ExportSQL("users", all[:1])
+	sql, err := tbl.ExportSQL("users", all[:1])
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(sql, "INSERT INTO users (id, name, score) VALUES (1, 'Alice', 95.0);") {
 		t.Fatalf("ExportSQL = %q", sql)
 	}
@@ -67,5 +73,20 @@ func TestSetCellAndSerializePreservesDelimiterAndCRLF(t *testing.T) {
 	}
 	if got := reparsed.Cell(1, 2); got != "approved, fast\nready" {
 		t.Fatalf("roundtrip cell = %q", got)
+	}
+}
+
+func TestTableExportRejectsAmplifiedJSON(t *testing.T) {
+	table := &Table{
+		Headers: []string{strings.Repeat("x", 1024)},
+		Rows:    make([][]string, 20_000),
+	}
+	indices := make([]int, len(table.Rows))
+	for i := range indices {
+		indices[i] = i
+	}
+	out, err := table.ExportJSON(indices)
+	if err == nil || out != "" {
+		t.Fatalf("expanded JSON exceeds 16 MiB: returned %d bytes with error %v", len(out), err)
 	}
 }

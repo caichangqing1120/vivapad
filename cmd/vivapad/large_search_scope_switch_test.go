@@ -33,6 +33,7 @@ func TestFindAllOpenCancelsPendingLargeSearchResult(t *testing.T) {
 	job, ctx := pendingLargeScopeSearch(state)
 	defer job.cancel()
 	state.findAllOpenDocuments()
+	waitOpenSearch(t, state)
 	if state.largeSearch != nil || ctx.Err() != context.Canceled || state.largeNoticeDoc != nil {
 		t.Fatalf("scope switch kept old job: job=%v canceled=%v marker=%v", state.largeSearch, ctx.Err(), state.largeNoticeDoc)
 	}

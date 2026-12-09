@@ -18,7 +18,6 @@ import (
 	"golang.org/x/text/unicode/norm"
 	"vivapad/internal/document"
 	"vivapad/internal/largefile"
-	"vivapad/internal/regexengine"
 	"vivapad/internal/searchfiles"
 )
 
@@ -349,6 +348,7 @@ func (state *model) refreshReplacedTabs(result searchfiles.ApplyResult) error {
 }
 
 func (state *model) cancelFileSearch() uint64 {
+	state.cancelOpenSearch()
 	if state.searchCancel != nil {
 		state.searchCancel()
 		state.searchCancel = nil
@@ -639,69 +639,6 @@ func (state *model) findAllCurrent() {
 	state.notice = fmt.Sprintf("%d matches in current document", len(result.Matches))
 	if result.Truncated {
 		state.notice = "Showing first 2000 matches in current document"
-	}
-}
-
-func (state *model) findAllOpenDocuments() {
-	state.cancelLargeSearch()
-	state.clearLargeSearchNotice()
-	state.cancelFileSearch()
-	state.clearResultFocus()
-	state.resultSelected = -1
-	query := state.query.String()
-	result := searchfiles.Result{}
-	var sources []*document.Document
-	for _, doc := range state.space.Documents {
-		remaining := 2000 - len(result.Matches)
-		if remaining == 0 {
-			remaining = 1
-		}
-		var (
-			part searchfiles.Result
-			err  error
-		)
-		if doc.LargeFile() != nil {
-			part, err = searchfiles.FindLargeDocument(context.Background(), doc, query, state.searchOptions, remaining)
-			if errors.Is(err, regexengine.ErrRE2OnlySearch) {
-				result.FilesSkipped++
-				continue
-			}
-		} else {
-			part, err = searchfiles.FindDocument(doc, query, state.searchOptions, remaining)
-		}
-		if err != nil {
-			state.discardFileResults()
-			state.notice = err.Error()
-			return
-		}
-		result.FilesSearched++
-		if len(result.Matches) == 2000 {
-			if len(part.Matches) > 0 {
-				result.Truncated = true
-				break
-			}
-			continue
-		}
-		result.Matches = append(result.Matches, part.Matches...)
-		for range part.Matches {
-			sources = append(sources, doc)
-		}
-		if part.Truncated {
-			result.Truncated = true
-			break
-		}
-	}
-	state.replaceFileResults(result)
-	state.resultOffset, state.resultSelected, state.resultQuery = 0, -1, query
-	state.resultDocument, state.resultDocuments, state.resultOpenDocuments = nil, sources, true
-	state.resultsOpen, state.searchOpen, state.goToOpen = true, false, false
-	state.activeBottomDock = "results"
-	state.notice = fmt.Sprintf("%d matches in open documents", len(result.Matches))
-	if result.Truncated {
-		state.notice = "Showing first 2000 matches in open documents"
-	}
-	if result.FilesSkipped != 0 {
-		state.notice += fmt.Sprintf("; %d large files skipped; use Find All in Current Document", result.FilesSkipped)
 	}
 }
 

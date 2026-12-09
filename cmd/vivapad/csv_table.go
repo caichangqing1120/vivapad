@@ -2,8 +2,10 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -59,10 +61,14 @@ type csvTableState struct {
 	scrollRow       int
 	scrollCol       int
 	visibleRows     int
-	sigLen          int
-	sigHash         uint64
+	sourceEditor    *text.Editor
+	sourceRevision  uint64
+	sourceDelimiter rune
+	sourceNDJSON    bool
+	sourceLight     bool
+	largeSource     io.ReaderAt
 	largeRev        uint64
-	largeAnchor     largefile.LineAnchor
+	largeLines      int
 	lastFilter      string
 	table           *csvtable.Table
 	virtual         *csvtable.VirtualTable
@@ -191,38 +197,27 @@ func (state *model) syncCSVTable(doc *document.Document, st *csvTableState, lang
 		if doc.LargeFile() != nil {
 			doc.LargeFile().SetWake(state.invalidator.Invalidate)
 			prog := doc.LargeProgress()
-			rev := prog.Revision + 1
-			if st.virtual == nil || st.largeRev != rev {
-				winFn := func(firstLine, count int) ([]string, int, error) {
-					p := doc.LargeProgress()
-					if p.Lines <= 0 || firstLine > p.Lines {
-						return nil, p.Lines, nil
-					}
-					take := min(count, p.Lines-firstLine+1)
-					lines, err := doc.LargeViewportWindow(&st.largeAnchor, firstLine, take, 0, 0)
-					if err != nil {
-						return nil, p.Lines, err
-					}
-					out := make([]string, len(lines))
-					for i, l := range lines {
-						out[i] = l.Text
-					}
-					return out, p.Lines, nil
-				}
-				st.virtual, st.parseErr = csvtable.NewVirtualTable(winFn, delim, forceNDJSON)
-				st.largeRev = rev
+			var source io.ReaderAt = doc.LargeFile()
+			if overlay := doc.Overlay(); overlay != nil {
+				source = overlay
+			}
+			if st.largeSource != source || st.largeRev != prog.Revision ||
+				st.sourceDelimiter != delim || st.sourceNDJSON != forceNDJSON ||
+				(len(st.headers()) == 0 && st.largeLines != prog.Lines) {
+				st.virtual, st.parseErr = csvtable.NewVirtualTable(largeTableLineSource(doc, source), delim, forceNDJSON)
+				st.largeSource, st.largeRev, st.largeLines = source, prog.Revision, prog.Lines
+				st.sourceDelimiter, st.sourceNDJSON = delim, forceNDJSON
 				st.lastFilter = "\x00"
-			} else {
+			} else if st.virtual != nil {
 				st.virtual.RefreshTotal()
 			}
-		} else {
+		} else if !st.matchesEditor(doc) || !st.sourceLight || st.sourceDelimiter != delim || st.sourceNDJSON != forceNDJSON {
 			src := state.cachedDocText(doc)
-			sigLen, sigHash := contentSignature(src)
-			if st.virtual == nil || st.sigLen != sigLen || st.sigHash != sigHash {
-				st.virtual, st.parseErr = csvtable.NewVirtualTable(csvtable.NewStringLineSource(src), delim, forceNDJSON)
-				st.sigLen, st.sigHash = sigLen, sigHash
-				st.lastFilter = "\x00"
-			}
+			st.virtual, st.parseErr = csvtable.NewVirtualTable(csvtable.NewStringLineSource(src), delim, forceNDJSON)
+			st.sourceEditor, st.sourceRevision = doc.Editor, doc.Editor.TrackEdits()
+			st.sourceDelimiter, st.sourceNDJSON, st.sourceLight = delim, forceNDJSON, true
+			st.largeSource = nil
+			st.lastFilter = "\x00"
 		}
 		q := ""
 		if st.filter != nil {
@@ -241,9 +236,8 @@ func (state *model) syncCSVTable(doc *document.Document, st *csvTableState, lang
 	if doc.Editor == nil {
 		return
 	}
-	src := state.cachedDocText(doc)
-	sigLen, sigHash := contentSignature(src)
-	if st.table == nil || st.sigLen != sigLen || st.sigHash != sigHash {
+	if !st.matchesEditor(doc) || st.sourceLight || st.sourceDelimiter != delim || st.sourceNDJSON != forceNDJSON {
+		src := state.cachedDocText(doc)
 		if forceNDJSON || csvtable.LooksLikeNDJSON(src) {
 			tbl, _ := csvtable.ParseNDJSON(src, 50_000)
 			if tbl != nil {
@@ -254,7 +248,10 @@ func (state *model) syncCSVTable(doc *document.Document, st *csvTableState, lang
 		} else {
 			st.table, st.parseErr = csvtable.Parse(src, delim)
 		}
-		st.sigLen, st.sigHash = sigLen, sigHash
+		st.sourceEditor, st.sourceRevision = doc.Editor, doc.Editor.TrackEdits()
+		st.sourceDelimiter, st.sourceNDJSON, st.sourceLight = delim, forceNDJSON, false
+		st.editRow, st.editCol = -1, -1
+		st.cellEditor = text.NewEditor("")
 		st.lastFilter = "\x00"
 	}
 	q := ""
@@ -272,6 +269,49 @@ func (state *model) syncCSVTable(doc *document.Document, st *csvTableState, lang
 		}
 		st.lastFilter = q
 		st.scrollRow = 0
+	}
+}
+
+func (st *csvTableState) matchesEditor(doc *document.Document) bool {
+	return doc.Editor != nil && st.sourceEditor == doc.Editor && st.sourceRevision == doc.Editor.TrackEdits()
+}
+
+func largeTableLineSource(doc *document.Document, source io.ReaderAt) csvtable.LineWindowFunc {
+	return func(first, count, budget int) ([]string, int, error) {
+		p := doc.LargeProgress()
+		total := p.Lines
+		if !p.Done {
+			// The index may still be growing the last physical line.
+			total = max(0, total-1)
+		}
+		if p.Err != nil || first > total || count <= 0 {
+			return nil, total, p.Err
+		}
+		lines, err := doc.LargeWindow(first, min(count, total-first+1), 0, 0)
+		if err != nil {
+			return nil, total, err
+		}
+		out := make([]string, 0, len(lines))
+		for _, line := range lines {
+			size := line.EndOffset - line.Offset
+			if size > csvtable.MaxVirtualRecordBytes {
+				return out, total, fmt.Errorf("line %d exceeds the 1 MiB table record limit", line.Number)
+			}
+			if size+1 > int64(budget) {
+				return out, total, csvtable.ErrTableByteLimit
+			}
+			record := line.Text
+			if line.Clipped {
+				raw := make([]byte, size)
+				if _, err := io.ReadFull(io.NewSectionReader(source, line.Offset, size), raw); err != nil {
+					return out, total, fmt.Errorf("read line %d: %w", line.Number, err)
+				}
+				record = string(raw)
+			}
+			out = append(out, record)
+			budget -= int(size) + 1
+		}
+		return out, total, nil
 	}
 }
 
@@ -443,33 +483,42 @@ func (state *model) paintCSVTable(canvas *gfx.Canvas, bounds gfx.Rect, pane int,
 		state.invalidator.Invalidate()
 	}
 
-	exportTableData := func() (*csvtable.Table, []int, bool) {
+	export := func(title, ext string, format func(*csvtable.Table, []int) (string, error)) {
+		tbl, idx, truncated := st.table, st.filtered, false
+		var err error
 		if st.virtual != nil {
-			sample, trunc := st.virtual.ExportSampleTable(csvtable.MaxVirtualExportRows)
-			idx := make([]int, len(sample.Rows))
-			for i := range idx {
-				idx[i] = i
+			tbl, truncated, err = st.virtual.ExportSampleTable(csvtable.MaxVirtualExportRows)
+			if err == nil {
+				idx = make([]int, len(tbl.Rows))
+				for i := range idx {
+					idx[i] = i
+				}
 			}
-			return sample, idx, trunc
 		}
-		return st.table, st.filtered, false
-	}
-	exportResult := func(title, body, ext string, truncated bool) {
+
+		var body string
+		if err == nil {
+			body, err = format(tbl, idx)
+		}
+		if err != nil {
+			msg := state.tr("Export failed: ", "导出失败：") + err.Error()
+			state.notice = msg
+			state.showToast(msg)
+			state.invalidator.Invalidate()
+			return
+		}
+
 		created := state.space.NewDocument()
-		if title != "" {
-			created.Name = title
-		}
+		created.Name = title
 		if body != "" {
 			created.Editor.Insert(body)
 			created.Editor.ClearHistory()
 		}
-		if ext != "" {
-			state.languages[created] = ext
-		}
+		state.languages[created] = ext
 		state.showInActivePane(created)
 		msg := state.tr("Exported table to new tab", "已将表格数据导出至新标签页")
 		if truncated {
-			msg = fmt.Sprintf(state.tr("Exported first %d streaming rows to new tab", "已将前 %d 行流式数据导出至新标签页"), csvtable.MaxVirtualExportRows)
+			msg = fmt.Sprintf(state.tr("Exported first %d streaming rows to new tab (partial export)", "已将前 %d 行流式数据导出至新标签页（部分导出）"), len(idx))
 		}
 		state.notice = msg
 		state.showToast(msg)
@@ -477,22 +526,16 @@ func (state *model) paintCSVTable(canvas *gfx.Canvas, bounds gfx.Rect, pane int,
 	}
 
 	if state.settingsButton(canvas, csvExportJSONID, jsonRect, jsonLabel, false) && len(cols) > 0 {
-		if tbl, idx, trunc := exportTableData(); tbl != nil {
-			if out, err := tbl.ExportJSON(idx); err == nil {
-				exportResult("export.json", out, ".json", trunc)
-			}
-		}
+		export("export.json", ".json", (*csvtable.Table).ExportJSON)
 	}
 	if state.settingsButton(canvas, csvExportMDID, mdRect, mdLabel, false) && len(cols) > 0 {
-		if tbl, idx, trunc := exportTableData(); tbl != nil {
-			exportResult("export.md", tbl.ExportMarkdown(idx), ".md", trunc)
-		}
+		export("export.md", ".md", (*csvtable.Table).ExportMarkdown)
 	}
 	if state.settingsButton(canvas, csvExportSQLID, sqlRect, sqlLabel, false) && len(cols) > 0 {
-		if tbl, idx, trunc := exportTableData(); tbl != nil {
-			base := strings.TrimSuffix(filepath.Base(doc.Name), filepath.Ext(doc.Name))
-			exportResult("export.sql", tbl.ExportSQL(base, idx), ".sql", trunc)
-		}
+		base := strings.TrimSuffix(filepath.Base(doc.Name), filepath.Ext(doc.Name))
+		export("export.sql", ".sql", func(tbl *csvtable.Table, idx []int) (string, error) {
+			return tbl.ExportSQL(base, idx)
+		})
 	}
 	if state.settingsButton(canvas, csvCloseTableID, backRect, backLabel, false) {
 		st.open = false
@@ -536,11 +579,17 @@ func (state *model) paintCSVTable(canvas *gfx.Canvas, bounds gfx.Rect, pane int,
 	}
 	cellInW := max(60, applyRect.X-(coordBox.X+coordBox.Width+8)-8)
 	cellInRect := gfx.Rect{X: coordBox.X + coordBox.Width + 8, Y: formulaRect.Y + 4, Width: cellInW, Height: 26}
+	cellValue := st.cellEditor.String()
+	cellDisplay := ""
+	if canvas.Focused() != csvCellInputID {
+		cellDisplay = canvas.FitLine(cellValue, theme.Metrics.FontSizeM, gfx.WeightRegular, max(0, cellInW-2*theme.Metrics.TextInsetX()))
+	}
 	components.PaintInput(canvas, theme, cellInRect, components.InputSnapshot{
 		ID:              csvCellInputID,
 		Label:           state.tr("Cell value", "单元格内容"),
 		Placeholder:     placeholder,
-		Value:           st.cellEditor.String(),
+		Value:           cellValue,
+		DisplayValue:    cellDisplay,
 		PlatformEditing: canvas.Focused() == csvCellInputID,
 	})
 	if state.settingsButton(canvas, csvCellApplyID, applyRect, applyLabel, canEditCell) && canEditCell {
@@ -627,8 +676,9 @@ func (state *model) paintCSVTable(canvas *gfx.Canvas, bounds gfx.Rect, pane int,
 	st.scrollRow = min(st.scrollRow, max(0, activeRows-st.visibleRows))
 
 	var virtWindow []csvtable.VirtualRow
+	var windowErr error
 	if isVirt {
-		virtWindow, _ = st.virtual.Window(st.scrollRow, st.visibleRows)
+		virtWindow, windowErr = st.virtual.Window(st.scrollRow, st.visibleRows)
 	}
 
 	canvas.Clip(bodyRect)
@@ -682,7 +732,15 @@ func (state *model) paintCSVTable(canvas *gfx.Canvas, bounds gfx.Rect, pane int,
 				tint.Alpha *= 0.35
 				canvas.Fill(cellRect, tint)
 			}
-			canvas.Label(canvas.FitLine(val, 11, gfx.WeightRegular, cellRect.Width-14), cellRect.Inset(gfx.Insets{Left: 8, Right: 6}), gfx.TextStyle{Size: 11, Color: palette.text, Mono: true})
+			preview := val
+			if isVirt && len(preview) > largefile.MaxLineBytes {
+				end := largefile.MaxLineBytes
+				for end > 0 && !utf8.RuneStart(preview[end]) {
+					end--
+				}
+				preview = preview[:end] + "…"
+			}
+			canvas.Label(canvas.FitLine(preview, 11, gfx.WeightRegular, cellRect.Width-14), cellRect.Inset(gfx.Insets{Left: 8, Right: 6}), gfx.TextStyle{Size: 11, Color: palette.text, Mono: true})
 			divCol := surface.divider
 			divW := float32(1)
 			if rc.pinned {
@@ -691,7 +749,7 @@ func (state *model) paintCSVTable(canvas *gfx.Canvas, bounds gfx.Rect, pane int,
 			}
 			canvas.Fill(gfx.Rect{X: rc.x + rc.width - divW, Y: rowRect.Y, Width: divW, Height: rowH}, divCol)
 			cellHitID := csvCellScope.At(rowPos*max(1, len(cols)) + colIdx)
-			canvas.HitWithOptions(cellHitID, cellRect, fmt.Sprintf("R%dC%d %s", srcRow+1, colIdx+1, val), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
+			canvas.HitWithOptions(cellHitID, cellRect, fmt.Sprintf("R%dC%d %s", srcRow+1, colIdx+1, preview), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
 			if canvas.Clicked(cellHitID) {
 				st.selectedRow = rowPos
 				st.selectedCol = colIdx
@@ -713,8 +771,10 @@ func (state *model) paintCSVTable(canvas *gfx.Canvas, bounds gfx.Rect, pane int,
 	summary := fmt.Sprintf(state.tr("%d / %d rows · %d columns", "共 %d / %d 行 · %d 列"), activeRows, st.totalRowCount(), len(cols))
 	if isVirt {
 		summary += state.tr(" · Streaming Virtual Mode", " · 流式虚拟引擎")
-		if st.virtual.FilterPartial {
-			summary += state.tr(" (first 100k rows scanned)", "（已流式扫描前 10 万行）")
+		if windowErr != nil {
+			summary = state.tr("Cannot show all rows: ", "无法显示全部行：") + windowErr.Error()
+		} else if st.virtual.FilterPartial {
+			summary += state.tr(" (partial filter results)", "（筛选结果不完整）")
 		}
 	} else if st.selectedCol >= 0 && st.selectedCol < len(cols) {
 		cs := st.table.ColumnStats(st.filtered, st.selectedCol)

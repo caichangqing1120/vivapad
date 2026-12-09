@@ -183,6 +183,7 @@ type modelSearchReplaceState struct {
 	resultReturnToEditor          bool
 	searchCancel                  context.CancelFunc
 	searchReplies                 fileSearchMailbox
+	openSearch                    *openSearchJob
 	postBrowserResult             func(func())
 	searchMenuOffset              int
 	searchMenuVisible             int

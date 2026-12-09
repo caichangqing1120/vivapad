@@ -325,8 +325,18 @@ func FindDocument(doc *document.Document, query string, search document.SearchOp
 	if maxMatches <= 0 {
 		maxMatches = 2000
 	}
-	ctx := context.Background()
 	source := document.SearchSource{Path: doc.Path, Text: doc.Editor.CommittedString(), DiskDigest: doc.DiskDigest(), Encoding: doc.Encoding()}
+	return FindSource(context.Background(), source, query, search, maxMatches)
+}
+
+// FindSource searches an immutable UI-captured document without accessing its editor.
+func FindSource(ctx context.Context, source document.SearchSource, query string, search document.SearchOptions, maxMatches int) (Result, error) {
+	if query == "" {
+		return Result{}, fmt.Errorf("enter text to find in an open document")
+	}
+	if maxMatches <= 0 {
+		maxMatches = 2000
+	}
 	spans, truncated, err := document.MatchesInTextWithLimit(ctx, source.Text, query, search, maxMatches)
 	if err != nil {
 		return Result{}, err

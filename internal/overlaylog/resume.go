@@ -3,6 +3,7 @@ package overlaylog
 import (
 	"errors"
 	"os"
+	"path/filepath"
 )
 
 // ReadHeader reads only the bounded journal header, never its edit payload.
@@ -86,6 +87,19 @@ func (w *Writer) Reset(fp Fingerprint) error {
 	w.size = int64(len(header))
 	w.deferredHeader = header
 	return nil
+}
+
+// AfterSave returns the writer for the adopted base. A path change must
+// acquire the new journal before retiring the only recovery copy of the edits.
+func (w *Writer) AfterSave(fp Fingerprint) (*Writer, error) {
+	if fp.Path == w.basePath {
+		return w, w.Reset(fp)
+	}
+	next, err := Create(LogPath(filepath.Dir(w.path), fp.Path), fp)
+	if err != nil {
+		return w, err
+	}
+	return next, w.Remove()
 }
 
 // CheckAvailable probes exclusion without replaying, trimming or deleting data.

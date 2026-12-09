@@ -10,7 +10,7 @@ func TestVirtualTableCSVViewportPagingZeroFullScan(t *testing.T) {
 	const totalDataRows = 200_000
 	windowCalls := 0
 	linesRead := 0
-	mockWindow := func(firstLine, count int) ([]string, int, error) {
+	mockWindow := func(firstLine, count, _ int) ([]string, int, error) {
 		windowCalls++
 		totalLines := totalDataRows + 2 // header + 200k rows + trailing empty line
 		if firstLine > totalLines || count <= 0 {
