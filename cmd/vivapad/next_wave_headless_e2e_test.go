@@ -93,6 +93,7 @@ func TestNextWaveAllTiersHeadlessE2E(t *testing.T) {
 
 		st.query = text.NewEditor("ERROR")
 		st.command("Find All in Open Documents")
+		waitOpenSearch(t, st)
 		st.invalidator.Invalidate()
 		if err := drv.Pump(); err != nil {
 			t.Fatal(err)

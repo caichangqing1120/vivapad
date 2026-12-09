@@ -44,6 +44,13 @@ func (state *model) handleKey(event gfx.KeyEvent) gfx.EventResult {
 		return gfx.EventResult{}
 	}
 	menuActive := state.menuOpen >= 0 || state.menuOverflowOpen || state.winAppMenuOpen
+	if !menuActive && event.Key == gfx.KeyEscape && state.openSearch != nil {
+		if !event.Release {
+			state.cancelOpenSearch()
+			state.notice = "Search canceled"
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
 	if !menuActive && event.Key == gfx.KeyEscape && state.largeSearch != nil {
 		if event.Release {
 			return gfx.EventResult{Handled: true}

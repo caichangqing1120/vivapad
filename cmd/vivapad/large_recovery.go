@@ -43,18 +43,21 @@ func (state *model) bindOverlayJournal(doc *document.Document, o *largefile.Obse
 	o.SetSavedObserver(func() {
 		// Called by the save worker, after Rebase. Sampling therefore never happens
 		// in an edit callback or on the painting thread.
-		fp, err := o.Fingerprint()
-		if err != nil {
-			j.setFailure(err)
-			return
-		}
-		j.saved(fp)
+		j.saved(o.Fingerprint())
 	})
 }
 
 func (state *model) enableOverlayJournal(doc *document.Document) error {
 	if doc.OverlayEditing() {
 		return nil
+	}
+	if journal := state.overlayJournals[doc]; journal != nil {
+		select {
+		case <-journal.done:
+			delete(state.overlayJournals, doc)
+		default:
+			return fmt.Errorf("previous recovery journal is still closing")
+		}
 	}
 	// Models embedded without session storage still need a real recovery home.
 	// Native startup refuses editing if session storage is unavailable. This

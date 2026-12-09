@@ -91,82 +91,89 @@ func (r *Runner) Invoke(ctx context.Context, ext LoadedExtension, cmdSpec Comman
 	cmd.Env = whitelistedEnv(ext.Manifest.Runtime.Env)
 	configureProcessGroup(cmd)
 
+	reqLine, err := json.Marshal(req)
+	if err != nil {
+		return InvokeResult{}, "", err
+	}
+	reqLine = append(reqLine, '\n')
+	if err := runCtx.Err(); err != nil {
+		return InvokeResult{}, "", invocationContextError(err)
+	}
+
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return InvokeResult{}, "", err
 	}
+	defer stdin.Close()
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return InvokeResult{}, "", err
 	}
+	defer stdout.Close()
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		return InvokeResult{}, "", err
 	}
+	defer stderr.Close()
 
 	handle, err := startProcess(cmd)
 	if err != nil {
 		return InvokeResult{}, "", err
 	}
+	defer cleanupProcessHandle(handle)
 
-	reqLine, err := json.Marshal(req)
-	if err != nil {
-		killProcessTree(handle)
-		_ = cmd.Wait()
-		return InvokeResult{}, "", err
-	}
-	reqLine = append(reqLine, '\n')
+	stdinDone := make(chan struct{})
 	go func() {
 		_, _ = stdin.Write(reqLine)
 		_ = stdin.Close()
+		close(stdinDone)
 	}()
+	defer func() { <-stdinDone }() // Wait closes stdin even if the child stopped reading it.
 
-	type readOut struct {
-		line     []byte
-		overflow bool
-		err      error
-	}
-	outCh := make(chan readOut, 1)
 	errTail := &tailWriter{limit: MaxStderrBytes}
 	errDone := make(chan struct{})
 	go func() {
 		_, _ = io.Copy(errTail, stderr)
 		close(errDone)
 	}()
-	go func() {
-		line, overflow, rerr := readBoundedLine(stdout, maxOutputBytes)
-		outCh <- readOut{line: line, overflow: overflow, err: rerr}
-	}()
 
-	var outRes readOut
-	select {
-	case <-runCtx.Done():
+	var line []byte
+	var readErr error
+	overflow := make(chan struct{})
+	stopped := make(chan struct{})
+	waitDone := make(chan error, 1)
+	go func() {
+		var exceeded bool
+		line, exceeded, readErr = readBoundedOutput(stdout, maxOutputBytes)
+		if exceeded {
+			close(overflow)
+			<-stopped // Kill the tree before reaping its leader on overflow.
+		}
+		<-errDone
+		waitDone <- cmd.Wait() // Wait closes both output pipes, so drain them first.
+	}()
+	stop := func() {
 		killProcessTree(handle)
 		_ = stdout.Close()
 		_ = stderr.Close()
-		<-outCh
-		<-errDone
-		_ = cmd.Wait()
-		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			return InvokeResult{}, errTail.String(), ErrTimedOut
-		}
-		return InvokeResult{}, errTail.String(), runCtx.Err()
-	case outRes = <-outCh:
+		close(stopped)
+		<-waitDone
 	}
-
-	if outRes.overflow {
-		killProcessTree(handle)
-		_ = stdout.Close()
-		<-errDone
-		_ = cmd.Wait()
+	var waitErr error
+	select {
+	case <-runCtx.Done():
+		stop()
+		return InvokeResult{}, errTail.String(), invocationContextError(runCtx.Err())
+	case <-overflow:
+		stop()
 		return InvokeResult{}, errTail.String(), ErrOutputTooBig
+	case waitErr = <-waitDone:
+		if err := runCtx.Err(); err != nil {
+			return InvokeResult{}, errTail.String(), invocationContextError(err)
+		}
 	}
 
-	<-errDone
-	waitErr := cmd.Wait()
-	cleanupProcessHandle(handle)
-
-	if len(outRes.line) == 0 {
+	if len(line) == 0 {
 		if waitErr != nil {
 			msg := strings.TrimSpace(errTail.String())
 			if msg != "" {
@@ -174,14 +181,16 @@ func (r *Runner) Invoke(ctx context.Context, ext LoadedExtension, cmdSpec Comman
 			}
 			return InvokeResult{}, "", fmt.Errorf("extension failed: %w", waitErr)
 		}
-		if outRes.err != nil {
-			return InvokeResult{}, errTail.String(), outRes.err
-		}
+	}
+	if readErr != nil {
+		return InvokeResult{}, errTail.String(), readErr
+	}
+	if len(line) == 0 {
 		return InvokeResult{}, errTail.String(), errors.New("extension produced empty output")
 	}
 
 	var result InvokeResult
-	if err := json.Unmarshal(outRes.line, &result); err != nil {
+	if err := json.Unmarshal(line, &result); err != nil {
 		return InvokeResult{}, errTail.String(), fmt.Errorf("invalid extension JSON response: %w", err)
 	}
 	if result.ID != "" && req.ID != "" && result.ID != req.ID {
@@ -193,7 +202,14 @@ func (r *Runner) Invoke(ctx context.Context, ext LoadedExtension, cmdSpec Comman
 	return result, errTail.String(), nil
 }
 
-func readBoundedLine(r io.Reader, limit int) ([]byte, bool, error) {
+func invocationContextError(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return ErrTimedOut
+	}
+	return err
+}
+
+func readBoundedOutput(r io.Reader, limit int) ([]byte, bool, error) {
 	reader := bufio.NewReaderSize(r, 16<<10)
 	var buf []byte
 	for {
@@ -203,7 +219,11 @@ func readBoundedLine(r io.Reader, limit int) ([]byte, bool, error) {
 		}
 		buf = append(buf, chunk...)
 		if err == nil {
-			return buf, false, nil
+			// Keep the first frame, but count and drain all subsequent stdout.
+			_, err = io.CopyN(io.Discard, reader, int64(limit-len(buf))+1)
+			if err == nil {
+				return nil, true, nil
+			}
 		}
 		if !errors.Is(err, bufio.ErrBufferFull) {
 			if errors.Is(err, io.EOF) {

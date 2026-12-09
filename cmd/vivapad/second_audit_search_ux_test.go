@@ -49,6 +49,7 @@ func TestFindAllOpenStreamsLargeFilesAndDisclosesUnsupportedCrossLinePCRESkips(t
 	}
 	defer driver.Close()
 	state.findAllOpenDocuments()
+	waitOpenSearch(t, state)
 	state.invalidator.Invalidate()
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
@@ -61,6 +62,7 @@ func TestFindAllOpenStreamsLargeFilesAndDisclosesUnsupportedCrossLinePCRESkips(t
 	state.searchOptions.Regex = true
 	state.query = text.NewEditor(`(?s)alpha\nbeta(?=x)`)
 	state.findAllOpenDocuments()
+	waitOpenSearch(t, state)
 	state.invalidator.Invalidate()
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)

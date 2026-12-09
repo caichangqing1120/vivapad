@@ -42,12 +42,13 @@ func (state *model) setOverlayDetailsExpanded(expanded bool) {
 }
 
 type overlaySaveJob struct {
-	doc        *document.Document
-	work       *document.OverlaySave
-	cancel     context.CancelFunc
-	done       chan struct{}
-	closeAfter bool
-	saveAll    bool
+	doc         *document.Document
+	work        *document.OverlaySave
+	cancel      context.CancelFunc
+	done        chan struct{}
+	closeAfter  bool
+	saveAll     bool
+	recoveryErr error
 }
 
 func (state *model) overlayModal() bool {
@@ -153,7 +154,11 @@ func (state *model) startOverlaySaveAs(doc *document.Document, targetPath string
 		state.notice = document.ErrLargeFileReadOnly.Error()
 		return
 	}
-	work, err := doc.BeginOverlaySaveAs(targetPath)
+	absolute, ok := state.saveDestination(doc, targetPath, true)
+	if !ok {
+		return
+	}
+	work, err := doc.BeginOverlaySaveAs(absolute)
 	if err != nil {
 		state.notice = err.Error()
 		return
@@ -166,8 +171,21 @@ func (state *model) startOverlaySaveAs(doc *document.Document, targetPath string
 	state.largeSave = job
 	state.notice = state.tr("Saving large file as...", "正在另存为大文件…")
 	wake := state.invalidator.Invalidate
+	journal := state.overlayJournals[doc]
+	pathChanged := absolute != doc.Path
 	crashguard.Go(func() {
-		work.Run(ctx)
+		if err := work.Run(ctx); err == nil && pathChanged && journal != nil {
+			// A committed save must finish even if recovery storage is stuck.
+			recoveryCtx, recoveryCancel := context.WithTimeout(ctx, overlayShutdownTimeout)
+			defer recoveryCancel()
+			if job.recoveryErr = journal.flush(recoveryCtx); job.recoveryErr != nil {
+				journal.stop()
+				select {
+				case <-journal.done:
+				case <-recoveryCtx.Done():
+				}
+			}
+		}
 		close(job.done)
 		wake()
 	})
@@ -223,6 +241,26 @@ func (state *model) consumeOverlaySave() {
 		delete(state.largeViews, job.doc)
 		job.doc.LargeFile().SetWake(state.invalidator.Invalidate)
 		state.discardFileResults()
+		if job.recoveryErr != nil {
+			journal := state.overlayJournals[job.doc]
+			select {
+			case <-journal.done:
+				delete(state.overlayJournals, job.doc)
+			default:
+				// Retain shutdown ownership until the blocked write releases its locks.
+			}
+			if overlay := job.doc.Overlay(); overlay != nil {
+				overlay.SetObserver(nil)
+				overlay.SetSavedObserver(nil)
+			}
+			job.doc.DisableCleanOverlay()
+			state.notice = state.tr("File saved; editing disabled because recovery is unavailable: ", "文件已保存；恢复不可用，已停用编辑：") + job.recoveryErr.Error()
+			state.showToast(state.notice)
+			state.rememberRecent(job.doc)
+			state.requestEditorCommandFocus()
+			state.invalidator.Invalidate()
+			return
+		}
 		state.notice = state.tr("Saved ", "已保存 ") + job.doc.Name + state.tr("; save cannot be undone", "；无法撤销保存")
 		state.showToast(state.notice)
 		state.rememberRecent(job.doc)

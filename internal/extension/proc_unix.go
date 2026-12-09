@@ -5,10 +5,7 @@ package extension
 import (
 	"os/exec"
 	"syscall"
-	"time"
 )
-
-var killGracePeriod = 1 * time.Second
 
 type processHandle struct {
 	pgid int
@@ -26,18 +23,9 @@ func startProcess(cmd *exec.Cmd) (processHandle, error) {
 }
 
 func killProcessTree(h processHandle) {
-	if h.pgid <= 0 {
-		return
+	if h.pgid > 0 {
+		_ = syscall.Kill(-h.pgid, syscall.SIGKILL)
 	}
-	_ = syscall.Kill(-h.pgid, syscall.SIGTERM)
-	deadline := time.Now().Add(killGracePeriod)
-	for time.Now().Before(deadline) {
-		if err := syscall.Kill(-h.pgid, 0); err != nil {
-			return
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	_ = syscall.Kill(-h.pgid, syscall.SIGKILL)
 }
 
 func cleanupProcessHandle(processHandle) {}

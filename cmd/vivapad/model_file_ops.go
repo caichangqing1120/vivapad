@@ -232,24 +232,8 @@ func (state *model) save(index int, saveAs bool) bool {
 		}
 		path = chosen
 	}
-	absolute, err := document.CanonicalSavePath(path)
-	if err != nil {
-		state.notice = err.Error()
+	if _, ok := state.saveDestination(doc, path, choosingPath); !ok {
 		return false
-	}
-	if state.isPrivateDataPath(absolute) {
-		state.notice = "Save destination is an internal VivaPad data file"
-		return false
-	}
-	var target os.FileInfo
-	if choosingPath {
-		target, _ = os.Stat(absolute)
-	}
-	for _, other := range state.space.Documents {
-		if other != doc && other.Path != "" && destinationMatchesFile(absolute, target, other.Path) {
-			state.notice = "This file is already open in another tab"
-			return false
-		}
 	}
 	authorize := state.authorizeSave
 	if authorize == nil {
@@ -276,6 +260,37 @@ func (state *model) save(index int, saveAs bool) bool {
 	state.stopMonitorAfterPathChange(doc)
 	state.rememberRecent(doc)
 	return true
+}
+
+func (state *model) saveDestination(doc *document.Document, path string, choosingPath bool) (string, bool) {
+	absolute, err := document.CanonicalSavePath(path)
+	if err != nil {
+		state.notice = err.Error()
+		return "", false
+	}
+	if state.isPrivateDataPath(absolute) {
+		state.notice = "Save destination is an internal VivaPad data file"
+		return "", false
+	}
+	var target os.FileInfo
+	if choosingPath {
+		target, _ = os.Stat(absolute)
+	}
+	// The streaming saver replaces its base when both names identify one inode.
+	// A distinct hard link would therefore write the source instead of the selected path.
+	if doc.LargeFile() != nil && absolute != doc.Path && destinationMatchesFile(absolute, target, doc.Path) {
+		if source, err := document.CanonicalSavePath(doc.Path); err != nil || source != absolute {
+			state.notice = state.tr("Save destination is another name for this document; choose another path", "保存目标与当前文档指向同一文件；请选择其他路径")
+			return "", false
+		}
+	}
+	for _, other := range state.space.Documents {
+		if other != doc && other.Path != "" && destinationMatchesFile(absolute, target, other.Path) {
+			state.notice = "This file is already open in another tab"
+			return "", false
+		}
+	}
+	return absolute, true
 }
 
 func (state *model) saveCopy(index int) bool {

@@ -16,7 +16,11 @@ const (
 	DefaultMaxLines = 5000
 	HardMaxLines    = 20000
 	maxPreviewBytes = 2048
+	MaxLineBytes    = 1 << 20
+	MaxExportBytes  = 16 << 20
 )
+
+var ErrLineTooLarge = errors.New("log line exceeds the 1 MiB safety limit")
 
 // Options controls streaming log line filtering.
 type Options struct {
@@ -31,6 +35,7 @@ type Options struct {
 type Match struct {
 	Line   int
 	Offset int64
+	End    int64
 	Text   string
 	Level  Level
 }
@@ -85,7 +90,10 @@ func FilterReader(ctx context.Context, r io.Reader, opts Options) (Result, error
 				return res, err
 			}
 		}
-		chunk, err := reader.ReadBytes('\n')
+		chunk, err := readLine(ctx, reader)
+		if errors.Is(err, ErrLineTooLarge) {
+			return res, err
+		}
 		if len(chunk) > 0 {
 			lineNo++
 			lineStart := offset
@@ -102,6 +110,7 @@ func FilterReader(ctx context.Context, r io.Reader, opts Options) (Result, error
 				res.Matches = append(res.Matches, Match{
 					Line:   lineNo,
 					Offset: lineStart,
+					End:    lineStart + int64(len(raw)),
 					Text:   clipUTF8(raw, maxPreviewBytes),
 					Level:  DetectLevel(raw),
 				})
@@ -116,6 +125,62 @@ func FilterReader(ctx context.Context, r io.Reader, opts Options) (Result, error
 	}
 	res.TotalScanned = lineNo
 	return res, nil
+}
+
+func readLine(ctx context.Context, reader *bufio.Reader) ([]byte, error) {
+	var line []byte
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		part, err := reader.ReadSlice('\n')
+		if len(part) > MaxLineBytes+2-len(line) {
+			return nil, ErrLineTooLarge
+		}
+		line = append(line, part...)
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			length := len(line)
+			if length > 0 && line[length-1] == '\n' {
+				length--
+			}
+			if length > 0 && line[length-1] == '\r' {
+				length--
+			}
+			if length > MaxLineBytes {
+				return nil, ErrLineTooLarge
+			}
+			return line, err
+		}
+	}
+}
+
+// ExportLines rereads complete records; Match.Text is only a display preview.
+func ExportLines(ctx context.Context, source io.ReaderAt, matches []Match) (string, error) {
+	total := int64(max(0, len(matches)-1))
+	for _, match := range matches {
+		length := match.End - match.Offset
+		if match.Offset < 0 || length < 0 || length > MaxLineBytes {
+			return "", ErrLineTooLarge
+		}
+		total += length
+		if total > MaxExportBytes {
+			return "", errors.New("filtered export exceeds the 16 MiB safety limit")
+		}
+	}
+	var out strings.Builder
+	out.Grow(int(total))
+	for i, match := range matches {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if i > 0 {
+			out.WriteByte('\n')
+		}
+		if _, err := io.CopyN(&out, io.NewSectionReader(source, match.Offset, match.End-match.Offset), match.End-match.Offset); err != nil {
+			return "", err
+		}
+	}
+	return out.String(), nil
 }
 
 // FilterString filters an in-memory text buffer.

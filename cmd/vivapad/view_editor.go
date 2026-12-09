@@ -186,6 +186,8 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 		state.cancelDocumentComposition(doc)
 	}
 	theme := state.editorTheme()
+	// ScrollArea uses Border for the thumb; Input and Ring keep the editor borderless.
+	theme.Border = palette.muted
 	fontSize := state.paneFontSize(pane)
 	theme.Metrics.RadiusControl, theme.Metrics.FontSizeM = 0, float32(fontSize)
 	value := state.cachedDocText(doc)

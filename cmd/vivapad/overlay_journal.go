@@ -19,6 +19,7 @@ const overlayShutdownTimeout = 3 * time.Second
 type overlayJournalMessage struct {
 	record  *overlaylog.Record
 	base    *overlaylog.Fingerprint
+	baseErr error
 	barrier chan error
 }
 
@@ -66,8 +67,8 @@ func (j *overlayJournal) enqueue(m overlayJournalMessage) bool {
 	return true
 }
 func (j *overlayJournal) edit(rec overlaylog.Record) { j.enqueue(overlayJournalMessage{record: &rec}) }
-func (j *overlayJournal) saved(fp overlaylog.Fingerprint) {
-	j.enqueue(overlayJournalMessage{base: &fp})
+func (j *overlayJournal) saved(fp overlaylog.Fingerprint, err error) {
+	j.enqueue(overlayJournalMessage{base: &fp, baseErr: err})
 }
 func (j *overlayJournal) flush(ctx context.Context) error {
 	reply := make(chan error, 1)
@@ -160,8 +161,15 @@ func (j *overlayJournal) run() {
 			}
 			// On failure keep draining so saving and exit remain usable. The document
 			// is explicitly marked recovery-unavailable until a successful saved reset.
+		case m.baseErr != nil:
+			j.setFailure(m.baseErr)
 		case m.base != nil:
-			j.setFailure(j.writer.Reset(*m.base))
+			next, err := j.writer.AfterSave(*m.base)
+			if next != j.writer {
+				j.writer = next
+				j.appendBatch = next.AppendBatch
+			}
+			j.setFailure(err)
 		case m.barrier != nil:
 			m.barrier <- j.failure()
 		}

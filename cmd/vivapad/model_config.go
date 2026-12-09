@@ -158,6 +158,7 @@ func (state *model) handleWake() {
 	state.consumePaletteIndex()
 	state.consumeBatchJob()
 	state.consumeFileSearch()
+	state.consumeOpenSearch()
 	state.consumeLargeSearch()
 	state.consumeLogFilter()
 	state.consumeTimeSlice()
