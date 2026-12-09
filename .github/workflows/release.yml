@@ -171,7 +171,7 @@ jobs:
             fi
             go tool viva package -C build/release/config --target windows --arch "$BUILD_ARCH" \
               --format "$win_formats" --program build/release/vivapad.exe -o build/release/packages
-            unzip -t build/release/packages/*.zip
+            7z t build/release/packages/*.zip
           else
             go tool viva package -C build/release/config --target linux --arch "$BUILD_ARCH" \
               --format deb,tar.gz --program build/release/vivapad -o build/release/packages

@@ -89,7 +89,7 @@ jobs:
               mv build/packages/vivapad-0.1.0-windows-amd64-setup.exe "build/packages/vivapad-$preview_version-windows-amd64-setup.exe"
               mv build/packages/vivapad-0.1.0-windows-amd64.zip "build/packages/vivapad-$preview_version-windows-amd64.zip"
               test -s "build/packages/vivapad-$preview_version-windows-amd64-setup.exe"
-              unzip -t build/packages/*.zip
+              7z t build/packages/*.zip
               ;;
             Linux)
               target=linux
