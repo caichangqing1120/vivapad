@@ -87,7 +87,10 @@
   ```
 - **macOS（Homebrew Cask）**：
   ```sh
-  brew install --cask https://github.com/caichangqing1120/vivapad/releases/latest/download/vivapad.rb
+  mkdir -p "$(brew --repository)/Library/Taps/caichangqing1120/homebrew-local/Casks" && \
+    curl -fsSL https://github.com/caichangqing1120/vivapad/releases/latest/download/vivapad.rb \
+      -o "$(brew --repository)/Library/Taps/caichangqing1120/homebrew-local/Casks/vivapad.rb" && \
+    brew install --cask caichangqing1120/local/vivapad
   ```
 - **Windows（支持 x64 & ARM64，PowerShell 一行安装 / Scoop）**：
   ```powershell

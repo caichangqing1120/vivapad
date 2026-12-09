@@ -193,11 +193,22 @@ test('parseCliArgs and generateManifests support --cnb-repo and dual-source GitH
 
     assert.match(outputs['install.sh'], /CNB_REPO="mirror-org\/vivapad"/);
     assert.match(outputs['install.sh'], /https:\/\/github\.com\/\$\{REPO\}\/releases\/download\/v\$\{VERSION\}/);
+    assert.match(outputs['install.sh'], /GITHUB_BASE_URL="\$\{GITHUB_BASE_URL%\/\}"/);
     assert.match(outputs['install.sh'], /https:\/\/cnb\.cool\/\$\{CNB_REPO\}\/-\/releases\/download\/v\$\{VERSION\}/);
+    assert.match(outputs['install.sh'], /CNB_BASE_URL="\$\{CNB_BASE_URL%\/\}"/);
     assert.match(outputs['install.sh'], /VIVAPAD_DOWNLOAD_SOURCE:-github/);
+    assert.match(outputs['install.sh'], /tr -d '\[:space:\]'/);
+    assert.match(outputs['install.sh'], /--connect-timeout 15 --speed-limit 1024 --speed-time 20/);
+    assert.match(outputs['install.sh'], /Tip: Add \$BIN_DIR to your PATH: export PATH=\\"\$BIN_DIR:\\\$PATH\\"/);
     assert.match(outputs['install.sh'], /Falling back to \$\{FALLBACK_NAME\} mirror/);
     assert.match(outputs['install.sh'], /failed to download and verify \$\{asset\} from both/);
 
+    assert.match(outputs['install.ps1'], /\$ProgressPreference = 'SilentlyContinue'/);
+    assert.match(
+      outputs['install.ps1'],
+      /\[Net\.ServicePointManager\]::SecurityProtocol = \[Net\.ServicePointManager\]::SecurityProtocol -bor \[Net\.SecurityProtocolType\]::Tls12/,
+    );
+    assert.match(outputs['install.ps1'], /Invoke-WebRequest -Uri \$SourceUrl -OutFile \$ZipPath -UseBasicParsing -TimeoutSec 120/);
     assert.match(outputs['install.ps1'], /\$CnbRepo = 'mirror-org\/vivapad'/);
     assert.match(outputs['install.ps1'], /https:\/\/github\.com\/\$Repo\/releases\/download\/v\$Version/);
     assert.match(outputs['install.ps1'], /https:\/\/cnb\.cool\/\$CnbRepo\/-\/releases\/download\/v\$Version/);
@@ -263,10 +274,12 @@ test('install.sh executes end-to-end dual-source fallback (github->cnb, cnb->git
   let githubMode = 'ok';
   let cnbMode = 'ok';
   const hitOrder = [];
+  const requestedUrls = [];
 
   const makeServer = (name, getMode) =>
     http.createServer((req, res) => {
       hitOrder.push(name);
+      requestedUrls.push(req.url);
       const mode = getMode();
       if (mode === 'error') {
         res.writeHead(502, { 'Content-Type': 'text/plain' });
@@ -370,4 +383,40 @@ test('install.sh executes end-to-end dual-source fallback (github->cnb, cnb->git
   assert.deepEqual(hitOrder, ['cnb', 'github']);
   assert.match(case4.result.stderr, /failed to download and verify .* from both CNB and GitHub/);
   assert.ok(!fs.existsSync(path.join(case4.homeDir, '.local', 'bin', 'vp')));
+
+  // 5. Trims whitespace/CRLF in VIVAPAD_DOWNLOAD_SOURCE, strips trailing '/' from base URLs, and prints PATH tip only when missing
+  hitOrder.length = 0;
+  requestedUrls.length = 0;
+  githubMode = 'ok';
+  cnbMode = 'ok';
+  const case5 = await runInstaller(
+    {
+      VIVAPAD_DOWNLOAD_SOURCE: '  CNB\r\n ',
+      VIVAPAD_CNB_BASE_URL: `${cnbBase}/`,
+      VIVAPAD_GITHUB_BASE_URL: `${ghBase}/`,
+    },
+    'trim-env-and-path-tip',
+  );
+  assert.equal(case5.result.status, 0, `${case5.result.stdout}\n${case5.result.stderr}`);
+  assert.deepEqual(hitOrder, ['cnb']);
+  assert.equal(case5.result.stderr, '');
+  assert.ok(requestedUrls.length === 1 && !requestedUrls[0].startsWith('//'), `unexpected URL: ${requestedUrls[0]}`);
+  const binDir5 = path.join(case5.homeDir, '.local', 'bin');
+  assert.ok(
+    case5.result.stdout.includes(`Tip: Add ${binDir5} to your PATH: export PATH="${binDir5}:$PATH"`),
+    `expected PATH setup tip in stdout, got: ${case5.result.stdout}`,
+  );
+
+  // 6. Suppresses PATH tip when $HOME/.local/bin is already present in PATH
+  hitOrder.length = 0;
+  const preconfiguredHome = path.join(tmp, 'home-path-already-set');
+  const preconfiguredBin = path.join(preconfiguredHome, '.local', 'bin');
+  const case6 = await runInstaller(
+    {
+      PATH: `${preconfiguredBin}:${process.env.PATH || '/usr/bin:/bin'}`,
+    },
+    'path-already-set',
+  );
+  assert.equal(case6.result.status, 0, `${case6.result.stdout}\n${case6.result.stderr}`);
+  assert.ok(!case6.result.stdout.includes('Tip: Add '), `unexpected PATH tip when already in PATH: ${case6.result.stdout}`);
 });

@@ -75,7 +75,10 @@ curl -fsSL https://github.com/caichangqing1120/vivapad/releases/latest/download/
 curl -fsSL https://cnb.cool/caichangqing1120/vivapad/-/releases/latest/download/install.sh | VIVAPAD_DOWNLOAD_SOURCE=cnb sh
 
 # macOS (Homebrew Cask)
-brew install --cask https://github.com/caichangqing1120/vivapad/releases/latest/download/vivapad.rb
+mkdir -p "$(brew --repository)/Library/Taps/caichangqing1120/homebrew-local/Casks" && \
+  curl -fsSL https://github.com/caichangqing1120/vivapad/releases/latest/download/vivapad.rb \
+    -o "$(brew --repository)/Library/Taps/caichangqing1120/homebrew-local/Casks/vivapad.rb" && \
+  brew install --cask caichangqing1120/local/vivapad
 ```
 
 ```powershell

@@ -48,17 +48,36 @@ jobs:
             echo "::notice::CNB_TOKEN is not set; skipping CNB repository mirror"
             exit 0
           fi
-          git remote add cnb "https://cnb:${CNB_TOKEN}@cnb.cool/caichangqing1120/vivapad.git"
-
           if [ "${GITHUB_EVENT_NAME}" = "delete" ]; then
-            ref_type="${DELETED_REF_TYPE:-${GITHUB_REF_TYPE}}"
-            ref_name="${DELETED_REF_NAME:-${GITHUB_REF_NAME}}"
-            case "${ref_type}" in
-              tag) git push cnb ":refs/tags/${ref_name}" || true ;;
-              branch) git push cnb ":refs/heads/${ref_name}" || true ;;
+            if [ -z "${DELETED_REF_TYPE}" ] || [ -z "${DELETED_REF_NAME}" ]; then
+              echo "::error::Delete event is missing ref_type or ref"
+              exit 1
+            fi
+            if [ "${DELETED_REF_TYPE}" = "branch" ] && [ "${DELETED_REF_NAME}" = "main" ]; then
+              echo "::error::Refusing to delete protected main branch on CNB mirror"
+              exit 1
+            fi
+            case "${DELETED_REF_TYPE}" in
+              branch|tag) ;;
+              *)
+                echo "::error::Unsupported delete ref_type: ${DELETED_REF_TYPE}"
+                exit 1
+                ;;
             esac
           fi
 
-          git fetch --prune --tags origin '+refs/heads/*:refs/heads/mirror/*'
-          git push cnb --force 'refs/heads/mirror/*:refs/heads/*'
-          git push cnb --force --tags
+          basic_b64=$(printf 'cnb:%s' "$CNB_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$basic_b64"
+          git remote add cnb "https://cnb.cool/caichangqing1120/vivapad.git"
+
+          git fetch --prune --no-tags origin \
+            '+refs/heads/*:refs/cnb-mirror/heads/*' \
+            '+refs/tags/*:refs/cnb-mirror/tags/*'
+          if ! git show-ref --verify --quiet refs/cnb-mirror/heads/main; then
+            echo "::error::Missing refs/cnb-mirror/heads/main from origin; refusing to prune CNB mirror"
+            exit 1
+          fi
+          git -c "http.https://cnb.cool/.extraheader=AUTHORIZATION: basic ${basic_b64}" \
+            push cnb --force --prune \
+            'refs/cnb-mirror/heads/*:refs/heads/*' \
+            'refs/cnb-mirror/tags/*:refs/tags/*'

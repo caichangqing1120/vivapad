@@ -43,10 +43,13 @@ jobs:
             echo "::error::CNB_TOKEN is not set: add a CNB access token with write access to caichangqing1120/vivapad as a repository secret"
             exit 1
           fi
-          [[ "$TAG" =~ ^[A-Za-z0-9._-]+$ ]]
-          git remote add cnb "https://cnb:${CNB_TOKEN}@cnb.cool/caichangqing1120/vivapad.git"
+          [[ "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+          basic_b64=$(printf 'cnb:%s' "$CNB_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$basic_b64"
+          git remote add cnb "https://cnb.cool/caichangqing1120/vivapad.git"
           git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
-          git push cnb --force "refs/tags/$TAG:refs/tags/$TAG"
+          git -c "http.https://cnb.cool/.extraheader=AUTHORIZATION: basic ${basic_b64}" \
+            push cnb --force "refs/tags/$TAG:refs/tags/$TAG"
           dir="$RUNNER_TEMP/cnb"
           mkdir -p "$dir/assets"
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \

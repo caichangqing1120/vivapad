@@ -140,8 +140,10 @@ VERSION="${version}"
 REPO="${repo}"
 CNB_REPO="${cnbRepo}"
 GITHUB_BASE_URL="\${VIVAPAD_GITHUB_BASE_URL:-https://github.com/\${REPO}/releases/download/v\${VERSION}}"
+GITHUB_BASE_URL="\${GITHUB_BASE_URL%/}"
 CNB_BASE_URL="\${VIVAPAD_CNB_BASE_URL:-https://cnb.cool/\${CNB_REPO}/-/releases/download/v\${VERSION}}"
-DOWNLOAD_SOURCE="$(printf '%s' "\${VIVAPAD_DOWNLOAD_SOURCE:-github}" | tr '[:upper:]' '[:lower:]')"
+CNB_BASE_URL="\${CNB_BASE_URL%/}"
+DOWNLOAD_SOURCE="$(printf '%s' "\${VIVAPAD_DOWNLOAD_SOURCE:-github}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
 
 case "$DOWNLOAD_SOURCE" in
   cnb)
@@ -193,7 +195,7 @@ download_from_source() {
   expected="$4"
   rm -f "$dest"
   echo "Downloading VivaPad v\${VERSION} from \${source_name} (\${url})..."
-  if ! curl -fsSL --connect-timeout 15 "$url" -o "$dest"; then
+  if ! curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 20 "$url" -o "$dest"; then
     echo "Warning: download from \${source_name} failed (\${url})." >&2
     rm -f "$dest"
     return 1
@@ -322,12 +324,19 @@ EOF
     exit 1
     ;;
 esac
+
+case ":\${PATH:-}:" in
+  *":$BIN_DIR:"*) ;;
+  *) echo "Tip: Add $BIN_DIR to your PATH: export PATH=\\"$BIN_DIR:\\$PATH\\"" ;;
+esac
 `;
 }
 
 function generateInstallPs1({ version, repo, cnbRepo = repo, windowsZipSha, windowsArm64ZipSha }) {
   return `# VivaPad v${version} one-line certificate-free installer for Windows (PowerShell)
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 $Version = '${version}'
 $Repo = '${repo}'
@@ -391,7 +400,7 @@ try {
     }
     try {
       Write-Host "Downloading VivaPad v$Version from $SourceName ($SourceUrl)..."
-      Invoke-WebRequest -Uri $SourceUrl -OutFile $ZipPath -UseBasicParsing
+      Invoke-WebRequest -Uri $SourceUrl -OutFile $ZipPath -UseBasicParsing -TimeoutSec 120
       $ActualSha = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
       if ($ActualSha -ne $ExpectedSha) {
         throw "SHA-256 mismatch for $Asset (expected $ExpectedSha, got $ActualSha)"

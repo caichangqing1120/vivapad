@@ -240,6 +240,12 @@ jobs:
           NODE
           (cd "$current" && sha256sum --check SHA256SUMS)
           node tools/pkgmanagers/generate.cjs --dir "$current" --version "$version" --repo "$GITHUB_REPOSITORY"
+          (
+            cd "$current"
+            sha256sum install.sh install.ps1 vivapad.rb vivapad.json vivapad-winget.yaml >> SHA256SUMS
+            LC_ALL=C sort -k2,2 -o SHA256SUMS SHA256SUMS
+            sha256sum --check SHA256SUMS
+          )
 
   publish:
     if: github.event_name == 'push'
@@ -352,13 +358,20 @@ jobs:
           NODE
           (cd "$current" && sha256sum --check SHA256SUMS)
           node tools/pkgmanagers/generate.cjs --dir "$current" --version "$version" --repo "$GITHUB_REPOSITORY"
+          (
+            cd "$current"
+            sha256sum install.sh install.ps1 vivapad.rb vivapad.json vivapad-winget.yaml >> SHA256SUMS
+            LC_ALL=C sort -k2,2 -o SHA256SUMS SHA256SUMS
+            sha256sum --check SHA256SUMS
+          )
       - name: Publish immutable release assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           node tools/github/group-notes.cjs "$GITHUB_REF_NAME" "release-notes/$GITHUB_REF_NAME.md" > build/release/current/group-announcement.txt
-          gh release create "$GITHUB_REF_NAME" build/release/current/* --verify-tag --latest \
+          gh release create "$GITHUB_REF_NAME" build/release/current/* --verify-tag --draft \
             --notes-file "release-notes/$GITHUB_REF_NAME.md"
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
       - name: Sync Homebrew tap and Scoop bucket if configured
         env:
           PACKAGEMGR_TAP_TOKEN: ${{ secrets.PACKAGEMGR_TAP_TOKEN }}
@@ -400,9 +413,12 @@ jobs:
         run: |
           set +x
           set -euo pipefail
-          git remote add cnb "https://cnb:${CNB_TOKEN}@cnb.cool/caichangqing1120/vivapad.git"
+          basic_b64=$(printf 'cnb:%s' "$CNB_TOKEN" | base64 | tr -d '\n')
+          echo "::add-mask::$basic_b64"
+          git remote add cnb "https://cnb.cool/caichangqing1120/vivapad.git"
           git fetch --force origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
-          git push cnb --force "HEAD:refs/heads/main" "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
+          git -c "http.https://cnb.cool/.extraheader=AUTHORIZATION: basic ${basic_b64}" \
+            push cnb --force "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}"
           dir="$RUNNER_TEMP/cnb"
           mkdir -p "$dir/assets"
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
