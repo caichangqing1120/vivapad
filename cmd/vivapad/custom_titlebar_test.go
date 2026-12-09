@@ -12,6 +12,8 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
 	"vivapad/internal/hashops"
+	"vivapad/internal/preferences"
+	"vivapad/internal/shortcuts"
 	"vivapad/internal/syntax"
 )
 
@@ -661,4 +663,197 @@ func TestWindowsTwoLayerSchemeAAndSchemeBHeadlessE2E(t *testing.T) {
 			t.Fatalf("Scheme B Split View layout problems: %+v", problems)
 		}
 	})
+}
+
+func TestPreferencesViewHeaderLayoutSwitcherAndCommandPaletteE2E(t *testing.T) {
+	const trailingControls = 3 * app.WindowControlWidth
+
+	viewports := []struct {
+		name string
+		w, h int
+	}{
+		{"1280x800", 1280, 800},
+		{"1160x720", 1160, 720},
+		{"800x600", 800, 600},
+		{"640x400", 640, 400},
+	}
+
+	dir := t.TempDir()
+	settingsPath := filepath.Join(dir, "settings.json")
+	state := newStartupModel(nil, filepath.Join(dir, "session.json"))
+	state.preferencesPath = settingsPath
+	state.onboarding.tipDismissed = true
+	state.testTitlebarInsets = &[2]float32{0, trailingControls}
+
+	cfg := newConfig(state)
+	cfg.WindowMode = app.WindowFrameless
+	session, err := headless.Open(cfg, nil, headless.Options{Scale: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	driver := session.Driver()
+	if err := session.Resize(1280, 800); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Open Preferences -> View page and verify search keywords + multi-size layout in zh-CN & en + large UI text + notice banner.
+	state.command("Preferences...")
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	clickID(t, driver, preferencesViewID)
+	if state.preferencesPage != preferencesViewPage {
+		t.Fatalf("expected preferencesViewPage, got %d", state.preferencesPage)
+	}
+
+	for _, cat := range preferencesCategories() {
+		if cat.page == preferencesViewPage {
+			for _, q := range []string{"顶栏", "紧凑标签", "极简菜单", "header layout", "compact tabs", "minimal menu"} {
+				if !cat.matches(q) {
+					t.Fatalf("preferencesViewPage category failed to match search query %q", q)
+				}
+			}
+		}
+	}
+
+	for _, lang := range []string{"zh-CN", "en"} {
+		state.language = lang
+		state.resolveInterfaceLanguage()
+		for _, textSize := range []string{"medium", "large"} {
+			state.uiTextSize = textSize
+			for _, themeCmd := range []string{"Theme: Classic Light", "Theme: Modern Dark"} {
+				state.command(themeCmd)
+				for _, notice := range []string{"", "Sample notice"} {
+					state.preferencesNotice = notice
+					for _, vp := range viewports {
+						if err := session.Resize(vp.w, vp.h); err != nil {
+							t.Fatal(err)
+						}
+						if err := driver.Pump(); err != nil {
+							t.Fatal(err)
+						}
+						if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
+							t.Fatalf("View Preferences (%s/%s/%s/notice=%q/%s) layout problems: %+v", lang, textSize, themeCmd, notice, vp.name, problems)
+						}
+					}
+				}
+			}
+		}
+	}
+	state.uiTextSize = "medium"
+	state.language = "zh-CN"
+	state.resolveInterfaceLanguage()
+	state.preferencesNotice = ""
+	if err := session.Resize(1280, 800); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Click "极简菜单" (Scheme B) and verify instant switch + TitlebarHeight stability + disk persistence.
+	beforeTitlebarH := customTitlebarHeightFor(state, false)
+	state.winAppMenuOpen = true
+	clickID(t, driver, preferencesHeaderLayoutScope.At(1))
+	if state.winHeaderScheme != "B" || state.winAppMenuOpen || state.menuOpen != -1 {
+		t.Fatalf("clicking Minimal Menu did not switch cleanly to Scheme B: scheme=%q appMenu=%t menuOpen=%d", state.winHeaderScheme, state.winAppMenuOpen, state.menuOpen)
+	}
+	if afterTitlebarH := customTitlebarHeightFor(state, false); afterTitlebarH != beforeTitlebarH || afterTitlebarH != menuHeight {
+		t.Fatalf("expected TitlebarHeight=%v unchanged across Scheme A/B, got %v -> %v", menuHeight, beforeTitlebarH, afterTitlebarH)
+	}
+	loaded, err := preferences.Load(settingsPath)
+	if err != nil || loaded.HeaderLayout != "minimal" {
+		t.Fatalf("expected persisted header_layout=\"minimal\", got %+v (err=%v)", loaded.HeaderLayout, err)
+	}
+
+	// Reload into a fresh model to confirm applyPreferences restores Scheme B.
+	reloadedModel := newStartupModel(nil, filepath.Join(dir, "session2.json"))
+	reloadedModel.applyPreferences(loaded)
+	if reloadedModel.winHeaderScheme != "B" {
+		t.Fatalf("expected reloaded winHeaderScheme=\"B\", got %q", reloadedModel.winHeaderScheme)
+	}
+
+	// Click "紧凑标签" (Scheme A) and verify persistence back to "compact".
+	clickID(t, driver, preferencesHeaderLayoutScope.At(0))
+	if state.winHeaderScheme != "A" {
+		t.Fatalf("clicking Compact Tabs did not switch to Scheme A: %q", state.winHeaderScheme)
+	}
+	if loaded, err = preferences.Load(settingsPath); err != nil || loaded.HeaderLayout != "compact" {
+		t.Fatalf("expected persisted header_layout=\"compact\", got %q (err=%v)", loaded.HeaderLayout, err)
+	}
+
+	// Close Preferences and test Command Palette switching to Minimal Menu and back to Compact Tabs.
+	clickID(t, driver, preferencesCloseID)
+	state.openCommandPalette(shortcuts.CommandPalette, editorID)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Type("极简菜单"); err != nil {
+		t.Fatal(err)
+	}
+	if len(state.commandPalette.matches) == 0 || state.commandPalette.matches[0].command != headerLayoutMinimalCommand {
+		t.Fatalf("Command Palette search for 极简菜单 did not surface %q: %+v", headerLayoutMinimalCommand, state.commandPalette.matches)
+	}
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if state.winHeaderScheme != "B" {
+		t.Fatalf("Command Palette Enter did not switch to Scheme B: %q", state.winHeaderScheme)
+	}
+	if loaded, err = preferences.Load(settingsPath); err != nil || loaded.HeaderLayout != "minimal" {
+		t.Fatalf("Command Palette switch did not persist minimal: %q (%v)", loaded.HeaderLayout, err)
+	}
+
+	state.openCommandPalette(shortcuts.CommandPalette, editorID)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Type("compact tabs"); err != nil {
+		t.Fatal(err)
+	}
+	if len(state.commandPalette.matches) == 0 || state.commandPalette.matches[0].command != headerLayoutCompactCommand {
+		t.Fatalf("Command Palette search for 'compact tabs' did not surface %q: %+v", headerLayoutCompactCommand, state.commandPalette.matches)
+	}
+	if err := driver.Key(gfx.KeyEnter, 0); err != nil {
+		t.Fatal(err)
+	}
+	if state.winHeaderScheme != "A" {
+		t.Fatalf("Command Palette Enter did not switch back to Scheme A: %q", state.winHeaderScheme)
+	}
+
+	// In macOS native menu bar mode (usesNativeMenuBar() == true), Header Layout row and palette commands are hidden.
+	state.nativeMenuBar = true
+	state.command("Preferences...")
+	state.preferencesPage = preferencesViewPage
+	for _, vp := range viewports {
+		if err := session.Resize(vp.w, vp.h); err != nil {
+			t.Fatal(err)
+		}
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		snap := session.Snapshot()
+		if problems := headless.CheckLayout(snap); len(problems) != 0 {
+			t.Fatalf("macOS native menu View Preferences %s layout problems: %+v", vp.name, problems)
+		}
+		for _, h := range snap.Hits {
+			if h.ID == preferencesHeaderLayoutScope.At(0) || h.ID == preferencesHeaderLayoutScope.At(1) {
+				t.Fatalf("expected Header Layout row hidden in nativeMenuBar mode, found hit %+v", h)
+			}
+		}
+	}
+	clickID(t, driver, preferencesCloseID)
+	state.openCommandPalette(shortcuts.CommandPalette, editorID)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range state.commandPalette.commandEntries {
+		if entry.command == headerLayoutCompactCommand || entry.command == headerLayoutMinimalCommand {
+			t.Fatalf("expected %q omitted from Command Palette in nativeMenuBar mode", entry.command)
+		}
+	}
 }

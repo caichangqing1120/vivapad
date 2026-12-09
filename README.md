@@ -24,6 +24,14 @@ English | [简体中文](README.zh-CN.md)
   <img src="assets/media/preview-light.png" width="92%" alt="VivaPad Main Window" />
 </p>
 
+<details>
+<summary><b>Command Palette & Preferences</b></summary>
+<p align="center">
+  <img src="assets/media/preview-palette.png" width="48%" alt="VivaPad Command Palette" />
+  <img src="assets/media/preview-settings.png" width="48%" alt="VivaPad Preferences" />
+</p>
+</details>
+
 ## Who It Is For / Non-Goals
 
 | Great fit for VivaPad | Better served by VS Code / Zed / IDEs |
@@ -41,7 +49,7 @@ English | [简体中文](README.zh-CN.md)
 - **3-OS Global Hotkey, Tab Tear-Off & Clipboard Ring**: Summon a scratchpad anytime on macOS (Carbon), Windows (`RegisterHotKey`), and Linux (pure-Go X11); drag any tab outside the window or choose **Move Tab to New Window** for lossless handoff (preserving unsaved edits, encoding, BOM, and line endings); `Primary + Shift + V` keeps clipboard history strictly in RAM.
 
 ### 2. Giant Text & Log Workbench
-- **Native chrome & one consistent editor at every file size**: Cross-platform custom titlebar (merged macOS tab bar + Windows/Linux integrated menu controls), smooth discrete-wheel damping, font ligatures toggle, non-blocking async incremental highlighting for 16–64 MiB files, viewport soft-wrap for > 64 MiB files, line-oriented PCRE regex, and a transparent status-bar mode indicator.
+- **Native chrome & one consistent editor at every file size**: Cross-platform custom titlebar (merged macOS tab bar + Windows/Linux 2-layer studio header with instant Compact Tabs / Minimal Menu switching), smooth discrete-wheel damping, font ligatures toggle, non-blocking async incremental highlighting for 16–64 MiB files, viewport soft-wrap for > 64 MiB files, line-oriented PCRE regex, and a transparent status-bar mode indicator.
 - **Streaming multi-core search & Search Results 2.0**: Chunked parallel search across giant open `> 64 MiB` tabs and up to `2 GiB` disk files (`.gitignore`-aware); results panel features collapsible file-grouped tree mode, inline match-span highlights, live secondary filtering, and 1-click copy lines/paths.
 - **Log Mode 2.0 & Archive Explorer**: Auto-detects logback/nginx/syslog/k8s JSON; **timeline density histogram** with drag-brush time-range extraction; **Archive Explorer** for multi-entry `.zip` / `.tar.gz` diagnostic bundles; **multi-file timestamp merge** (`vp --merge a.log b.log.gz`) keeping multi-line stack traces attached; shareable JSON filter rule sets.
 - **Live Text Pipeline (`Primary + \`)**: Pure-Go `grep | jq | cut | extract | replace | sort | uniq -c | unescape | pretty` with instant preview and single-step undo writeback.

@@ -78,6 +78,8 @@ var paletteCommands = [...]struct{ command, english, chinese string }{
 	{"Theme: Modern Dark", "Switch Theme: Modern Dark", "切换主题：现代深色"},
 	{"Theme: Monokai", "Switch Theme: Monokai", "切换主题：Monokai"},
 	{"Theme: Follow System", "Switch Theme: Follow System", "切换主题：跟随系统"},
+	{headerLayoutCompactCommand, "Compact Tabs (Header Layout)", "顶栏布局：紧凑标签"},
+	{headerLayoutMinimalCommand, "Minimal Menu (Header Layout)", "顶栏布局：极简菜单"},
 	{checkUpdatesCommand, "Check for Updates", "检查更新"},
 	{"Save", "Save", "保存"},
 	{"New", "New Document", "新建文档"},
@@ -253,6 +255,9 @@ func (state *model) openCommandPalette(mode string, returnFocus gfx.ID) {
 			continue
 		}
 		if command.command == administratorWindowCommand && runtime.GOOS != "windows" {
+			continue
+		}
+		if (command.command == headerLayoutCompactCommand || command.command == headerLayoutMinimalCommand) && state.usesNativeMenuBar() {
 			continue
 		}
 		entry := paletteEntry{command: command.command,

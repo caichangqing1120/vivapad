@@ -433,7 +433,8 @@ func (state *model) settingsButtonWidth(canvas *gfx.Canvas, label string) float3
 }
 
 func (state *model) settingsAction(canvas *gfx.Canvas, row gfx.Rect, title string, id gfx.ID, label string) bool {
-	control := settingsControl(row, state.settingsButtonWidth(canvas, label), 26)
+	btnH := min(float32(26), max(float32(20), row.Height-2))
+	control := settingsControl(row, state.settingsButtonWidth(canvas, label), btnH)
 	state.settingsRowLabel(canvas, title, row, control)
 	return state.settingsButton(canvas, id, control, label, false)
 }

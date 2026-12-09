@@ -594,57 +594,37 @@ func TestV10HeadlessEndToEndAndVisualAudit(t *testing.T) {
 
 	// 6. Refresh Flagship README Showcase Previews (1160x720 @ Scale 2 = 2320x1440)
 	{
+		prevPlatform := shortcutPlatformOverride
+		shortcutPlatformOverride = "windows"
+		defer func() {
+			shortcutPlatformOverride = prevPlatform
+		}()
+
 		dir := t.TempDir()
-		goFile := filepath.Join(dir, "vivapad_v1.go")
-		goCode := strings.Join([]string{
-			"package main",
-			"",
-			"import (",
-			"\t\"context\"",
-			"\t\"fmt\"",
-			"\t\"time\"",
-			")",
-			"",
-			"// VivaPad v1.0 — Native Go + Viva cross-platform code & large-file studio",
-			"type PipelineConfig struct {",
-			"\tDirectOpenArchives []string      // .gz / .zip zero-extraction stream",
-			"\tMaxLargeViewport   int           // 512 MiB+ sub-millisecond paged open",
-			"\tSliceWindow        time.Duration // streaming log time-window slice",
-			"}",
-			"",
-			"func RunWorkbench(ctx context.Context, cfg PipelineConfig) error {",
-			"\tstatus := \"READY\"",
-			"\tfmt.Printf(\"[VivaPad v1.0] status=%s archives=%v window=%s\\n\",",
-			"\t\tstatus, cfg.DirectOpenArchives, cfg.SliceWindow)",
-			"\treturn ctx.Err()",
-			"}",
-		}, "\n") + "\n"
+		goFile := filepath.Join(dir, "vivapad_studio.go")
+		goCode := win11ShowcaseGoSource()
 		if err := os.WriteFile(goFile, []byte(goCode), 0o600); err != nil {
 			t.Fatal(err)
 		}
 
 		state := newStartupModel([]string{goFile}, filepath.Join(dir, "session.json"))
+		state.preferencesPath = filepath.Join(dir, "settings.json")
+		state.winHeaderScheme = "A"
 		state.chineseUI = true
 		state.language = "zh-CN"
+		state.resolveInterfaceLanguage()
 		state.themeChoice = preferences.ClassicLight
+		state.onboarding.tipDismissed = true
 		state.pinned[state.space.Current()] = true
 
-		// Add a second smart-titled SQL scratch tab + highlight two tokens in goFile!
+		// Add a second smart-titled SQL scratch tab without activating the 4th-row token marker bar.
 		sqlTab := state.space.NewDocument()
 		sqlTab.Editor.Insert("SELECT trace_id, latency_ms FROM gateway_logs WHERE status = 500 ORDER BY ts DESC;")
 		state.space.Select(0)
 		state.showInActivePane(state.space.Documents[0])
+		state.space.Current().Editor.SetSelection(gfxTextRange(0, 0))
 
-		mainDoc := state.space.Current()
-		idxStatus := strings.Index(goCode, "READY")
-		mainDoc.Editor.SetSelection(gfxTextRange(mainDoc.Editor.RuneIndex(idxStatus), mainDoc.Editor.RuneIndex(idxStatus+len("READY"))))
-		state.command(highlightTokenAutoCommand)
-		idxCfg := strings.Index(goCode, "PipelineConfig")
-		mainDoc.Editor.SetSelection(gfxTextRange(mainDoc.Editor.RuneIndex(idxCfg), mainDoc.Editor.RuneIndex(idxCfg+len("PipelineConfig"))))
-		state.command(highlightTokenAutoCommand)
-		mainDoc.Editor.SetSelection(gfxTextRange(0, 0))
-
-		session, err := headless.Open(newConfig(state), nil, headless.Options{Scale: 2})
+		session, err := headless.Open(newWin11PreviewConfig(state), nil, headless.Options{Scale: 2})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -666,7 +646,7 @@ func TestV10HeadlessEndToEndAndVisualAudit(t *testing.T) {
 			}
 		}
 
-		// Showcase 2: Command Palette
+		// Showcase 2: Command Palette (Ctrl+Shift+P)
 		state.openCommandPalette(shortcuts.CommandPalette, editorID)
 		if err := driver.Pump(); err != nil {
 			t.Fatal(err)
@@ -682,17 +662,35 @@ func TestV10HeadlessEndToEndAndVisualAudit(t *testing.T) {
 		}
 		state.closeCommandPalette()
 
-		// Showcase 3: Modern Preferences
+		// Showcase 3: Modern Preferences -> View (showing Theme Gallery, Live Preview, Font & Header Layout switcher)
 		state.command("Preferences...")
 		if err := driver.Pump(); err != nil {
 			t.Fatal(err)
 		}
+		clickID(t, driver, preferencesViewID)
 		if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
 			t.Fatalf("showcase preview-settings layout: %+v", problems)
 		}
 		saveShot(session, "14-showcase-preview-settings.png")
 		if mediaDir != "" {
 			if err := session.Screenshot(filepath.Join(mediaDir, "preview-settings.png")); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Optional verification render: Preferences -> View in Modern Dark
+		state.command("Theme: Modern Dark")
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
+			t.Fatalf("showcase preview-settings dark layout: %+v", problems)
+		}
+		if verifyDarkPath := os.Getenv("VIVAPAD_VERIFY_DARK_SHOT"); verifyDarkPath != "" {
+			if err := os.MkdirAll(filepath.Dir(verifyDarkPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := session.Screenshot(verifyDarkPath); err != nil {
 				t.Fatal(err)
 			}
 		}

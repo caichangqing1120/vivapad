@@ -98,11 +98,52 @@ func (state *model) usesNativeMenuBar() bool {
 	return state != nil && state.nativeMenuBar
 }
 
+const (
+	headerLayoutCompactCommand = "Header Layout: Compact Tabs"
+	headerLayoutMinimalCommand = "Header Layout: Minimal Menu"
+)
+
 func (state *model) effectiveWinHeaderScheme() string {
 	if state != nil && (state.winHeaderScheme == "B" || state.winHeaderScheme == "b") {
 		return "B"
 	}
 	return "A"
+}
+
+func (state *model) setWinHeaderScheme(scheme string) {
+	if state == nil {
+		return
+	}
+	target := "A"
+	if scheme == "B" || scheme == "b" {
+		target = "B"
+	}
+	state.winHeaderScheme = target
+	state.closeAllMenuSubmenus()
+	state.menuOpen = -1
+	state.winAppMenuOpen = false
+	state.winAppMenuHadChild = false
+	state.menuOverflowOpen = false
+	state.tabPicker.open = false
+	state.saveGeneralPreferences()
+	state.invalidator.Invalidate()
+}
+
+func (state *model) headerLayoutCommand(command string) bool {
+	var target string
+	switch command {
+	case headerLayoutCompactCommand:
+		target = "A"
+	case headerLayoutMinimalCommand:
+		target = "B"
+	default:
+		return false
+	}
+	state.setWinHeaderScheme(target)
+	if !state.preferencesOpen {
+		state.requestEditorCommandFocus()
+	}
+	return true
 }
 
 func (state *model) syncWinAppMenuState() {

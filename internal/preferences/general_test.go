@@ -16,7 +16,7 @@ func TestGeneralSettingsMigrationAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state.Language != "system" || state.UITextSize != "medium" || state.ShowTabNumbers || !state.RestorePreviousSession || state.RestoreUnsavedChanges || state.RestoreTemporaryFiles || state.AutoCheckUpdates || state.AutoUpdate || state.UpdateChannel != "" || state.FontSize != 17 || state.SubFontSize != 15 || !state.Wrap || state.Theme != ModernDark {
+	if state.Language != "system" || state.UITextSize != "medium" || state.HeaderLayout != "" || state.ShowTabNumbers || !state.RestorePreviousSession || state.RestoreUnsavedChanges || state.RestoreTemporaryFiles || state.AutoCheckUpdates || state.AutoUpdate || state.UpdateChannel != "" || state.FontSize != 17 || state.SubFontSize != 15 || !state.Wrap || state.Theme != ModernDark {
 		t.Fatalf("unexpected migration: %+v", state)
 	}
 	state.Language, state.UITextSize, state.ShowTabNumbers, state.AutoCheckUpdates = "zh-CN", "large", true, true
@@ -62,5 +62,22 @@ func TestGeneralSettingsMigrationAndRoundTrip(t *testing.T) {
 	state.UpdateSource = "untrusted-mirror"
 	if err := Save(path, state); err == nil {
 		t.Fatal("saved an invalid update source")
+	}
+	state.UpdateSource = "github"
+	if def := Default(); def.HeaderLayout != "" {
+		t.Fatalf("Default().HeaderLayout = %q, want empty", def.HeaderLayout)
+	}
+	for _, validLayout := range []string{"", "compact", "minimal"} {
+		state.HeaderLayout = validLayout
+		if err := Save(path, state); err != nil {
+			t.Fatalf("Save(HeaderLayout=%q) failed: %v", validLayout, err)
+		}
+		if loaded, err := Load(path); err != nil || loaded.HeaderLayout != validLayout {
+			t.Fatalf("Load(HeaderLayout=%q) = %+v, %v", validLayout, loaded, err)
+		}
+	}
+	state.HeaderLayout = "legacy-four-layer"
+	if err := Save(path, state); err == nil {
+		t.Fatal("saved an invalid header layout")
 	}
 }

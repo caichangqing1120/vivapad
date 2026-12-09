@@ -123,6 +123,9 @@ func (state *model) paintLiveEditorPreview(canvas *gfx.Canvas, bounds gfx.Rect) 
 	canvas.RoundedBorder(bounds, 12, 1, surface.border, palette.editorBackground)
 
 	headerH := float32(26)
+	if bounds.Height < 90 {
+		headerH = 23
+	}
 	canvas.Clip(bounds.Inset(gfx.All(1)))
 	canvas.Fill(gfx.Rect{X: bounds.X + 1, Y: bounds.Y + 1, Width: bounds.Width - 2, Height: headerH}, palette.tabs)
 	canvas.Fill(gfx.Rect{X: bounds.X + 1, Y: bounds.Y + headerH, Width: bounds.Width - 2, Height: 1}, palette.chromeLine)
@@ -130,12 +133,14 @@ func (state *model) paintLiveEditorPreview(canvas *gfx.Canvas, bounds gfx.Rect) 
 
 	// Subtle macOS-style studio dots + active file tab chip
 	dotColors := [3]gfx.Color{gfx.RGB24(0xf87171), gfx.RGB24(0xfbbf24), gfx.RGB24(0x34d399)}
+	dotY := bounds.Y + (headerH-6)/2
 	for i, c := range dotColors {
-		canvas.Rounded(gfx.Rect{X: bounds.X + 12 + float32(i)*10, Y: bounds.Y + 10, Width: 6, Height: 6}, 3, c)
+		canvas.Rounded(gfx.Rect{X: bounds.X + 12 + float32(i)*10, Y: dotY, Width: 6, Height: 6}, 3, c)
 	}
-	tabRect := gfx.Rect{X: bounds.X + 48, Y: bounds.Y + 4, Width: 96, Height: 19}
+	tabH := min(float32(19), headerH-5)
+	tabRect := gfx.Rect{X: bounds.X + 48, Y: bounds.Y + (headerH-tabH)/2, Width: 96, Height: tabH}
 	canvas.RoundedBorder(tabRect, 5, 1, palette.border, palette.editorBackground)
-	canvas.Rounded(gfx.Rect{X: tabRect.X + 8, Y: tabRect.Y + 7, Width: 5, Height: 5}, 2.5, surface.accent)
+	canvas.Rounded(gfx.Rect{X: tabRect.X + 8, Y: tabRect.Y + (tabRect.Height-5)/2, Width: 5, Height: 5}, 2.5, surface.accent)
 	smallLabel(canvas, "main.go", gfx.Rect{X: tabRect.X + 17, Y: tabRect.Y, Width: 72, Height: tabRect.Height}, palette.text, 10.5)
 
 	activeThemeLabel := state.preferenceText("Classic Light")
@@ -146,13 +151,12 @@ func (state *model) paintLiveEditorPreview(canvas *gfx.Canvas, bounds gfx.Rect) 
 		}
 	}
 	badgeW := canvas.TextWidthWeight(activeThemeLabel, 10, gfx.WeightMedium) + 16
-	badgeRect := gfx.Rect{X: bounds.X + bounds.Width - badgeW - 10, Y: bounds.Y + 5, Width: badgeW, Height: 17}
+	badgeH := min(float32(17), headerH-6)
+	badgeRect := gfx.Rect{X: bounds.X + bounds.Width - badgeW - 10, Y: bounds.Y + (headerH-badgeH)/2, Width: badgeW, Height: badgeH}
 	canvas.RoundedBorder(badgeRect, 8.5, 1, surface.accentBorder, surface.accentSoft)
 	canvas.LabelCenter(activeThemeLabel, badgeRect, gfx.TextStyle{Size: 10, Color: surface.accent, Weight: gfx.WeightMedium})
 
-	lineH := float32(19)
 	codeAreaH := bounds.Height - headerH - 2
-	codeTop := bounds.Y + headerH + 1 + max(4, (codeAreaH-4*lineH)/2)
 	gutterW := float32(0)
 	if state.showLineNumbers {
 		gutterW = 36
@@ -204,10 +208,25 @@ func (state *model) paintLiveEditorPreview(canvas *gfx.Canvas, bounds gfx.Rect) 
 			{eolChar, palette.invisible},
 		}},
 	}
+	indentLines := float32(2)
+	if bounds.Height < 88 {
+		previewLines = []struct {
+			num   string
+			spans []codeSpan
+		}{
+			previewLines[0],
+			previewLines[1],
+			{"3", previewLines[3].spans},
+		}
+		indentLines = 1
+	}
+	lineCount := float32(len(previewLines))
+	lineH := min(float32(19), max(float32(15.5), (codeAreaH-2)/lineCount))
+	codeTop := bounds.Y + headerH + 1 + max(1, (codeAreaH-lineCount*lineH)/2)
 
 	if state.showIndentGuides {
 		guideX := codeX + canvas.TextWidth("    ", 11.5)/2
-		canvas.Fill(gfx.Rect{X: guideX, Y: codeTop + lineH, Width: 1, Height: lineH * 2}, palette.chromeLine)
+		canvas.Fill(gfx.Rect{X: guideX, Y: codeTop + lineH, Width: 1, Height: lineH * indentLines}, palette.chromeLine)
 	}
 
 	for index, line := range previewLines {
@@ -340,6 +359,13 @@ func (state *model) paintViewPreferences(canvas *gfx.Canvas, body gfx.Rect, heig
 		{preferencesZoomSyncID, "Synchronize Zoom Across Views", state.zoomSync, "Synchronize Zoom Across Views"},
 	}
 
+	showHeaderLayout := !state.usesNativeMenuBar()
+	headerTitle := state.tr("Header layout", "顶栏布局")
+	headerLabels := []string{
+		state.tr("Compact Tabs", "紧凑标签"),
+		state.tr("Minimal Menu", "极简菜单"),
+	}
+
 	halfTextW := (body.Width-1)/2 - 28 - 48
 	twoColFits := body.Width >= 560 && body.Height >= 410
 	if twoColFits {
@@ -352,21 +378,50 @@ func (state *model) paintViewPreferences(canvas *gfx.Canvas, body gfx.Rect, heig
 	}
 
 	if twoColFits {
+		startY := body.Y
 		body.Y += state.settingsSectionHeading(canvas, body, state.tr("Appearance Theme", "主题风格"))
 		galleryH := float32(80)
-		state.paintThemeGallery(canvas, gfx.Rect{X: body.X, Y: body.Y, Width: body.Width, Height: galleryH}, labels[:], hits[:], selected)
-		body.Y += galleryH + 10
-
 		previewH := float32(102)
-		state.paintLiveEditorPreview(canvas, gfx.Rect{X: body.X, Y: body.Y, Width: body.Width, Height: previewH})
-		body.Y += previewH + 10
+		gap := float32(10)
+		cardRowH := float32(40)
+		if showHeaderLayout {
+			if body.Height >= 436 {
+				galleryH = 74
+				previewH = 92
+				gap = 9
+				cardRowH = 38
+			} else {
+				galleryH = 72
+				previewH = 76
+				gap = 7
+				cardRowH = 36
+			}
+		} else if body.Height < 424 {
+			galleryH = 74
+			previewH = 92
+			gap = 8
+			cardRowH = 38
+		}
+		state.paintThemeGallery(canvas, gfx.Rect{X: body.X, Y: body.Y, Width: body.Width, Height: galleryH}, labels[:], hits[:], selected)
+		body.Y += galleryH + gap
 
-		fontCard := state.settingsCard(canvas, body, 40)
-		state.paintEditorFontRow(canvas, fontCard.row(canvas, 0, 40))
-		body.Y += 40 + 10
+		state.paintLiveEditorPreview(canvas, gfx.Rect{X: body.X, Y: body.Y, Width: body.Width, Height: previewH})
+		body.Y += previewH + gap
+
+		cardRows := float32(1)
+		if showHeaderLayout {
+			cardRows = 2
+		}
+		fontCard := state.settingsCard(canvas, body, cardRowH*cardRows)
+		state.paintEditorFontRow(canvas, fontCard.row(canvas, 0, cardRowH))
+		if showHeaderLayout {
+			state.paintHeaderLayoutRow(canvas, fontCard.row(canvas, cardRowH, cardRowH), headerTitle, headerLabels)
+		}
+		body.Y += cardRowH*cardRows + gap
 
 		body.Y += state.settingsSectionHeading(canvas, body, state.tr("Editor Display", "编辑器显示"))
-		deckRowH := min(float32(41), max(36, body.Height/3))
+		remaining := max(108, startY+body.Height-body.Y)
+		deckRowH := min(float32(40), max(35, remaining/3))
 		deckH := deckRowH * 3
 		deck := state.settingsCard(canvas, body, deckH)
 		colW := (deck.bounds.Width - 1) / 2
@@ -384,14 +439,29 @@ func (state *model) paintViewPreferences(canvas *gfx.Canvas, body gfx.Rect, heig
 
 	title := state.tr("Theme", "主题")
 	extra := state.settingsSegmentExtra(canvas, body, title, labels[:])
-	height = min(height, max(0, (body.Height-settingsCardGap-extra)/8))
-	appearance := state.settingsCard(canvas, body, height*2+extra)
+	headerExtra := float32(0)
+	appearanceRows := float32(2)
+	if showHeaderLayout {
+		headerExtra = state.settingsSegmentExtra(canvas, body, headerTitle, headerLabels)
+		appearanceRows = 3
+	}
+	gap := float32(settingsCardGap)
+	if body.Height < 340 {
+		gap = 8
+	}
+	totalRows := appearanceRows + float32(len(options))
+	height = min(height, max(0, (body.Height-gap-extra-headerExtra)/totalRows))
+	appearance := state.settingsCard(canvas, body, height*appearanceRows+extra+headerExtra)
 	row, title := state.settingsSegmentRow(canvas, appearance, height, extra, title)
 	if index := state.settingsSegments(canvas, row, title, preferencesThemeScope, labels[:], hits[:], selected); index >= 0 {
 		state.command(themeOptions[index].command())
 	}
 	state.paintEditorFontRow(canvas, appearance.row(canvas, height+extra, height))
-	body.Y += appearance.bounds.Height + settingsCardGap
+	if showHeaderLayout {
+		hRow, hTitle := state.settingsSegmentRowAt(canvas, appearance, height*2+extra, height, headerExtra, headerTitle)
+		state.paintHeaderLayoutRow(canvas, hRow, hTitle, headerLabels)
+	}
+	body.Y += appearance.bounds.Height + gap
 	card := state.settingsCard(canvas, body, height*float32(len(options)))
 	for index, option := range options {
 		state.preferenceToggle(canvas, option.id, card.row(canvas, float32(index)*height, height), option.label, option.checked, option.command)
@@ -457,9 +527,13 @@ func (state *model) settingsSegmentExtra(canvas *gfx.Canvas, body gfx.Rect, titl
 }
 
 func (state *model) settingsSegmentRow(canvas *gfx.Canvas, card settingsCard, height, extra float32, title string) (gfx.Rect, string) {
-	row := card.row(canvas, 0, height+extra)
+	return state.settingsSegmentRowAt(canvas, card, 0, height, extra, title)
+}
+
+func (state *model) settingsSegmentRowAt(canvas *gfx.Canvas, card settingsCard, top, height, extra float32, title string) (gfx.Rect, string) {
+	row := card.row(canvas, top, height+extra)
 	if extra > 0 {
-		label := gfx.Rect{X: row.X, Y: row.Y + 5, Width: row.Width, Height: extra - 5}
+		label := gfx.Rect{X: row.X, Y: row.Y + 4, Width: row.Width, Height: extra - 4}
 		state.settingsLabel(canvas, title, label, state.palette().text, 13, gfx.WeightMedium)
 		row.Y += extra
 		row.Height -= extra
@@ -468,12 +542,23 @@ func (state *model) settingsSegmentRow(canvas *gfx.Canvas, card settingsCard, he
 	return row, title
 }
 
+func (state *model) paintHeaderLayoutRow(canvas *gfx.Canvas, row gfx.Rect, title string, labels []string) {
+	selected := 0
+	if state.effectiveWinHeaderScheme() == "B" {
+		selected = 1
+	}
+	if index := state.settingsSegments(canvas, row, title, preferencesHeaderLayoutScope, labels, labels, selected); index >= 0 {
+		state.setWinHeaderScheme([]string{"A", "B"}[index])
+	}
+}
+
 func (state *model) settingsSegments(canvas *gfx.Canvas, row gfx.Rect, title string, scope gfx.Scope, labels, hits []string, selected int) int {
 	palette := state.palette()
 	surface := state.settingsColors()
 	size := state.interfaceSize(11)
 	widths, width := state.settingsSegmentWidths(canvas, labels)
-	track := settingsControl(row, min(width, max(4, state.settingsSegmentSpace(canvas, row.Width, title))), 28)
+	trackH := min(float32(28), max(float32(20), row.Height-2))
+	track := settingsControl(row, min(width, max(4, state.settingsSegmentSpace(canvas, row.Width, title))), trackH)
 	if title != "" {
 		state.settingsRowLabel(canvas, title, row, track)
 	}

@@ -41,6 +41,7 @@ func (theme Theme) Normalized() Theme {
 type State struct {
 	Language               string `json:"language,omitempty"`
 	UITextSize             string `json:"ui_text_size,omitempty"`
+	HeaderLayout           string `json:"header_layout,omitempty"`
 	ShowTabNumbers         bool   `json:"show_tab_numbers,omitempty"`
 	RestorePreviousSession bool   `json:"restore_previous_session"`
 	RestoreUnsavedChanges  bool   `json:"restore_unsaved_changes,omitempty"`
@@ -143,6 +144,11 @@ func (state State) validate() error {
 	case "small", "medium", "large":
 	default:
 		return fmt.Errorf("invalid interface text size %q", state.UITextSize)
+	}
+	switch state.HeaderLayout {
+	case "", "compact", "minimal":
+	default:
+		return fmt.Errorf("invalid header layout %q", state.HeaderLayout)
 	}
 	if !state.RestorePreviousSession && (state.RestoreUnsavedChanges || state.RestoreTemporaryFiles) {
 		return fmt.Errorf("session sub-options require restoring previous session")

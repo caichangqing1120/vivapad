@@ -125,7 +125,7 @@ func (state *model) command(command string) {
 	if state.nativeMenuBar {
 		defer state.syncNativeMenuBar()
 	}
-	if state.themeCommand(dispatchCmd) {
+	if state.themeCommand(dispatchCmd) || state.headerLayoutCommand(dispatchCmd) {
 		return
 	}
 	// Post-It settles editor state only after the native transition is confirmed.

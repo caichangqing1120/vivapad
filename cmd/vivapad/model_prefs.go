@@ -44,6 +44,11 @@ func (state *model) syncAdminSaveCacheDraft() {
 
 func (state *model) applyPreferences(stored preferences.State) {
 	state.language, state.uiTextSize = stored.Language, stored.UITextSize
+	if stored.HeaderLayout == "minimal" {
+		state.winHeaderScheme = "B"
+	} else {
+		state.winHeaderScheme = "A"
+	}
 	state.showTabNumbers, state.autoCheckUpdates, state.autoUpdate = stored.ShowTabNumbers, stored.AutoCheckUpdates, stored.AutoUpdate
 	state.restorePreviousSession = stored.RestorePreviousSession
 	state.restoreUnsavedChanges = stored.RestorePreviousSession && stored.RestoreUnsavedChanges
@@ -116,8 +121,12 @@ func (state *model) savePreferences() error {
 }
 
 func (state *model) currentPreferences() preferences.State {
+	headerLayout := "compact"
+	if state.effectiveWinHeaderScheme() == "B" {
+		headerLayout = "minimal"
+	}
 	return preferences.State{
-		Language: state.language, UITextSize: state.uiTextSize, ShowTabNumbers: state.showTabNumbers,
+		Language: state.language, UITextSize: state.uiTextSize, HeaderLayout: headerLayout, ShowTabNumbers: state.showTabNumbers,
 		RestorePreviousSession: state.restorePreviousSession,
 		RestoreUnsavedChanges:  state.restorePreviousSession && state.restoreUnsavedChanges,
 		RestoreTemporaryFiles:  state.restorePreviousSession && state.restoreTemporaryFiles,

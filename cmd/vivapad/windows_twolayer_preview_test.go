@@ -85,7 +85,7 @@ func win11ShowcaseGoSource() string {
 		"\t\"time\"",
 		")",
 		"",
-		"// VivaPad v1.0 — Native Go + Viva cross-platform code & large-file studio",
+		"// VivaPad — Native Go + Viva cross-platform code & large-file studio",
 		"type PipelineConfig struct {",
 		"\tDirectOpenArchives []string      // .gz / .zip zero-extraction stream",
 		"\tMaxLargeViewport   int           // 512 MiB+ sub-millisecond paged open",
@@ -94,7 +94,7 @@ func win11ShowcaseGoSource() string {
 		"",
 		"func RunWorkbench(ctx context.Context, cfg PipelineConfig) error {",
 		"\tstatus := \"READY\"",
-		"\tfmt.Printf(\"[VivaPad v1.0] status=%s archives=%v window=%s\\n\",",
+		"\tfmt.Printf(\"[VivaPad] status=%s archives=%v window=%s\\n\",",
 		"\t\tstatus, cfg.DirectOpenArchives, cfg.SliceWindow)",
 		"\treturn ctx.Err()",
 		"}",
@@ -137,7 +137,7 @@ func TestCaptureWindows11TwoLayerHeaderPreviews(t *testing.T) {
 	newBenchmarkState := func(t *testing.T, scheme string, theme preferences.Theme) *model {
 		t.Helper()
 		dir := t.TempDir()
-		goFile := filepath.Join(dir, "vivapad_v1.go")
+		goFile := filepath.Join(dir, "vivapad_studio.go")
 		if err := os.WriteFile(goFile, []byte(win11ShowcaseGoSource()), 0o600); err != nil {
 			t.Fatal(err)
 		}
