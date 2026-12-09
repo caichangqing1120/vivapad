@@ -93,9 +93,10 @@ func (state *model) dispatchPaletteShortcut(event gfx.KeyEvent) gfx.EventResult 
 		returnFocus = palette.returnFocus
 		if palette.mode == command {
 			state.closeCommandPalette()
+			state.pendingMenuFocus = returnFocus
 			return gfx.EventResult{Handled: true, Repaint: true, Focus: returnFocus}
 		}
-	} else if returnFocus.IsZero() || state.menuOpen >= 0 || state.menuOverflowOpen || !state.statusPopup.kind.IsZero() {
+	} else if returnFocus.IsZero() || state.menuOpen >= 0 || state.menuOverflowOpen || state.winAppMenuOpen || !state.statusPopup.kind.IsZero() {
 		returnFocus = state.commandEditorFocusID()
 	}
 	state.openCommandPalette(command, returnFocus)
@@ -170,6 +171,7 @@ func (state *model) dispatchShortcut(event gfx.KeyEvent) gfx.EventResult {
 			}
 		}
 		if code != components.CodeEditorNoCommand {
+			state.closeAllMenus()
 			if doc.LargeFile() != nil {
 				state.notice = document.ErrLargeFileReadOnly.Error()
 			} else if state.isReadOnly(doc) {
@@ -198,7 +200,7 @@ func (state *model) dispatchShortcut(event gfx.KeyEvent) gfx.EventResult {
 			return result
 		}
 		state.searchOpen, state.goToOpen = false, false
-		state.menuOpen = -1
+		state.closeAllMenus()
 		state.resultFocusMode = event.Target != resultsPaneID && event.Target.Scope() != resultScope
 		result.Focus = state.commandEditorFocusID()
 		if state.resultFocusMode {
@@ -207,6 +209,7 @@ func (state *model) dispatchShortcut(event gfx.KeyEvent) gfx.EventResult {
 	case "Incremental Search":
 		state.cancelLiveComposition()
 		state.cancelMacroForCommand()
+		state.closeAllMenus()
 		state.openIncrementalSearch(state.incrementOpen && event.Target == incrementQueryID)
 	case "Find Next", "Find Previous":
 		if state.incrementOpen && event.Target == incrementQueryID {
@@ -245,7 +248,7 @@ func (state *model) runSavedShortcut(command string) bool {
 		for _, entry := range state.namedMacros {
 			if entry.Name == name {
 				state.cancelLiveComposition()
-				state.menuOpen = -1
+				state.closeAllMenus()
 				state.playMacroSteps(entry.Steps, 1, false)
 				break
 			}
@@ -255,7 +258,7 @@ func (state *model) runSavedShortcut(command string) bool {
 	if name, ok := strings.CutPrefix(command, "run:"); ok {
 		for _, entry := range state.namedRuns {
 			if entry.Name == name {
-				state.menuOpen = -1
+				state.closeAllMenus()
 				if err := state.launchRunTemplate(entry.Template); err != nil {
 					state.notice = "Run failed: " + err.Error()
 				}

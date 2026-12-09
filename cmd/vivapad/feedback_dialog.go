@@ -47,8 +47,7 @@ func (state *model) closeFeedbackDialog() {
 }
 
 func (state *model) closeMenusAndPopups() {
-	state.menuOpen, state.menuOverflowOpen, state.winAppMenuOpen, state.winAppMenuHadChild = -1, false, false, false
-	state.closeAllMenuSubmenus()
+	state.closeAllMenus()
 	state.statusPopup = statusPopup{}
 }
 
@@ -97,6 +96,7 @@ func (state *model) paintFeedbackDialog(canvas *gfx.Canvas, size gfx.Size) {
 		return
 	}
 	defer closeShell()
+	w, h = box.Width, box.Height
 
 	// Diagnostics preview box
 	codeBox := gfx.Rect{X: box.X + 20, Y: box.Y + 74, Width: w - 40, Height: h - 140}

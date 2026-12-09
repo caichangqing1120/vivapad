@@ -180,6 +180,9 @@ func (state *model) handleKey(event gfx.KeyEvent) gfx.EventResult {
 	if result, handled := state.recentMenuKey(event); handled {
 		return result
 	}
+	if result, handled := state.menuNavigationKey(event); handled {
+		return result
+	}
 	if event.Key == gfx.KeyEscape && !menuActive && state.calltip != nil {
 		if event.Release {
 			return gfx.EventResult{Handled: true}
@@ -206,6 +209,15 @@ func (state *model) handleKey(event gfx.KeyEvent) gfx.EventResult {
 			}
 			return res
 		}
+	}
+	if state.menuOpen >= 0 || state.menuOverflowOpen || state.winAppMenuOpen {
+		if result := state.dispatchShortcut(event); result.Handled {
+			return result
+		}
+		if event.Key == gfx.KeyTab && (isMenuOrSubmenuTarget(event.Target) || event.Target == languageFilterID) {
+			return gfx.EventResult{}
+		}
+		return gfx.EventResult{Handled: true}
 	}
 	return state.handleEditorAndDialogBodyKey(event)
 }

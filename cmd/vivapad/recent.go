@@ -32,7 +32,7 @@ func (state *model) rememberRecent(doc *document.Document) {
 }
 
 func (state *model) openRecent(index int) {
-	state.menuOpen, state.recentOpen = -1, false
+	state.closeAllMenus()
 	if index < 0 || index >= len(state.recentEntries) {
 		return
 	}
@@ -183,10 +183,13 @@ func (state *model) paintRecentMenu(canvas *gfx.Canvas, size gfx.Size, parentRig
 	if len(state.recentEntries) != 0 || len(state.closedHistory) != 0 {
 		rows++
 	}
-	width := min(float32(380), size.Width-parentRight-4)
+	x, width := placeSubmenuHorizontal(size.Width, state.submenuParentLeft(parentRight), parentRight, 380)
 	height := float32(rows)*27 + 8
-	x := parentRight
-	y := min(menuHeight+4+10*fileMenuRowHeight, max(menuHeight, size.Height-statusHeight-height-4))
+	anchorY := menuHeight + 4 + 10*fileMenuRowHeight
+	if triggerY, ok := state.currentOpenFlyoutTriggerY(canvas); ok {
+		anchorY = triggerY
+	}
+	y := min(anchorY, max(menuHeight, size.Height-statusHeight-height-4))
 	_, _, childLayer := state.openMenuLayers()
 	canvas.PushLayer(childLayer)
 	state.paintElevatedSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: height}, 8)

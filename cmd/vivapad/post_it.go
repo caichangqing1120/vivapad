@@ -19,7 +19,7 @@ func (state *model) togglePostIt() {
 	if mode.pending || state.distractionFree || state.distractionFreeEntering {
 		return
 	}
-	state.menuOpen, state.menuOverflowOpen = -1, false
+	state.closeAllMenus()
 	if state.requestDecoration == nil || state.requestAlwaysOnTop == nil {
 		state.finishPostIt(mode.active, errors.New("unavailable"))
 		return

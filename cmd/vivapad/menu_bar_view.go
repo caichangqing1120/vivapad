@@ -157,6 +157,8 @@ func (state *model) paintSubmenuBackRow(canvas *gfx.Canvas, rect gfx.Rect, paren
 	parentTitle := ""
 	if parentMenu >= 0 && parentMenu < len(menuLabels) {
 		parentTitle = state.preferenceText(menuLabels[parentMenu])
+	} else if parentMenu < 0 && state.winAppMenuOpen {
+		parentTitle = state.tr("Main Menu", "主菜单")
 	}
 	fontSize := state.interfaceSize(11)
 	parentWidth := float32(0)
@@ -182,7 +184,8 @@ func (state *model) submenuBackKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		return gfx.EventResult{}, false
 	}
 	parent := submenuParentMenu(state.menuOpen)
-	if parent < 0 {
+	backToAppRoot := parent < 0 && state.winAppMenuOpen && state.menuOpen >= 0 && state.menuHoverGeo().rootPanelRect.Width == 0
+	if parent < 0 && !backToAppRoot {
 		return gfx.EventResult{}, false
 	}
 	if state.menuOpen == menuIndexLanguage && event.Target == languageFilterID {
@@ -207,7 +210,30 @@ func (state *model) submenuBackKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
 		state.windowSortMenuOpen = false
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	}
+	if backToAppRoot {
+		if parentCmd := state.activeFlyoutParentCommand(); parentCmd != "" {
+			parentID := state.menuParentItemID(state.menuOpen, parentCmd)
+			state.closeFlyoutSubmenusOnly()
+			return state.focusMenuTarget(parentID), true
+		}
+		anchor := menuBarAnchorIndex(state.menuOpen)
+		state.closeAllMenuSubmenus()
+		state.menuOpen = -1
+		state.winAppMenuHadChild = false
+		return state.focusMenuTarget(menuScope.At(anchor)), true
+	}
+	prevMenu := state.menuOpen
+	parentRow := state.bridgeParentItemID(prevMenu)
 	state.selectTopMenu(parent)
+	if !parentRow.IsZero() {
+		for _, e := range state.menuFocusableEntries(parent) {
+			if e.id == parentRow {
+				state.revealMenuVisualRow(parent, e.rowPos)
+				break
+			}
+		}
+		return state.focusMenuTarget(parentRow), true
+	}
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
@@ -252,6 +278,18 @@ func (state *model) closeFlyoutSubmenusOnly() {
 func (state *model) closeAllMenuSubmenus() {
 	state.resetLanguageMenuFilter()
 	state.closeFlyoutSubmenusOnly()
+}
+
+func (state *model) closeAllMenus() {
+	if state == nil {
+		return
+	}
+	state.closeAllMenuSubmenus()
+	state.menuOpen = -1
+	state.menuOverflowOpen = false
+	state.winAppMenuOpen = false
+	state.winAppMenuHadChild = false
+	state.menuHoverGeo().hoverOpenedTopMenu = -1
 }
 
 func (state *model) activeFlyoutParentCommand() string {
@@ -530,7 +568,7 @@ func (state *model) handleMenuPointerMove(event gfx.PointerEvent) (gfx.EventResu
 	} else if pt.Y >= menuHeight {
 		geo.hoverOpenedTopMenu = -1
 	}
-	if state.winAppMenuOpen && (state.menuOpen >= 0 || event.Viewport.Width >= 760) && event.Target.Scope() == menuScope {
+	if state.winAppMenuOpen && (state.menuOpen >= 0 || event.Viewport.Width >= winAppSideBySideMinWidth) && event.Target.Scope() == menuScope {
 		hoveredTop := -1
 		for _, index := range topMenuBarOrder {
 			if !menuHidden(index) && event.Target == menuScope.At(index) {
@@ -636,6 +674,10 @@ func (state *model) selectTopMenu(index int) {
 		state.searchMenuOffset = 0
 	case 3:
 		state.viewMenuOffset = 0
+	case menuIndexSettings:
+		state.settingsMenuOffset = 0
+	case menuIndexTools:
+		state.toolsMenuOffset = 0
 	case 11:
 		state.windowRecentOffset = 0
 	}
@@ -937,10 +979,7 @@ func (state *model) paintWinAppRootMenu(canvas *gfx.Canvas, size gfx.Size, leadi
 					if geo.hoverOpenedTopMenu == index {
 						geo.hoverOpenedTopMenu = -1
 					} else {
-						state.closeAllMenuSubmenus()
-						state.menuOpen = -1
-						state.winAppMenuOpen, state.winAppMenuHadChild = false, false
-						geo.hoverOpenedTopMenu = -1
+						state.closeAllMenus()
 						closed = true
 					}
 				} else {
@@ -960,9 +999,7 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 	state.syncWinAppMenuState()
 	palette := state.palette()
 	if state.hasBlockingModal() {
-		state.menuOpen = -1
-		state.winAppMenuOpen, state.winAppMenuHadChild = false, false
-		state.closeAllMenuSubmenus()
+		state.closeAllMenus()
 		return
 	}
 	hasOpenSubmenu := state.menuOpen >= 0 && state.menuOpen < len(menuCommands) && !menuHidden(state.menuOpen)
@@ -979,9 +1016,7 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 	canvas.HitWithOptions(menuBarDismissID, gfx.Rect{X: leading, Y: 0, Width: max(0, usableRight-leading), Height: menuHeight}, state.preferenceText("Close menu"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
 	canvas.HitWithOptions(menuDismissID, gfx.Rect{Y: menuHeight, Width: size.Width, Height: max(0, size.Height-menuHeight)}, state.preferenceText("Close menu"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
 	if canvas.Clicked(menuDismissID) || canvas.Clicked(menuBarDismissID) {
-		state.menuOpen = -1
-		state.winAppMenuOpen, state.winAppMenuHadChild = false, false
-		state.closeAllMenuSubmenus()
+		state.closeAllMenus()
 		canvas.PopLayer()
 		return
 	}
@@ -990,7 +1025,7 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 	geo := state.menuHoverGeo()
 	geo.inPaintOpenMenu = false
 	var rootPanel gfx.Rect
-	showSideBySideRoot := state.winAppMenuOpen && (state.menuOpen < 0 || size.Width >= 760)
+	showSideBySideRoot := state.winAppMenuOpen && (state.menuOpen < 0 || size.Width >= winAppSideBySideMinWidth)
 	if showSideBySideRoot {
 		var closed bool
 		rootPanel, closed = state.paintWinAppRootMenu(canvas, size, leading)
@@ -1088,8 +1123,9 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 		}
 	}
 	parentMenu := submenuParentMenu(state.menuOpen)
+	backToAppRoot := parentMenu < 0 && state.winAppMenuOpen && !showSideBySideRoot
 	backOffset := float32(0)
-	if parentMenu >= 0 {
+	if parentMenu >= 0 || backToAppRoot {
 		backOffset = submenuBackRowHeight
 	}
 	width := float32(218)
@@ -1114,7 +1150,15 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	available := size.Height - menuHeight - statusHeight - 8 - backOffset
 	if state.menuOpen == menuIndexSettings || state.menuOpen == menuIndexTools {
-		rowHeight = min(rowHeight, (available-8)/float32(count))
+		if (available-8)/float32(count) < 20 {
+			available = size.Height - menuHeight - 8 - backOffset
+		}
+		if (available-8)/float32(count) < 19.5 {
+			rowHeight, controls = 21, 44
+			visible = min(count, max(1, int((available-controls-8)/rowHeight)))
+		} else {
+			rowHeight = min(rowHeight, (available-8)/float32(count))
+		}
 	}
 	if state.menuOpen == menuIndexFile && float32(count)*rowHeight+8 > available {
 		rowHeight, controls = 20, 44
@@ -1137,6 +1181,14 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 		state.revealSearchSubmenuParent()
 		state.searchMenuOffset = min(max(0, state.searchMenuOffset), count-visible)
 	}
+	if state.menuOpen == menuIndexSettings {
+		state.settingsMenuVisible = visible
+		state.settingsMenuOffset = min(max(0, state.settingsMenuOffset), count-visible)
+	}
+	if state.menuOpen == menuIndexTools {
+		state.toolsMenuVisible = visible
+		state.toolsMenuOffset = min(max(0, state.toolsMenuOffset), count-visible)
+	}
 	if state.menuOpen != menuIndexFile && state.menuOpen != menuIndexEdit && state.menuOpen != menuIndexSearch && float32(count)*20 > available {
 		available = size.Height - menuHeight - 8 - backOffset
 	}
@@ -1158,6 +1210,10 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 		canvas.HitWithOptions(editMenuPanelID, panel, "Edit menu", gfx.HitOptions{Role: gfx.RoleMenu})
 	} else if state.menuOpen == menuIndexSearch {
 		canvas.HitWithOptions(searchMenuPanelID, panel, "Search menu", gfx.HitOptions{Role: gfx.RoleMenu})
+	} else if state.menuOpen == menuIndexSettings {
+		canvas.HitWithOptions(settingsMenuPanelID, panel, "Settings menu", gfx.HitOptions{Role: gfx.RoleMenu})
+	} else if state.menuOpen == menuIndexTools {
+		canvas.HitWithOptions(toolsMenuPanelID, panel, "Tools menu", gfx.HitOptions{Role: gfx.RoleMenu})
 	}
 	backClicked := false
 	if backOffset > 0 {
@@ -1170,6 +1226,10 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 			previousID, nextID, noun = fileMenuPreviousID, fileMenuNextID, "File"
 		} else if state.menuOpen == menuIndexSearch {
 			previousID, nextID, noun = searchMenuPreviousID, searchMenuNextID, "Search"
+		} else if state.menuOpen == menuIndexSettings {
+			previousID, nextID, noun = settingsMenuPreviousID, settingsMenuNextID, "Settings"
+		} else if state.menuOpen == menuIndexTools {
+			previousID, nextID, noun = toolsMenuPreviousID, toolsMenuNextID, "Tools"
 		}
 		for _, control := range []struct {
 			id    gfx.ID
@@ -1184,13 +1244,23 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 			bounds := gfx.Rect{X: x + 4, Y: control.y, Width: width - 8, Height: 22}
 			canvas.DrawIcon(control.icon, gfx.Rect{X: bounds.X + bounds.Width/2 - 8, Y: bounds.Y + 3, Width: 16, Height: 16}, palette.muted)
 			if hitButton(canvas, control.id, bounds, control.label) {
-				if state.menuOpen == menuIndexFile {
+				switch state.menuOpen {
+				case menuIndexFile:
 					state.fileMenuOffset = min(max(0, state.fileMenuOffset+control.step), count-visible)
-				} else if state.menuOpen == menuIndexSearch {
+					state.closeFlyoutSubmenusOnly()
+				case menuIndexSearch:
 					state.searchMenuOffset = min(max(0, state.searchMenuOffset+control.step), count-visible)
 					state.closeSearchSubmenus()
-				} else {
+					state.closeFlyoutSubmenusOnly()
+				case menuIndexSettings:
+					state.settingsMenuOffset = min(max(0, state.settingsMenuOffset+control.step), count-visible)
+					state.closeFlyoutSubmenusOnly()
+				case menuIndexTools:
+					state.toolsMenuOffset = min(max(0, state.toolsMenuOffset+control.step), count-visible)
+					state.closeFlyoutSubmenusOnly()
+				default:
 					state.editMenuOffset = min(max(0, state.editMenuOffset+control.step), count-visible)
+					state.closeFlyoutSubmenusOnly()
 				}
 			}
 		}
@@ -1206,7 +1276,6 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 		menuHot = canvas.FocusVisible()
 	}
 	activeFlyoutCmd := state.activeFlyoutParentCommand()
-	settingsOrder := [...]int{0, 14, 15, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16}
 	for row := 0; row < visible; row++ {
 		index := row
 		if state.menuOpen == 0 {
@@ -1215,8 +1284,10 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 			index += state.editMenuOffset
 		} else if state.menuOpen == 2 {
 			index += state.searchMenuOffset
-		} else if state.menuOpen == 6 && row < len(settingsOrder) {
-			index = settingsOrder[row]
+		} else if state.menuOpen == 6 {
+			index = settingsVisualIndex(state.settingsMenuOffset + row)
+		} else if state.menuOpen == menuIndexTools {
+			index += state.toolsMenuOffset
 		}
 		command := commands[index]
 		item := gfx.Rect{X: rows.X, Y: rows.Y + float32(row)*rowHeight, Width: rows.Width, Height: rowHeight}
@@ -1283,6 +1354,14 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 		canvas.AfterPaint(func() {
 			state.selectTopMenu(parent)
 		})
+	} else if backClicked && backToAppRoot {
+		anchor := menuBarAnchorIndex(state.menuOpen)
+		canvas.AfterPaint(func() {
+			state.closeAllMenuSubmenus()
+			state.menuOpen = -1
+			state.winAppMenuHadChild = false
+		})
+		canvas.RequestFocus(menuScope.At(anchor))
 	} else if selected != "" {
 		command := selected
 		canvas.AfterPaint(func() {
@@ -1313,8 +1392,8 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 		state.paintHashMenu(canvas, size, x, x+width, rows.Y+float32(state.hashMenuIndex)*rowHeight)
 	}
 	if state.productivityMenu != "" && state.menuOpen == 7 {
-		index := slices.Index(commands, state.productivityMenu)
-		state.paintProductivityMenu(canvas, size, x, x+width, rows.Y+float32(index)*rowHeight)
+		index := slices.Index(commands, state.productivityMenu) - state.toolsMenuOffset
+		state.paintProductivityMenu(canvas, size, x, x+width, rows.Y+float32(max(0, index))*rowHeight)
 	}
 	if state.windowSortMenuOpen && state.menuOpen == 11 {
 		state.paintWindowSortMenu(canvas, size, x+width, rows.Y)
@@ -1573,7 +1652,7 @@ func (state *model) paintWindowSubmenu(canvas *gfx.Canvas, size gfx.Size, origin
 	for index, command := range []string{"Sort By", "Windows..."} {
 		item := gfx.Rect{X: x + 4, Y: contentTop + float32(index)*25, Width: width - 8, Height: 25}
 		id := menuItemScope.At(index)
-		if canvas.Hovered() == id || index == 0 && state.windowSortMenuOpen {
+		if canvas.Hovered() == id || canvas.FocusVisible() == id || index == 0 && state.windowSortMenuOpen {
 			canvas.Rounded(item, 5, palette.hover)
 		}
 		if icon, ok := menuCommandIcon(command); ok {
@@ -1622,7 +1701,7 @@ func (state *model) paintWindowSubmenu(canvas *gfx.Canvas, size gfx.Size, origin
 		doc := tabs[index]
 		item := gfx.Rect{X: rows.X, Y: rows.Y + float32(row)*23, Width: rows.Width, Height: 23}
 		id := windowRecentScope.At(index)
-		if canvas.Hovered() == id {
+		if canvas.Hovered() == id || canvas.FocusVisible() == id {
 			canvas.Rounded(item, 5, palette.hover)
 		}
 		checked := doc == current
@@ -1654,7 +1733,7 @@ func (state *model) paintWindowSubmenu(canvas *gfx.Canvas, size gfx.Size, origin
 	if selectedIndex >= 0 {
 		chosen := tabs[selectedIndex]
 		state.cancelMacroForCommand()
-		state.menuOpen, state.windowSortMenuOpen = -1, false
+		state.closeAllMenus()
 		state.paneDocs[state.activePane] = chosen
 		state.space.Select(state.documentIndex(chosen))
 		state.focusEditorOnTabClick(canvas)
@@ -1906,7 +1985,7 @@ func (state *model) paintRunSubmenu(canvas *gfx.Canvas, size gfx.Size, origin fl
 		color := palette.text
 		if disabled {
 			color = palette.muted
-		} else if canvas.Hovered() == id {
+		} else if canvas.Hovered() == id || canvas.FocusVisible() == id {
 			canvas.Rounded(item, 5, palette.hover)
 		}
 		icon := terminalIcon
@@ -1934,7 +2013,7 @@ func (state *model) paintRunSubmenu(canvas *gfx.Canvas, size gfx.Size, origin fl
 	if chosen == 0 {
 		state.command("Run...")
 	} else if chosen > 0 {
-		state.menuOpen = -1
+		state.closeAllMenus()
 		if err := state.launchRunTemplate(state.namedRuns[chosen-1].Template); err != nil {
 			state.notice = "Run failed: " + err.Error()
 		}

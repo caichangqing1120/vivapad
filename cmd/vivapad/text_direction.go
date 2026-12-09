@@ -30,7 +30,7 @@ func (state *model) restoreSessionDirection(rtl map[string]bool) {
 func (state *model) setTextDirection(rtl bool) {
 	doc := state.paneDocument(state.activePane)
 	doc.RTL = rtl
-	state.menuOpen, state.menuOverflowOpen = -1, false
+	state.closeAllMenus()
 	state.requestEditorCommandFocus()
 	state.invalidator.Invalidate()
 }

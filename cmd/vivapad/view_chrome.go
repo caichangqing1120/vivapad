@@ -124,13 +124,13 @@ func (state *model) paintWinAppMenuButton(canvas *gfx.Canvas, leading, rightEdge
 	label := state.tr("Main Menu", "主菜单")
 	if hitButton(canvas, winAppMenuButtonID, bounds, label) {
 		if active {
-			state.winAppMenuOpen, state.winAppMenuHadChild = false, false
-			state.menuOpen, state.menuOverflowOpen = -1, false
-			state.closeAllMenuSubmenus()
+			state.closeAllMenus()
 		} else {
-			state.winAppMenuOpen, state.winAppMenuHadChild = true, false
-			state.menuOpen, state.menuOverflowOpen = -1, false
-			state.closeAllMenuSubmenus()
+			state.closeAllMenus()
+			state.winAppMenuOpen = true
+			if firstRoot := state.firstEnabledTopMenuID(); !firstRoot.IsZero() {
+				canvas.RequestFocus(firstRoot)
+			}
 		}
 	}
 	if !active && hovered {
@@ -323,16 +323,16 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 	if state.fullscreen {
 		rightEdge = max(leftEdge, width-30)
 	}
-	if state.winSchemeATitleTabs() {
-		state.paintWinAppMenuButton(canvas, leading, rightEdge, y, stripH, width)
-		if leading+46 <= rightEdge {
-			leftEdge = leading + 46
-		}
+	if state.winSchemeATitleTabs() && leading+46 <= rightEdge {
+		leftEdge = leading + 46
 	}
 	contentWidth := max(0, rightEdge-leftEdge)
 	canvas.HitWithOptions(tabBarID, gfx.Rect{X: leftEdge, Y: y, Width: contentWidth, Height: stripH}, state.tr("Double-click to create new tab", "双击空白处新建标签页"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
 	if inTitlebar && state.customTitlebar {
 		canvas.MoveRegion(gfx.Rect{Y: y, Width: rightEdge, Height: stripH})
+	}
+	if state.winSchemeATitleTabs() {
+		state.paintWinAppMenuButton(canvas, leading, rightEdge, y, stripH, width)
 	}
 	const tabGap = float32(4)
 	if state.tabCloseLockedWidth > 0 {

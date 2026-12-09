@@ -169,7 +169,7 @@ func (state *model) paintOverflowMenu(canvas *gfx.Canvas, size gfx.Size) {
 		color := palette.text
 		if !enabled {
 			color = palette.muted
-		} else if canvas.Hovered() == id {
+		} else if canvas.Hovered() == id || canvas.FocusVisible() == id {
 			canvas.Rounded(item, 5, palette.hover)
 		}
 		smallLabel(canvas, label, gfx.Rect{X: item.X + 9, Y: item.Y, Width: item.Width - 18, Height: item.Height}, color, 11)
@@ -187,18 +187,7 @@ func (state *model) paintOverflowMenu(canvas *gfx.Canvas, size gfx.Size) {
 
 func (state *model) paintWindowSortMenu(canvas *gfx.Canvas, size gfx.Size, parentRight, parentY float32) {
 	palette := state.palette()
-	width := min(float32(252), size.Width-8)
-	x := parentRight
-	if x+width > size.Width-4 {
-		parentLeft := max(0, parentRight-300)
-		if parentLeft >= width+4 {
-			x = parentLeft - width
-		} else if parentLeft < size.Width-parentRight {
-			x = max(4, size.Width-width-4)
-		} else {
-			x = 4
-		}
-	}
+	x, width := placeSubmenuHorizontal(size.Width, state.submenuParentLeft(parentRight), parentRight, 252)
 	height := float32(len(windowSortCommands))*24 + 8
 	if parentY <= 0 {
 		parentY = menuHeight + 4 + submenuBackRowHeight
@@ -213,7 +202,7 @@ func (state *model) paintWindowSortMenu(canvas *gfx.Canvas, size gfx.Size, paren
 	for index, command := range windowSortCommands {
 		item := gfx.Rect{X: x + 4, Y: y + 4 + float32(index)*24, Width: width - 8, Height: 24}
 		id := windowSortScope.At(index)
-		if canvas.Hovered() == id {
+		if canvas.Hovered() == id || canvas.FocusVisible() == id {
 			canvas.Rounded(item, 5, palette.hover)
 		}
 		display := state.preferenceText(command.label)

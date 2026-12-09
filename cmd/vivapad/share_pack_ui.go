@@ -208,6 +208,9 @@ func (state *model) paintSharePackDialog(canvas *gfx.Canvas, size gfx.Size) {
 	surface := state.settingsColors()
 	w := min(float32(600), max(340, size.Width-28))
 	h := min(float32(430), max(290, size.Height-20))
+	if topMinY := state.customTitlebarTopClearance(canvas, 8); topMinY > 0 && size.Height > 0 {
+		h = min(h, max(140, size.Height-topMinY-12))
+	}
 	compact := h < 405
 	gap := float32(12)
 	sec1H, sec2H, sec3H := float32(120), float32(62), float32(74)

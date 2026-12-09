@@ -13,7 +13,9 @@ func (state *model) paintByteRangeDialog(canvas *gfx.Canvas, size gfx.Size) {
 	canvas.SetEscapeTarget(byteRangeCloseID)
 	canvas.PushLayer(3)
 	width, height := min(float32(470), size.Width-32), float32(270)
-	x, y := size.Width-width-16, min(float32(100), size.Height-height-statusHeight-4)
+	topFloor := max(state.topChromeHeight()+4, state.customTitlebarTopClearance(canvas, 8))
+	x := size.Width - width - 16
+	y := max(topFloor, min(max(float32(100), topFloor), size.Height-height-statusHeight-4))
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	state.paintDialogSurface(canvas, panel)
 	canvas.HitWithOptions(byteRangePanelID, panel, state.tr("Find characters in range", "按字节范围查找字符"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})

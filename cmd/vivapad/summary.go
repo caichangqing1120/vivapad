@@ -96,6 +96,7 @@ func (state *model) paintSummary(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	defer closeShell()
 	x, y := shell.X, shell.Y
+	width, height = shell.Width, shell.Height
 	canvas.Fill(gfx.Rect{X: x + 18, Y: y + 46, Width: width - 36, Height: 1}, palette.border)
 	printer := message.NewPrinter(language.English)
 	rows := make([]string, 0, 8)

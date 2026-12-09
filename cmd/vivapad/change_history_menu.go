@@ -20,9 +20,8 @@ var changeHistoryItems = [...]changeHistoryItem{
 
 func (state *model) paintChangeHistoryMenu(canvas *gfx.Canvas, size gfx.Size, parentRight, parentY float32) {
 	palette := state.palette()
-	width := min(float32(300), size.Width-parentRight-4)
+	x, width := placeSubmenuHorizontal(size.Width, state.submenuParentLeft(parentRight), parentRight, 300)
 	height := float32(len(changeHistoryItems))*27 + 8
-	x := parentRight
 	y := min(parentY, max(menuHeight, size.Height-statusHeight-height-4))
 	_, _, childLayer := state.openMenuLayers()
 	canvas.PushLayer(childLayer)

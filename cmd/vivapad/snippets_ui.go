@@ -373,6 +373,7 @@ func (state *model) paintSnippetsDialog(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	defer closeShell()
 	x, y := shell.X, shell.Y
+	width, height = shell.Width, shell.Height
 
 	bodyTop := y + 54
 	bodyH := max(120, height-68)

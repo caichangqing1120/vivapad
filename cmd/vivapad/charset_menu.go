@@ -11,7 +11,7 @@ var charsetCommands = document.LegacyEncodings()
 
 func (state *model) paintCharsetMenu(canvas *gfx.Canvas, size gfx.Size, parentRight float32) {
 	palette := state.palette()
-	width := min(float32(294), size.Width-8)
+	x, width := placeSubmenuHorizontal(size.Width, state.submenuParentLeft(parentRight), parentRight, 294)
 	available := size.Height - menuHeight - statusHeight - 8
 	rowHeight := float32(22)
 	scrolling := float32(len(charsetCommands))*rowHeight+8 > available
@@ -24,8 +24,11 @@ func (state *model) paintCharsetMenu(canvas *gfx.Canvas, size gfx.Size, parentRi
 	state.charsetVisible = visible
 	state.charsetOffset = min(max(0, state.charsetOffset), len(charsetCommands)-visible)
 	height := float32(visible)*rowHeight + controls + 8
-	x := min(parentRight, size.Width-width-4)
-	y := max(menuHeight, min(menuHeight+4, size.Height-statusHeight-height-4))
+	anchorY := menuHeight + 4
+	if triggerY, ok := state.currentOpenFlyoutTriggerY(canvas); ok {
+		anchorY = triggerY
+	}
+	y := max(menuHeight, min(anchorY, size.Height-statusHeight-height-4))
 	_, _, childLayer := state.openMenuLayers()
 	canvas.PushLayer(childLayer)
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
@@ -59,7 +62,7 @@ func (state *model) paintCharsetMenu(canvas *gfx.Canvas, size gfx.Size, parentRi
 		spec := charsetCommands[index]
 		item := gfx.Rect{X: x + 4, Y: y + 4 + controls/2 + float32(row)*rowHeight, Width: width - 8, Height: rowHeight}
 		id := charsetScope.At(index)
-		if canvas.Hovered() == id {
+		if canvas.Hovered() == id || canvas.FocusVisible() == id {
 			canvas.Rounded(item, 5, palette.hover)
 		}
 		checked := state.menuOpen == 4 && state.space.Current().Encoding() == spec.Encoding
@@ -78,7 +81,7 @@ func (state *model) paintCharsetMenu(canvas *gfx.Canvas, size gfx.Size, parentRi
 		return
 	}
 	openFile := state.menuOpen == 0
-	state.menuOpen, state.charsetMenuOpen = -1, false
+	state.closeAllMenus()
 	if openFile {
 		encoding := charsetCommands[selected].Encoding
 		canvas.AfterPaint(func() {

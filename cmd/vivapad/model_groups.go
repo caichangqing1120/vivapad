@@ -208,6 +208,7 @@ type modelSearchReplaceState struct {
 // Migration note: submenu open flags are reset centrally via closeAllMenuSubmenus().
 type modelMenuOverlayState struct {
 	lastMenuHover         gfx.ID
+	pendingMenuFocus      gfx.ID
 	editorContext         editorContextMenu
 	tabContext            tabContextMenu
 	statusPopup           statusPopup
@@ -234,6 +235,10 @@ type modelMenuOverlayState struct {
 	viewMenuVisible       int
 	editMenuOffset        int
 	editMenuVisible       int
+	settingsMenuOffset    int
+	settingsMenuVisible   int
+	toolsMenuOffset       int
+	toolsMenuVisible      int
 	hashMenuIndex         int
 	lineMenuOffset        int
 	lineMenuVisible       int

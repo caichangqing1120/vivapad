@@ -17,9 +17,7 @@ type tabContextMenu struct {
 }
 
 func (state *model) openTabContextMenu(event gfx.PointerEvent, doc *document.Document, pane int) gfx.EventResult {
-	state.menuOpen = -1
-	state.closeAllMenuSubmenus()
-	state.menuOverflowOpen = false
+	state.closeAllMenus()
 	state.wordCompletion = nil
 	state.editorContext.state = state.editorContext.state.Close()
 	state.tabContext = tabContextMenu{

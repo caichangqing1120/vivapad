@@ -217,6 +217,7 @@ func (state *model) paintDraftTrashDialog(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	defer closeShell()
 	x, y := shell.X, shell.Y
+	width, height = shell.Width, shell.Height
 
 	bodyTop := y + 54
 	bodyH := max(80, height-110)

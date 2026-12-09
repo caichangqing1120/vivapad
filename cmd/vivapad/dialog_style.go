@@ -23,6 +23,22 @@ type modalShellSpec struct {
 	OnClose       func()
 }
 
+func (state *model) customTitlebarTopClearance(canvas *gfx.Canvas, pad float32) float32 {
+	if state == nil || state.fullscreen {
+		return 0
+	}
+	var leading, trailing float32
+	if canvas != nil {
+		leading, trailing = state.titlebarInsets(canvas)
+	} else if state.testTitlebarInsets != nil {
+		leading, trailing = state.testTitlebarInsets[0], state.testTitlebarInsets[1]
+	}
+	if state.customTitlebar || leading > 0 || trailing > 0 {
+		return customTitlebarHeightFor(state, false) + pad
+	}
+	return 0
+}
+
 func (state *model) beginModalShell(canvas *gfx.Canvas, size gfx.Size, spec modalShellSpec) (gfx.Rect, func(), bool) {
 	palette := state.palette()
 	surface := state.settingsColors()
@@ -75,11 +91,20 @@ func (state *model) beginModalShell(canvas *gfx.Canvas, size gfx.Size, spec moda
 		}
 	}
 
+	shellH := spec.Height
+	topMinY := state.customTitlebarTopClearance(canvas, 8)
+	if topMinY > 0 && size.Height > 0 {
+		shellH = min(shellH, max(140, size.Height-topMinY-12))
+	}
+	shellY := (size.Height - shellH) / 2
+	if topMinY > 0 {
+		shellY = max(topMinY, shellY)
+	}
 	shell := gfx.Rect{
 		X:      (size.Width - spec.Width) / 2,
-		Y:      (size.Height - spec.Height) / 2,
+		Y:      shellY,
 		Width:  spec.Width,
-		Height: spec.Height,
+		Height: shellH,
 	}
 	state.paintDialogSurface(canvas, shell)
 	canvas.Block(shell)

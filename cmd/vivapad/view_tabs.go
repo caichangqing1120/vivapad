@@ -97,7 +97,7 @@ func (state *model) moveViewTab(command string) {
 
 func (state *model) paintViewTabMenu(canvas *gfx.Canvas, size gfx.Size, parentRight float32) {
 	palette := state.palette()
-	width := min(float32(260), size.Width-parentRight-4)
+	x, width := placeSubmenuHorizontal(size.Width, state.submenuParentLeft(parentRight), parentRight, 260)
 	available := size.Height - menuHeight - statusHeight - 8
 	rowHeight := float32(24)
 	scrolling := float32(len(viewTabCommands))*rowHeight+8 > available
@@ -113,8 +113,11 @@ func (state *model) paintViewTabMenu(canvas *gfx.Canvas, size gfx.Size, parentRi
 		controls = 44
 	}
 	height := float32(visible)*rowHeight + controls + 8
-	x := parentRight
-	y := min(menuHeight+4+10*27, max(menuHeight, size.Height-statusHeight-height-4))
+	anchorY := menuHeight + 4 + 10*27
+	if triggerY, ok := state.currentOpenFlyoutTriggerY(canvas); ok {
+		anchorY = triggerY
+	}
+	y := min(anchorY, max(menuHeight, size.Height-statusHeight-height-4))
 	_, _, childLayer := state.openMenuLayers()
 	canvas.PushLayer(childLayer)
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
@@ -138,7 +141,7 @@ func (state *model) paintViewTabMenu(canvas *gfx.Canvas, size gfx.Size, parentRi
 		command := viewTabCommands[index]
 		item := gfx.Rect{X: x + 4, Y: y + 4 + controls/2 + float32(row)*rowHeight, Width: width - 8, Height: rowHeight}
 		id := viewTabScope.At(index)
-		if canvas.Hovered() == id {
+		if canvas.Hovered() == id || canvas.FocusVisible() == id {
 			canvas.Rounded(item, 5, palette.hover)
 		}
 		checked := isTabColorCommand(command) && state.tabColors[state.paneDocument(state.activePane)] == tabColorCommand(command)

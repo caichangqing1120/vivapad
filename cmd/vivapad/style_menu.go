@@ -27,9 +27,8 @@ func (state *model) paintStylePopup(canvas *gfx.Canvas, size gfx.Size, parentRig
 		scope = markJumpScope
 		labels = append(labels, "Find Mark Style")
 	}
-	width := min(float32(228), size.Width-parentRight-4)
+	x, width := placeSubmenuHorizontal(size.Width, state.submenuParentLeft(parentRight), parentRight, 228)
 	height := float32(len(labels))*27 + 8
-	x := parentRight
 	y := min(parentY, max(menuHeight, size.Height-statusHeight-height-4))
 	_, _, childLayer := state.openMenuLayers()
 	canvas.PushLayer(childLayer)
@@ -38,7 +37,7 @@ func (state *model) paintStylePopup(canvas *gfx.Canvas, size gfx.Size, parentRig
 	for index, label := range labels {
 		item := gfx.Rect{X: x + 4, Y: y + 4 + float32(index)*27, Width: width - 8, Height: 27}
 		id := scope.At(index)
-		if canvas.Hovered() == id {
+		if canvas.Hovered() == id || canvas.FocusVisible() == id {
 			canvas.Rounded(item, 5, palette.hover)
 		}
 		if index < len(palette.tokenMarks) {
@@ -56,7 +55,7 @@ func (state *model) paintStylePopup(canvas *gfx.Canvas, size gfx.Size, parentRig
 	if selected < 0 {
 		return
 	}
-	state.menuOpen, state.styleMenuMode, state.markJumpMenuOpen = -1, "", false
+	state.closeAllMenus()
 	switch mode {
 	case "all", "one":
 		state.styleToken(selected, mode == "all")

@@ -166,7 +166,7 @@ func (state *model) rebuildClipboardRingFilter() {
 }
 
 func (state *model) openClipboardRingDialog() {
-	state.menuOpen, state.recentOpen, state.menuOverflowOpen = -1, false, false
+	state.closeAllMenus()
 	if sysClip, err := app.ClipboardText(); err == nil && sysClip != "" {
 		if len(state.clipboardRing) == 0 || state.clipboardRing[0].text != sysClip {
 			state.recordClipboardHistory(sysClip)
@@ -320,6 +320,10 @@ func (state *model) paintClipboardRingDialog(canvas *gfx.Canvas, size gfx.Size) 
 
 	width := min(float32(620), max(290, size.Width-28))
 	height := min(float32(420), max(250, size.Height-34))
+	topMinY := state.customTitlebarTopClearance(canvas, 8)
+	if topMinY > 0 && size.Height > 0 {
+		height = min(height, max(140, size.Height-topMinY-12))
+	}
 	x, y := (size.Width-width)/2, (size.Height-height)/2
 	if size.Width >= 760 && size.Height >= 520 {
 		if cb, ok := state.codeEditor().CaretBounds(); ok && cb.Width >= 0 && cb.Height > 0 {
@@ -327,9 +331,12 @@ func (state *model) paintClipboardRingDialog(canvas *gfx.Canvas, size gfx.Size) 
 			if cb.Y+cb.Height+height+12 <= size.Height-28 {
 				y = cb.Y + cb.Height + 8
 			} else {
-				y = max(44, cb.Y-height-8)
+				y = max(max(44, topMinY), cb.Y-height-8)
 			}
 		}
+	}
+	if topMinY > 0 {
+		y = max(topMinY, y)
 	}
 	shell := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	canvas.Elevate(shell, 12, gfx.ShadowLG)

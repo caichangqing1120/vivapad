@@ -14,10 +14,13 @@ var autoCompletionCommands = [...]string{
 
 func (state *model) paintAutoCompletionMenu(canvas *gfx.Canvas, size gfx.Size, parentRight float32) {
 	palette := state.palette()
-	width := min(float32(275), size.Width-parentRight-4)
+	x, width := placeSubmenuHorizontal(size.Width, state.submenuParentLeft(parentRight), parentRight, 275)
 	height := float32(len(autoCompletionCommands))*27 + 8
-	x := parentRight
-	y := min(menuHeight+4+17*27, max(menuHeight, size.Height-statusHeight-height-4))
+	anchorY := menuHeight + 4 + 17*27
+	if triggerY, ok := state.currentOpenFlyoutTriggerY(canvas); ok {
+		anchorY = triggerY
+	}
+	y := min(anchorY, max(menuHeight, size.Height-statusHeight-height-4))
 	_, _, childLayer := state.openMenuLayers()
 	canvas.PushLayer(childLayer)
 	state.paintElevatedSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: height}, 8)
@@ -27,7 +30,7 @@ func (state *model) paintAutoCompletionMenu(canvas *gfx.Canvas, size gfx.Size, p
 		id := autoCompletionScope.At(index)
 		disabled := (command == previousHintCommand || command == nextHintCommand) &&
 			(state.calltip == nil || len(state.calltip.call.Overloads) < 2)
-		if !disabled && canvas.Hovered() == id {
+		if !disabled && (canvas.Hovered() == id || canvas.FocusVisible() == id) {
 			canvas.Rounded(item, 5, palette.hover)
 		}
 		color := palette.text

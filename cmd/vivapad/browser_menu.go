@@ -11,7 +11,7 @@ const namedBrowserMenuCommand = "View Current File in"
 var viewNamedBrowsers = [...]external.NamedBrowser{external.Firefox, external.Chrome, external.Edge, external.InternetExplorer}
 
 func (state *model) openCurrentFileInNamedBrowser(browser external.NamedBrowser) {
-	state.menuOpen, state.namedBrowserMenuOpen = -1, false
+	state.closeAllMenus()
 	state.requestEditorCommandFocus()
 	doc := state.paneDocument(state.activePane)
 	path := doc.Path
@@ -46,14 +46,12 @@ func (state *model) openCurrentFileInNamedBrowser(browser external.NamedBrowser)
 }
 
 func (state *model) paintNamedBrowserMenu(canvas *gfx.Canvas, size gfx.Size, parentRight, parentY float32) {
-	width := min(float32(190), size.Width-8)
-	x := min(parentRight, size.Width-width-4)
 	var labels [len(viewNamedBrowsers)]string
 	for index, browser := range viewNamedBrowsers {
 		labels[index] = string(browser)
 	}
 	if selected := state.paintSubmenu(canvas, size, parentRight, submenuSpec{
-		Scope: namedBrowserScope, Commands: labels[:], Width: width, X: x, AnchorY: max(menuHeight, parentY),
+		Scope: namedBrowserScope, Commands: labels[:], MaxWidth: 190, AnchorY: max(menuHeight, parentY),
 		Disabled: func(index int, _ string) bool { return !external.NamedBrowserSupported(viewNamedBrowsers[index]) },
 	}); selected >= 0 {
 		state.openCurrentFileInNamedBrowser(viewNamedBrowsers[selected])

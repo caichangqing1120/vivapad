@@ -148,7 +148,7 @@ func (state *model) command(command string) {
 		if err := doc.ClearChangeHistoryPreflight(); err != nil {
 			// A refusal still dismisses the menus and returns focus, so the user can
 			// retry after finishing the composition.
-			state.menuOpen, state.changeHistoryMenuOpen, state.menuOverflowOpen = -1, false, false
+			state.closeAllMenus()
 			state.notice = err.Error()
 			state.restoreEditorCommandFocus(dispatchCmd)
 			return
@@ -168,6 +168,11 @@ func (state *model) command(command string) {
 	before := doc.Editor.String()
 	editStart := doc.Editor.Selection().Start
 	defer func() {
+		if state.menuOpen < 0 {
+			state.menuOverflowOpen = false
+			state.winAppMenuOpen = false
+			state.winAppMenuHadChild = false
+		}
 		notice := state.notice
 		if trackActiveSource {
 			state.bookmarkLines(doc)
@@ -186,6 +191,7 @@ func (state *model) command(command string) {
 		}
 	}()
 	state.menuOpen = -1
+	state.menuOverflowOpen = false
 	state.closeAllMenuSubmenus()
 	if state.openProductivityMenu(dispatchCmd, fromMenu) {
 		return

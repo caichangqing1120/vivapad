@@ -122,7 +122,7 @@ func (state *model) productivityMenuKey(event gfx.KeyEvent) (gfx.EventResult, bo
 		}
 		if event.Key == gfx.KeyEscape || (event.Key == gfx.KeyLeft && (event.Target.Scope() == hashScope || event.Target == algoFocus)) {
 			state.hashMenuOpen = false
-			return gfx.EventResult{Handled: true, Repaint: true, Focus: algoFocus, FocusVisible: true}, true
+			return state.focusMenuTarget(algoFocus), true
 		}
 		if event.Target.Scope() == hashScope {
 			idx := -1
@@ -144,14 +144,14 @@ func (state *model) productivityMenuKey(event gfx.KeyEvent) (gfx.EventResult, bo
 				}
 			case gfx.KeyUp:
 				idx = (max(0, idx) + len(hashCommands) - 1) % len(hashCommands)
-				return gfx.EventResult{Handled: true, Repaint: true, Focus: hashScope.At(idx), FocusVisible: true}, true
+				return state.focusMenuTarget(hashScope.At(idx)), true
 			case gfx.KeyDown:
 				idx = (idx + 1) % len(hashCommands)
-				return gfx.EventResult{Handled: true, Repaint: true, Focus: hashScope.At(idx), FocusVisible: true}, true
+				return state.focusMenuTarget(hashScope.At(idx)), true
 			case gfx.KeyHome:
-				return gfx.EventResult{Handled: true, Repaint: true, Focus: hashScope.At(0), FocusVisible: true}, true
+				return state.focusMenuTarget(hashScope.At(0)), true
 			case gfx.KeyEnd:
-				return gfx.EventResult{Handled: true, Repaint: true, Focus: hashScope.At(len(hashCommands) - 1), FocusVisible: true}, true
+				return state.focusMenuTarget(hashScope.At(len(hashCommands) - 1)), true
 			}
 		}
 	}
@@ -166,7 +166,7 @@ func (state *model) productivityMenuKey(event gfx.KeyEvent) (gfx.EventResult, bo
 			if event.Target == id && canOpen {
 				if event.Key == gfx.KeyRight || event.Key == gfx.KeyEnter {
 					state.openFlyoutSubmenu(state.menuOpen, label)
-					return gfx.EventResult{Handled: true, Repaint: true, Focus: productivityScope.At(0), FocusVisible: true}, true
+					return state.focusMenuTarget(productivityScope.At(0)), true
 				}
 			}
 			if label == parent {
@@ -177,7 +177,7 @@ func (state *model) productivityMenuKey(event gfx.KeyEvent) (gfx.EventResult, bo
 			if event.Key == gfx.KeyEscape || event.Key == gfx.KeyLeft && event.Target.Scope() == productivityScope {
 				state.productivityMenu = ""
 				state.hashMenuOpen = false
-				return gfx.EventResult{Handled: true, Repaint: true, Focus: parentID, FocusVisible: true}, true
+				return state.focusMenuTarget(parentID), true
 			}
 			if event.Target.Scope() == productivityScope {
 				index := -1
@@ -191,7 +191,7 @@ func (state *model) productivityMenuKey(event gfx.KeyEvent) (gfx.EventResult, bo
 					state.hashAlgorithm = hashAlgorithmForName(items[index])
 					state.hashMenuIndex = index
 					state.hashMenuOpen = true
-					return gfx.EventResult{Handled: true, Repaint: true, Focus: hashScope.At(0), FocusVisible: true}, true
+					return state.focusMenuTarget(hashScope.At(0)), true
 				}
 				switch event.Key {
 				case gfx.KeyEnter:
@@ -219,7 +219,7 @@ func (state *model) productivityMenuKey(event gfx.KeyEvent) (gfx.EventResult, bo
 					state.hashMenuIndex = nextIdx
 					state.hashAlgorithm = hashAlgorithmForName(items[nextIdx])
 				}
-				return gfx.EventResult{Handled: true, Repaint: true, Focus: productivityScope.At(nextIdx), FocusVisible: true}, true
+				return state.focusMenuTarget(productivityScope.At(nextIdx)), true
 			}
 		}
 	}
@@ -227,7 +227,7 @@ func (state *model) productivityMenuKey(event gfx.KeyEvent) (gfx.EventResult, bo
 		if parentCmd := state.activeFlyoutParentCommand(); parentCmd != "" {
 			parentID := state.menuParentItemID(state.menuOpen, parentCmd)
 			state.closeFlyoutSubmenusOnly()
-			return gfx.EventResult{Handled: true, Repaint: true, Focus: parentID, FocusVisible: true}, true
+			return state.focusMenuTarget(parentID), true
 		}
 	}
 	return gfx.EventResult{}, false
@@ -247,13 +247,9 @@ func (state *model) paintProductivityMenu(canvas *gfx.Canvas, size gfx.Size, par
 	case ecosystemSubmenuCommand:
 		targetW = 252
 	}
-	width := min(targetW, size.Width-8)
+	x, width := placeSubmenuHorizontal(size.Width, parentLeft, parentRight, targetW)
 	rowHeight := min(float32(27), max(1, (size.Height-menuHeight-statusHeight-12)/float32(len(items))))
 	height := float32(len(items))*rowHeight + 8
-	x := parentRight
-	if x+width > size.Width-2 {
-		x = max(2, parentLeft-width)
-	}
 	y := min(parentY, max(menuHeight, size.Height-statusHeight-height-4))
 	_, _, childLayer := state.openMenuLayers()
 	canvas.PushLayer(childLayer)

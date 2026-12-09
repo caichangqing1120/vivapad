@@ -320,7 +320,8 @@ func (state *model) paintStatusPopup(canvas *gfx.Canvas, size gfx.Size) {
 		state.syncStatusLanguageSelection(items)
 	}
 	const rowHeight = float32(23)
-	maxPopupH := min(size.Height-statusHeight-12, float32(344))
+	topFloor := max(float32(4), state.topChromeHeight()+4, state.customTitlebarTopClearance(canvas, 8))
+	maxPopupH := min(max(rowHeight*3+filterH+8, size.Height-statusHeight-topFloor-6), float32(344))
 	availRowsH := max(rowHeight, maxPopupH-filterH-8)
 	visible := min(len(items), max(1, int(availRowsH/rowHeight)))
 	controls := float32(0)
@@ -350,7 +351,7 @@ func (state *model) paintStatusPopup(canvas *gfx.Canvas, size gfx.Size) {
 	width := min(baseWidth, size.Width-8)
 	height := float32(rowsShown)*rowHeight + controls + filterH + 8
 	x := min(max(4, popup.anchor.X+popup.anchor.Width-width), size.Width-width-4)
-	y := max(4, size.Height-statusHeight-height-3)
+	y := max(topFloor, size.Height-statusHeight-height-3)
 	palette := state.palette()
 	canvas.SetEscapeTarget(statusDismissID)
 	canvas.PushLayer(7)

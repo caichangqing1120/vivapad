@@ -37,9 +37,8 @@ func (state *model) paintMultiSelectMenu(canvas *gfx.Canvas, size gfx.Size, pare
 	if all {
 		label, scope = "Multi-select All", multiSelectAllScope
 	}
-	width := min(float32(286), size.Width-parentRight-4)
+	x, width := placeSubmenuHorizontal(size.Width, state.submenuParentLeft(parentRight), parentRight, 286)
 	height := float32(len(multiSelectModes))*26 + 8
-	x := parentRight
 	if parentY <= 0 {
 		parentY = menuHeight + 4
 	}
@@ -52,7 +51,7 @@ func (state *model) paintMultiSelectMenu(canvas *gfx.Canvas, size gfx.Size, pare
 	for index, mode := range multiSelectModes {
 		item := gfx.Rect{X: x + 4, Y: y + 4 + float32(index)*26, Width: width - 8, Height: 26}
 		id := scope.At(index)
-		if canvas.Hovered() == id {
+		if canvas.Hovered() == id || canvas.FocusVisible() == id {
 			canvas.Rounded(item, 5, palette.hover)
 		}
 		display := state.preferenceText(mode.label)

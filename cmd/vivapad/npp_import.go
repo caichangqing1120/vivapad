@@ -82,7 +82,7 @@ func (state *model) openNPPImportDialog() {
 		dialog.root = text.NewEditor(dialog.directory)
 	}
 	state.nppImport = dialog
-	state.menuOpen, state.menuOverflowOpen = -1, false
+	state.closeAllMenus()
 	state.calltip = nil
 	state.invalidator.Invalidate()
 }

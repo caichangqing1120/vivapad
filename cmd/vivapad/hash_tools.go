@@ -132,11 +132,7 @@ func (state *model) copyHashResult() {
 }
 
 func (state *model) paintHashMenu(canvas *gfx.Canvas, size gfx.Size, parentLeft, parentRight, rowY float32) {
-	width := min(float32(252), size.Width-8)
-	x := parentRight
-	if x+width > size.Width-2 {
-		x = max(2, parentLeft-width)
-	}
+	x, width := placeSubmenuHorizontal(size.Width, parentLeft, parentRight, 252)
 	state.paintCommandSubmenu(canvas, size, parentRight, submenuSpec{
 		Scope: hashScope, Commands: hashCommands[:], Width: width, X: x, AnchorY: rowY - 4,
 	})

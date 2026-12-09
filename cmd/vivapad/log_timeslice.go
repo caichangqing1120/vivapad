@@ -117,7 +117,7 @@ func (state *model) detectCaretTimestamp(doc *document.Document, ref time.Time) 
 }
 
 func (state *model) openTimeSliceDialog() {
-	state.menuOpen, state.recentOpen, state.menuOverflowOpen = -1, false, false
+	state.closeAllMenus()
 	ui := state.ensureTimeSliceUI()
 	state.cancelTimeSliceJob()
 	doc := state.space.Current()

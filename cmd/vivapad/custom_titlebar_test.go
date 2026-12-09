@@ -433,6 +433,12 @@ func TestWindowsTwoLayerSchemeAAndSchemeBHeadlessE2E(t *testing.T) {
 		if !ok || appMenuBtn.X != 8 || appMenuBtn.Y != 5 || appMenuBtn.Width != 32 || appMenuBtn.Height != 26 {
 			t.Fatalf("expected winAppMenuButtonID at (8,5,32,26), got %+v (ok=%t)", appMenuBtn, ok)
 		}
+		if got := driver.PressAt(24, 18); got != app.PressControl {
+			t.Fatalf("expected Scheme A PressAt(24, 18) on winAppMenuButtonID = PressControl (%v), got %v", app.PressControl, got)
+		}
+		if got := driver.PressAt(usableRight-24, 18); got != app.PressMove {
+			t.Fatalf("expected Scheme A PressAt(%v, 18) on blank titlebar tab strip = PressMove (%v), got %v", usableRight-24, app.PressMove, got)
+		}
 		tabBarRect, ok := hitOf(tabBarID)
 		if !ok || tabBarRect.X != 46 || tabBarRect.Y != 0 || tabBarRect.Height != menuHeight || tabBarRect.X+tabBarRect.Width != usableRight {
 			t.Fatalf("expected Scheme A Layer 1 tabBarID at X=46 Y=0 H=%v right=%v, got %+v", menuHeight, usableRight, tabBarRect)
@@ -556,6 +562,12 @@ func TestWindowsTwoLayerSchemeAAndSchemeBHeadlessE2E(t *testing.T) {
 		leftPaneRect, ok := hitOf(leftPaneID)
 		if !ok || leftPaneRect.X < 46 || leftPaneRect.Y != 0 {
 			t.Fatalf("Scheme A split leftPaneID must clear winAppMenuButtonID (X>=46, Y=0), got %+v", leftPaneRect)
+		}
+		if got := driver.PressAt(24, 18); got != app.PressControl {
+			t.Fatalf("expected Scheme A Split View PressAt(24, 18) = PressControl (%v), got %v", app.PressControl, got)
+		}
+		if got := driver.PressAt(leftPaneRect.X+leftPaneRect.Width-12, 18); got != app.PressMove {
+			t.Fatalf("expected Scheme A Split View blank leftPane drag region = PressMove (%v), got %v", app.PressMove, got)
 		}
 	})
 

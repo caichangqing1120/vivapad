@@ -203,7 +203,7 @@ func init() {
 			name:     "update-prompt",
 			priority: modalPriorityOverlay,
 			active: func(s *model) bool {
-				return s.updates.downgradePrompt || (s.updates.autoPrompt && !s.otherDialogOpen() && s.menuOpen < 0)
+				return s.updates.downgradePrompt || (s.updates.autoPrompt && !s.otherDialogOpen() && s.menuOpen < 0 && !s.winAppMenuOpen && !s.menuOverflowOpen)
 			},
 			blocksFocus:     false, // Checked explicitly in editorDialogOpen / editorCommandFocusBlocked.
 			blocksFileDrop:  true,
@@ -1126,7 +1126,7 @@ func (state *model) dispatchModalKey(event gfx.KeyEvent, priority modalPriority)
 		}
 		return gfx.EventResult{Handled: true}, true
 	}
-	if priority == modalPriorityDialog && state.filesDialogOpen && state.menuOpen < 0 && !state.menuOverflowOpen {
+	if priority == modalPriorityDialog && state.filesDialogOpen && state.menuOpen < 0 && !state.menuOverflowOpen && !state.winAppMenuOpen {
 		if state.filesDialogField(event.Target) {
 			if res, ok := state.handleSearchFieldOptionChord(event); ok {
 				return res, true

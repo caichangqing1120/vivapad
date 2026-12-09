@@ -123,7 +123,8 @@ func (state *model) paintCalltip(canvas *gfx.Canvas, size gfx.Size) {
 	x := min(max(4, caret.X), size.Width-width-4)
 	y := caret.Y + caret.Height + 2
 	if y+height > size.Height-statusHeight-2 {
-		y = max(4, caret.Y-height-2)
+		topFloor := max(float32(4), state.topChromeHeight(), state.customTitlebarTopClearance(canvas, 4))
+		y = max(topFloor, caret.Y-height-2)
 	}
 	canvas.PushLayer(3)
 	box := gfx.Rect{X: x, Y: y, Width: width, Height: height}

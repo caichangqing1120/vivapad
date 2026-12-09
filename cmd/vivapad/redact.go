@@ -58,10 +58,13 @@ func (state *model) redactSelection(bullet bool) {
 
 func (state *model) paintOnSelectionMenu(canvas *gfx.Canvas, size gfx.Size, parentRight float32) {
 	palette := state.palette()
-	width := min(float32(280), size.Width-parentRight-4)
+	x, width := placeSubmenuHorizontal(size.Width, state.submenuParentLeft(parentRight), parentRight, 280)
 	height := float32(5*27 + 8)
-	x := parentRight
-	y := min(menuHeight+4+23*24, max(menuHeight, size.Height-statusHeight-height-4))
+	anchorY := menuHeight + 4 + 23*24
+	if triggerY, ok := state.currentOpenFlyoutTriggerY(canvas); ok {
+		anchorY = triggerY
+	}
+	y := min(anchorY, max(menuHeight, size.Height-statusHeight-height-4))
 	_, _, childLayer := state.openMenuLayers()
 	canvas.PushLayer(childLayer)
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
@@ -82,7 +85,7 @@ func (state *model) paintOnSelectionMenu(canvas *gfx.Canvas, size gfx.Size, pare
 			hitIndex++ // Index 3 is the menu panel itself.
 		}
 		id := onSelectionScope.At(hitIndex)
-		if canvas.Hovered() == id {
+		if canvas.Hovered() == id || canvas.FocusVisible() == id {
 			canvas.Rounded(bounds, 5, palette.hover)
 		}
 		display := state.preferenceText(item.label)

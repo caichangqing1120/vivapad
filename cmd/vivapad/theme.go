@@ -229,7 +229,7 @@ func (state *model) themeCommand(command string) bool {
 		if command != option.command() {
 			continue
 		}
-		state.menuOpen, state.themeMenuOpen, state.menuOverflowOpen = -1, false, false
+		state.closeAllMenus()
 		state.clearPortableTheme()
 		if !state.preferencesOpen {
 			state.requestEditorCommandFocus()
@@ -268,12 +268,51 @@ type submenuSpec struct {
 	Disabled  func(index int, command string) bool
 }
 
+func placeSubmenuHorizontal(viewportW, parentLeft, parentRight, idealW float32) (x, width float32) {
+	const margin = float32(4)
+	maxViewportW := max(120, viewportW-2*margin)
+	if viewportW > 0 && viewportW < 128 {
+		maxViewportW = max(1, viewportW-2*margin)
+	}
+	targetW := min(idealW, maxViewportW)
+	rightAvail := viewportW - parentRight - margin
+	leftAvail := parentLeft - margin
+
+	if rightAvail >= targetW {
+		return parentRight, targetW
+	}
+	if leftAvail > rightAvail && leftAvail >= 120 {
+		width = min(targetW, leftAvail)
+		return max(margin, parentLeft-width), width
+	}
+	if rightAvail >= 120 {
+		return parentRight, min(targetW, rightAvail)
+	}
+	width = min(targetW, maxViewportW)
+	if leftAvail >= rightAvail {
+		return margin, width
+	}
+	return max(margin, viewportW-width-margin), width
+}
+
+func (state *model) submenuParentLeft(parentRight float32) float32 {
+	if state != nil {
+		geo := state.menuHoverGeo()
+		if geo.parentPanelRect.Width > 0 {
+			diff := (geo.parentPanelRect.X + geo.parentPanelRect.Width) - parentRight
+			if diff >= -2 && diff <= 2 {
+				return geo.parentPanelRect.X
+			}
+		}
+	}
+	return max(0, parentRight-260)
+}
+
 func (state *model) paintSubmenu(canvas *gfx.Canvas, size gfx.Size, parentRight float32, spec submenuSpec) int {
 	palette := state.palette()
 	width, x := spec.Width, spec.X
 	if width <= 0 {
-		width = min(spec.MaxWidth, size.Width-parentRight-4)
-		x = parentRight
+		x, width = placeSubmenuHorizontal(size.Width, state.submenuParentLeft(parentRight), parentRight, spec.MaxWidth)
 	}
 	anchorY := spec.AnchorY
 	if spec.Width <= 0 {
@@ -281,7 +320,13 @@ func (state *model) paintSubmenu(canvas *gfx.Canvas, size gfx.Size, parentRight 
 			anchorY = triggerY
 		}
 	}
-	height := float32(len(spec.Commands))*27 + 8
+	rowH := float32(27)
+	if len(spec.Commands) > 0 {
+		if maxFit := size.Height - statusHeight - anchorY - 12; maxFit > 0 && float32(len(spec.Commands))*rowH > maxFit {
+			rowH = max(21, maxFit/float32(len(spec.Commands)))
+		}
+	}
+	height := float32(len(spec.Commands))*rowH + 8
 	y := min(anchorY, max(menuHeight, size.Height-statusHeight-height-4))
 	_, _, childLayer := state.openMenuLayers()
 	if spec.Scope == hashScope && state.menuOpen == menuIndexTools {
@@ -296,7 +341,7 @@ func (state *model) paintSubmenu(canvas *gfx.Canvas, size gfx.Size, parentRight 
 	selected := -1
 	hasCheckCol := spec.Checkable || spec.Checked != nil
 	for index, command := range spec.Commands {
-		item := gfx.Rect{X: x + 4, Y: y + 4 + float32(index)*27, Width: width - 8, Height: 27}
+		item := gfx.Rect{X: x + 4, Y: y + 4 + float32(index)*rowH, Width: width - 8, Height: rowH}
 		id := spec.Scope.At(index)
 		disabled := spec.Disabled != nil && spec.Disabled(index, command)
 		if !disabled && hot == id {
@@ -309,7 +354,7 @@ func (state *model) paintSubmenu(canvas *gfx.Canvas, size gfx.Size, parentRight 
 			checked = state.menuSelected(command)
 		}
 		if checked {
-			canvas.DrawIcon(checkIcon, gfx.Rect{X: item.X + 5, Y: item.Y + 6, Width: 14, Height: 14}, palette.accent)
+			canvas.DrawIcon(checkIcon, gfx.Rect{X: item.X + 5, Y: item.Y + (rowH-14)/2, Width: 14, Height: 14}, palette.accent)
 		}
 		color := palette.text
 		if disabled {
@@ -344,9 +389,9 @@ func (state *model) paintThemeMenu(canvas *gfx.Canvas, size gfx.Size, parentRigh
 	palette := state.palette()
 	portable := state.allPortableThemes()
 	totalRows := len(themeOptions) + len(portable) + 1
-	const rowHeight, width = 26, 210
+	const rowHeight = 26
 	height := float32(totalRows*rowHeight + 12)
-	x := min(parentRight, size.Width-width-4)
+	x, width := placeSubmenuHorizontal(size.Width, state.submenuParentLeft(parentRight), parentRight, 210)
 	y := max(menuHeight, min(anchorY, size.Height-statusHeight-height-4))
 	_, _, childLayer := state.openMenuLayers()
 	canvas.PushLayer(childLayer)
@@ -356,7 +401,7 @@ func (state *model) paintThemeMenu(canvas *gfx.Canvas, size gfx.Size, parentRigh
 		bounds := gfx.Rect{X: x + 4, Y: y + 4 + float32(index)*rowHeight, Width: width - 8, Height: rowHeight}
 		id := themeMenuScope.At(index)
 		checked := state.activeCustomTheme == nil && state.themeChoice.Normalized() == option.choice
-		if canvas.Hovered() == id {
+		if canvas.Hovered() == id || canvas.FocusVisible() == id {
 			canvas.Rounded(bounds, 5, palette.hover)
 		}
 		if checked {
@@ -376,7 +421,7 @@ func (state *model) paintThemeMenu(canvas *gfx.Canvas, size gfx.Size, parentRigh
 		bounds := gfx.Rect{X: x + 4, Y: y + 7 + float32(row)*rowHeight, Width: width - 8, Height: rowHeight}
 		id := themeMenuScope.At(row)
 		checked := state.activeCustomTheme != nil && state.activeCustomTheme.Name == th.Name
-		if canvas.Hovered() == id {
+		if canvas.Hovered() == id || canvas.FocusVisible() == id {
 			canvas.Rounded(bounds, 5, palette.hover)
 		}
 		if checked {
@@ -386,20 +431,20 @@ func (state *model) paintThemeMenu(canvas *gfx.Canvas, size gfx.Size, parentRigh
 		canvas.HitWithOptions(id, bounds, th.Name, gfx.HitOptions{Role: gfx.RoleMenuItem, Checked: checked})
 		if canvas.Clicked(id) {
 			state.applyPortableThemeByName(th.Name)
-			state.menuOpen, state.themeMenuOpen = -1, false
+			state.closeAllMenus()
 		}
 	}
 	impRow := len(themeOptions) + len(portable)
 	impBounds := gfx.Rect{X: x + 4, Y: y + 8 + float32(impRow)*rowHeight, Width: width - 8, Height: rowHeight}
 	impID := themeMenuScope.At(impRow)
-	if canvas.Hovered() == impID {
+	if canvas.Hovered() == impID || canvas.FocusVisible() == impID {
 		canvas.Rounded(impBounds, 5, palette.hover)
 	}
 	impLabel := state.preferenceText(importVSCodeThemeCommand)
 	smallLabel(canvas, impLabel, gfx.Rect{X: impBounds.X + 25, Y: impBounds.Y, Width: impBounds.Width - 28, Height: rowHeight}, palette.accent, 11)
 	canvas.HitWithOptions(impID, impBounds, importVSCodeThemeCommand, gfx.HitOptions{Role: gfx.RoleMenuItem})
 	if canvas.Clicked(impID) {
-		state.menuOpen, state.themeMenuOpen = -1, false
+		state.closeAllMenus()
 		canvas.AfterPaint(state.requestImportVSCodeTheme)
 	}
 	canvas.PopOverlayClip()

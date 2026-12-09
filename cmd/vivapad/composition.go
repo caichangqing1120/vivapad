@@ -290,8 +290,12 @@ func (state *model) resolveTextInput(context app.TextInputContext) *app.TextInpu
 	if state.functionListVisible && state.activeDock() == "functions" && context.ID == functionFilterID {
 		return &app.TextInput{Editor: state.functionFilter}
 	}
+	state.syncWinAppMenuState()
 	if state.menuOpen == 5 && context.ID == languageFilterID {
 		return &app.TextInput{Editor: state.ensureLanguageFilter()}
+	}
+	if state.menuOpen >= 0 || state.menuOverflowOpen || state.winAppMenuOpen {
+		return nil
 	}
 	if state.pipelineVisible() && context.ID == pipelineQueryID {
 		return &app.TextInput{Editor: state.ensurePipelineUI().query}

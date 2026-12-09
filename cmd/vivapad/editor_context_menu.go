@@ -32,8 +32,7 @@ type editorContextMenu struct {
 func (state *model) openEditorContextMenu(event gfx.PointerEvent) gfx.EventResult {
 	pane := paneForTarget(event.Target)
 	state.activatePane(pane)
-	state.menuOpen = -1
-	state.menuOverflowOpen = false
+	state.closeAllMenus()
 	state.wordCompletion = nil
 	state.editorContext = editorContextMenu{
 		state: components.ContextMenuState(false).Open(),

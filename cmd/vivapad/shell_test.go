@@ -210,7 +210,101 @@ func clickID(t *testing.T, driver *app.Driver, id gfx.ID) {
 			return
 		}
 	}
+	for index := range menuCommands[menuIndexSettings] {
+		if id == menuItemScope.At(index) && settingsMenuControls(driver) {
+			bounds := revealSettingsMenuItem(t, driver, index)
+			if err := driver.Click(bounds.X+bounds.Width/2, bounds.Y+bounds.Height/2); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+	}
+	for index := range menuCommands[menuIndexTools] {
+		if id == menuItemScope.At(index) && toolsMenuControls(driver) {
+			bounds := revealToolsMenuItem(t, driver, index)
+			if err := driver.Click(bounds.X+bounds.Width/2, bounds.Y+bounds.Height/2); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+	}
 	t.Fatalf("missing hit %v", id)
+}
+
+func settingsMenuControls(driver *app.Driver) bool {
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.ID == settingsMenuNextID {
+			return true
+		}
+	}
+	return false
+}
+
+func revealSettingsMenuItem(t *testing.T, driver *app.Driver, index int) gfx.Rect {
+	t.Helper()
+	targetPos := settingsVisualPos(index)
+	total := len(menuCommands[menuIndexSettings])
+	for range total + 1 {
+		first, last := total, -1
+		for _, hit := range driver.Snapshot().Hits {
+			if hit.ID == menuItemScope.At(index) {
+				return hit.Bounds
+			}
+			for visible := range menuCommands[menuIndexSettings] {
+				if hit.ID == menuItemScope.At(visible) {
+					pos := settingsVisualPos(visible)
+					first, last = min(first, pos), max(last, pos)
+				}
+			}
+		}
+		switch {
+		case targetPos < first:
+			clickID(t, driver, settingsMenuPreviousID)
+		case targetPos > last:
+			clickID(t, driver, settingsMenuNextID)
+		default:
+			t.Fatalf("Settings item %d is not reachable", index)
+		}
+	}
+	t.Fatalf("Settings item %d did not become visible", index)
+	return gfx.Rect{}
+}
+
+func toolsMenuControls(driver *app.Driver) bool {
+	for _, hit := range driver.Snapshot().Hits {
+		if hit.ID == toolsMenuNextID {
+			return true
+		}
+	}
+	return false
+}
+
+func revealToolsMenuItem(t *testing.T, driver *app.Driver, index int) gfx.Rect {
+	t.Helper()
+	total := len(menuCommands[menuIndexTools])
+	for range total + 1 {
+		first, last := total, -1
+		for _, hit := range driver.Snapshot().Hits {
+			if hit.ID == menuItemScope.At(index) {
+				return hit.Bounds
+			}
+			for visible := range menuCommands[menuIndexTools] {
+				if hit.ID == menuItemScope.At(visible) {
+					first, last = min(first, visible), max(last, visible)
+				}
+			}
+		}
+		switch {
+		case index < first:
+			clickID(t, driver, toolsMenuPreviousID)
+		case index > last:
+			clickID(t, driver, toolsMenuNextID)
+		default:
+			t.Fatalf("Tools item %d is not reachable", index)
+		}
+	}
+	t.Fatalf("Tools item %d did not become visible", index)
+	return gfx.Rect{}
 }
 
 func searchMenuControls(driver *app.Driver) bool {

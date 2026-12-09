@@ -142,6 +142,7 @@ func (state *model) paintLocalHistoryDialog(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	defer closeShell()
 	x, y := shell.X, shell.Y
+	width, height = shell.Width, shell.Height
 
 	bodyTop := y + 48
 	bodyH := max(80, height-104)

@@ -234,8 +234,7 @@ type commandPalette struct {
 func (state *model) openCommandPalette(mode string, returnFocus gfx.ID) {
 	state.closeCommandPalette()
 	state.cancelLiveComposition()
-	state.menuOpen, state.menuOverflowOpen = -1, false
-	state.closeAllMenuSubmenus()
+	state.closeAllMenus()
 	state.statusPopup = statusPopup{}
 	state.wordCompletion = nil
 	state.focusViewRequested, state.focusViewArmed = false, false
@@ -577,8 +576,10 @@ func (state *model) paletteKey(event gfx.KeyEvent) gfx.EventResult {
 	palette.refresh(state.tr)
 	switch event.Key {
 	case gfx.KeyEscape:
+		ret := palette.returnFocus
 		state.closeCommandPalette()
-		result.Focus = palette.returnFocus
+		state.pendingMenuFocus = ret
+		result.Focus = ret
 	case gfx.KeyUp, gfx.KeyDown:
 		if count := len(palette.matches); count > 0 {
 			step := 1
@@ -667,7 +668,8 @@ func (state *model) paintCommandPalette(canvas *gfx.Canvas, size gfx.Size) {
 		footerHeight = 24
 	}
 	width := min(float32(540), size.Width-32)
-	palette.visible = min(8, max(1, int((size.Height-128-footerHeight)/rowHeight)))
+	topMinY := max(float32(12), state.customTitlebarTopClearance(canvas, 8))
+	palette.visible = min(8, max(1, int((size.Height-max(128, topMinY+96)-footerHeight)/rowHeight)))
 	if palette.selected < palette.offset {
 		palette.offset = palette.selected
 	} else if palette.selected >= palette.offset+palette.visible {
@@ -675,7 +677,7 @@ func (state *model) paintCommandPalette(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	palette.offset = min(palette.offset, max(0, len(palette.matches)-palette.visible))
 	height := float32(82+rowHeight*palette.visible) + footerHeight
-	x, y := (size.Width-width)/2, min(float32(96), max(12, (size.Height-height)/3))
+	x, y := (size.Width-width)/2, min(float32(96), max(topMinY, (size.Height-height)/3))
 	viewport := gfx.Rect{Width: size.Width, Height: size.Height}
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	title, placeholder := state.tr("Command Palette", "命令面板"), state.tr("Search commands…", "搜索命令…")

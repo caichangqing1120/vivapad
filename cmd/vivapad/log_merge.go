@@ -210,6 +210,7 @@ func (state *model) paintLogMergeDialog(canvas *gfx.Canvas, size gfx.Size) {
 		return
 	}
 	defer closeShell()
+	w, h = box.Width, box.Height
 
 	// Toolbar row
 	tbY := box.Y + 68

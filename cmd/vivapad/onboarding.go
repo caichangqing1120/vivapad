@@ -221,8 +221,12 @@ func (state *model) paintOnboardingDialog(canvas *gfx.Canvas, size gfx.Size) {
 		return
 	}
 	defer closeShell()
+	w, h = box.Width, box.Height
 
 	y := box.Y + 68
+	if h < 360 {
+		y = box.Y + 58
+	}
 	// 1. Keymap Preset Picker
 	canvas.Label(state.tr("1. Keymap Preset", "1. 选择快捷键预设"),
 		gfx.Rect{X: box.X + 24, Y: y, Width: w - 48, Height: 20},

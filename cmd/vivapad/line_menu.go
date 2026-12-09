@@ -43,7 +43,7 @@ func numericSortForCommand(command string) (document.SortMode, bool, bool) {
 
 func (state *model) paintLineMenu(canvas *gfx.Canvas, size gfx.Size, parentRight float32) {
 	palette := state.palette()
-	width := min(float32(310), size.Width-8)
+	x, width := placeSubmenuHorizontal(size.Width, state.submenuParentLeft(parentRight), parentRight, 310)
 	available := size.Height - menuHeight - statusHeight - 8
 	rowHeight := float32(24)
 	scrolling := float32(len(lineCommands))*rowHeight+8 > available
@@ -59,8 +59,11 @@ func (state *model) paintLineMenu(canvas *gfx.Canvas, size gfx.Size, parentRight
 		controls = 44
 	}
 	height := float32(visible)*rowHeight + controls + 8
-	x := max(4, min(parentRight, size.Width-width-4))
-	y := min(menuHeight+4+10*27, max(menuHeight, size.Height-statusHeight-height-4))
+	anchorY := menuHeight + 4 + 10*27
+	if triggerY, ok := state.currentOpenFlyoutTriggerY(canvas); ok {
+		anchorY = triggerY
+	}
+	y := min(anchorY, max(menuHeight, size.Height-statusHeight-height-4))
 	_, _, childLayer := state.openMenuLayers()
 	canvas.PushLayer(childLayer)
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
@@ -90,7 +93,7 @@ func (state *model) paintLineMenu(canvas *gfx.Canvas, size gfx.Size, parentRight
 		command := lineCommands[index]
 		item := gfx.Rect{X: x + 4, Y: y + 4 + controls/2 + float32(row)*rowHeight, Width: width - 8, Height: rowHeight}
 		id := lineScope.At(index)
-		if canvas.Hovered() == id {
+		if canvas.Hovered() == id || canvas.FocusVisible() == id {
 			canvas.Rounded(item, 5, palette.hover)
 		}
 		display := state.preferenceText(command)

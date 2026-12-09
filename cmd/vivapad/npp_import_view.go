@@ -90,15 +90,19 @@ func (state *model) paintNPPImport(canvas *gfx.Canvas, size gfx.Size) {
 	state.interfaceLabel(canvas, state.nppImportSummary(dialog), row(line, 24), palette.accent, 12)
 	line += 27
 	footer := inner.Y + inner.Height - 27
-	list := row(line, max(0, footer-line-96))
+	msgGap, msgOff, bkpOff := float32(96), float32(64), float32(39)
+	if inner.Height < 360 {
+		msgGap, msgOff, bkpOff = 70, 48, 26
+	}
+	list := row(line, max(0, footer-line-msgGap))
 	state.paintNPPImportList(canvas, list, dialog)
 	messageColor := palette.muted
 	if dialog.err != nil {
 		messageColor = palette.diff[0]
 	}
-	state.interfaceLabel(canvas, dialog.message, row(footer-64, 24), messageColor, 11)
+	state.interfaceLabel(canvas, dialog.message, row(footer-msgOff, 22), messageColor, 11)
 	if dialog.backupDir != "" {
-		state.interfaceLabel(canvas, state.tr("Backup: ", "备份目录：")+nppImportText(dialog.backupDir), row(footer-39, 24), palette.text, 11)
+		state.interfaceLabel(canvas, state.tr("Backup: ", "备份目录：")+nppImportText(dialog.backupDir), row(footer-bkpOff, 22), palette.text, 11)
 	}
 	if state.paintDialogButton(canvas, nppLoadID, gfx.Rect{X: left, Y: footer, Width: 145, Height: 27}, state.tr("Load Preview (Dry Run)", "加载预览（不修改）"), false, busy || dialog.directory == "") {
 		state.loadNPPImport()

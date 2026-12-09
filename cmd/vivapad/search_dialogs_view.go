@@ -311,62 +311,94 @@ func (state *model) paintFilesDialog(canvas *gfx.Canvas, size gfx.Size) {
 		height, shift, title = 384, 38, "Replace in Files"
 	}
 	topChrome := state.topChromeHeight() + 10
+	topSafe := max(float32(16), state.topChromeHeight(), state.customTitlebarTopClearance(canvas, 8))
+	compact := size.Height > 0 && size.Height < topSafe+height+12
+	ctrlH := float32(26)
+	findOff, repOff, dirOff, patOff, encOff, recOff, optOff, msgOff, msgH, btnOff, btnH := float32(45), float32(81), float32(81+shift), float32(117+shift), float32(151+shift), float32(183+shift), float32(215+shift), float32(244+shift), float32(48), float32(301+shift), float32(29)
+	if compact {
+		ctrlH = 24
+		shift = 0
+		if state.filesReplaceMode {
+			shift = 28
+		}
+		findOff = 40
+		repOff = 68
+		dirOff = 68 + shift
+		patOff = 96 + shift
+		encOff = 124 + shift
+		recOff = 150 + shift
+		optOff = 175 + shift
+		msgOff = 200 + shift
+		msgH = 34
+		btnOff = 238 + shift
+		btnH = 26
+		height = 274 + shift
+	}
 	x := max(16, size.Width-width-20)
-	y := min(max(16, topChrome), max(16, size.Height-height-36))
+	y := max(topSafe, min(max(topSafe, topChrome), size.Height-height-36))
 	if size.Width < 760 {
-		x, y = (size.Width-width)/2, (size.Height-height)/2
+		x = (size.Width - width) / 2
+		y = max(topSafe, min(max(topSafe, (size.Height-height)/2), max(topSafe, size.Height-height-8)))
 	}
 	shell := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	canvas.Elevate(shell, 12, gfx.ShadowLG)
 	canvas.RoundedBorder(shell, 12, 1, surface.accentBorder, surface.canvas)
 	canvas.HitWithOptions(filesSheetID, shell, state.preferenceText(title), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
-	state.settingsLabel(canvas, state.preferenceText(title), gfx.Rect{X: x + 18, Y: y + 12, Width: width - 68, Height: 26}, palette.text, 15, gfx.WeightSemibold)
-	if state.paintDialogHeaderClose(canvas, filesHeaderCloseID, gfx.Rect{X: x + width - 42, Y: y + 12, Width: 26, Height: 26}, state.tr("Close", "关闭")) {
+	headerTop := float32(12)
+	if compact {
+		headerTop = 9
+	}
+	state.settingsLabel(canvas, state.preferenceText(title), gfx.Rect{X: x + 18, Y: y + headerTop, Width: width - 68, Height: 26}, palette.text, 15, gfx.WeightSemibold)
+	if state.paintDialogHeaderClose(canvas, filesHeaderCloseID, gfx.Rect{X: x + width - 42, Y: y + headerTop, Width: 26, Height: 26}, state.tr("Close", "关闭")) {
 		state.cancelFilesDialog()
 		canvas.RequestFocus(state.commandEditorFocusID())
 		canvas.PopLayer()
 		return
 	}
 	fieldTheme := state.uiTheme()
-	fieldTheme.Metrics.ControlHeight, fieldTheme.Metrics.FontSizeM, fieldTheme.Metrics.RadiusControl = 26, 12, 6
+	fieldTheme.Metrics.ControlHeight, fieldTheme.Metrics.FontSizeM, fieldTheme.Metrics.RadiusControl = ctrlH, 12, 6
 	fieldTheme.Border, fieldTheme.Ring = palette.border, palette.accent
 	fieldTheme.Background, fieldTheme.Foreground = palette.inputBackground, palette.text
 	field := func(id gfx.ID, label, value string, offset, fieldWidth float32) {
 		label = state.preferenceText(label)
-		state.interfaceLabel(canvas, label, gfx.Rect{X: x + 18, Y: y + offset, Width: 76, Height: 26}, palette.text, 12)
+		state.interfaceLabel(canvas, label, gfx.Rect{X: x + 18, Y: y + offset, Width: 76, Height: ctrlH}, palette.text, 12)
 		focused := canvas.Focused() == id
 		display := value
 		if !focused {
 			display = canvas.FitLine(value, fieldTheme.Metrics.FontSizeM, gfx.WeightRegular, max(12, fieldWidth-28))
 		}
-		components.PaintInput(canvas, fieldTheme, gfx.Rect{X: x + 94, Y: y + offset, Width: fieldWidth, Height: 26}, components.InputSnapshot{
+		components.PaintInput(canvas, fieldTheme, gfx.Rect{X: x + 94, Y: y + offset, Width: fieldWidth, Height: ctrlH}, components.InputSnapshot{
 			ID: id, Label: label, Value: value, DisplayValue: display, PlatformEditing: focused,
 		})
 	}
-	field(queryID, "Find:", state.query.String(), 45, width-116)
+	field(queryID, "Find:", state.query.String(), findOff, width-116)
 	if state.filesReplaceMode {
-		field(replacementID, "Replace:", state.replacement.String(), 81, width-116)
+		field(replacementID, "Replace:", state.replacement.String(), repOff, width-116)
 	}
-	field(filesRootID, "Directory:", state.filesRoot.String(), 81+shift, width-201)
-	field(filesPatternID, "Filter:", state.filesPattern.String(), 117+shift, min(220, width-116))
+	field(filesRootID, "Directory:", state.filesRoot.String(), dirOff, width-201)
+	field(filesPatternID, "Filter:", state.filesPattern.String(), patOff, min(220, width-116))
 	button := func(id gfx.ID, label string, bounds gfx.Rect, primary bool) bool {
 		label = state.preferenceText(label)
 		return state.settingsButton(canvas, id, bounds, label, primary)
 	}
-	if button(filesBrowseID, "Browse...", gfx.Rect{X: x + width - 96, Y: y + 81 + shift, Width: 78, Height: 26}, false) {
+	if button(filesBrowseID, "Browse...", gfx.Rect{X: x + width - 96, Y: y + dirOff, Width: 78, Height: ctrlH}, false) {
 		canvas.AfterPaint(state.browseFilesDirectory)
+	}
+	chkH := float32(26)
+	if compact {
+		chkH = 22
 	}
 	checkbox := func(id gfx.ID, label string, checked *bool, left, top, span float32) {
 		label = state.preferenceText(label)
-		box := gfx.Rect{X: left, Y: top + 6, Width: 14, Height: 14}
+		box := gfx.Rect{X: left, Y: top + (chkH-14)/2, Width: 14, Height: 14}
 		state.paintModernCheckbox(canvas, palette, box, *checked)
-		state.interfaceLabel(canvas, label, gfx.Rect{X: left + 20, Y: top, Width: span - 20, Height: 26}, palette.text, 11)
-		canvas.HitWithOptions(id, gfx.Rect{X: left, Y: top, Width: span, Height: 26}, label, gfx.HitOptions{Role: gfx.RoleCheckbox, Checked: *checked})
+		state.interfaceLabel(canvas, label, gfx.Rect{X: left + 20, Y: top, Width: span - 20, Height: chkH}, palette.text, 11)
+		canvas.HitWithOptions(id, gfx.Rect{X: left, Y: top, Width: span, Height: chkH}, label, gfx.HitOptions{Role: gfx.RoleCheckbox, Checked: *checked})
 		if canvas.Clicked(id) {
 			*checked = !*checked
 		}
 	}
-	state.interfaceLabel(canvas, state.preferenceText("Encoding:"), gfx.Rect{X: x + 18, Y: y + 151 + shift, Width: 76, Height: 26}, palette.text, 12)
+	state.interfaceLabel(canvas, state.preferenceText("Encoding:"), gfx.Rect{X: x + 18, Y: y + encOff, Width: 76, Height: ctrlH}, palette.text, 12)
 	segmentX := x + float32(94)
 	for _, mode := range []struct {
 		id       gfx.ID
@@ -379,7 +411,7 @@ func (state *model) paintFilesDialog(canvas *gfx.Canvas, size gfx.Size) {
 		{filesWindowsID, "Windows-1252", document.Windows1252, 119},
 	} {
 		label := state.preferenceText(mode.label)
-		bounds := gfx.Rect{X: segmentX, Y: y + 151 + shift, Width: mode.width, Height: 26}
+		bounds := gfx.Rect{X: segmentX, Y: y + encOff, Width: mode.width, Height: ctrlH}
 		selected := state.filesEncoding == mode.encoding
 		background, foreground := palette.toolbar, palette.text
 		if selected || canvas.Hovered() == mode.id {
@@ -396,10 +428,10 @@ func (state *model) paintFilesDialog(canvas *gfx.Canvas, size gfx.Size) {
 		}
 		segmentX += mode.width
 	}
-	checkbox(filesRecursiveID, "In all sub-folders", &state.filesRecursive, x+94, y+183+shift, 170)
-	checkbox(matchCaseID, "Match case", &state.searchOptions.MatchCase, x+18, y+215+shift, 112)
-	checkbox(wholeWordID, "Whole word", &state.searchOptions.WholeWord, x+136, y+215+shift, 116)
-	checkbox(regexID, "Regular expression", &state.searchOptions.Regex, x+260, y+215+shift, 157)
+	checkbox(filesRecursiveID, "In all sub-folders", &state.filesRecursive, x+94, y+recOff, 170)
+	checkbox(matchCaseID, "Match case", &state.searchOptions.MatchCase, x+18, y+optOff, 112)
+	checkbox(wholeWordID, "Whole word", &state.searchOptions.WholeWord, x+136, y+optOff, 116)
+	checkbox(regexID, "Regular expression", &state.searchOptions.Regex, x+260, y+optOff, 157)
 	if state.searchOptions.Regex && state.query.String() != "" {
 		q := state.query.String()
 		badgeText := "RE2"
@@ -413,29 +445,33 @@ func (state *model) paintFilesDialog(canvas *gfx.Canvas, size gfx.Size) {
 				badgeHint = state.preferenceText("Directory search supports RE2 only")
 			}
 		}
-		bounds := gfx.Rect{X: x + width - 102, Y: y + 219 + shift, Width: 84, Height: 20}
+		bounds := gfx.Rect{X: x + width - 102, Y: y + optOff + (chkH-20)/2 + 1, Width: 84, Height: 20}
 		canvas.Rounded(bounds, 10, surface.accentSoft)
 		canvas.LabelCenter(badgeText, bounds, gfx.TextStyle{Size: 10.5, Weight: gfx.WeightSemibold, Color: surface.accent})
 		canvas.HitWithOptions(searchEngineBadgeID, bounds, badgeText, gfx.HitOptions{SkipFocus: true, Hint: badgeHint})
 	}
 	if state.filesSearching {
-		state.interfaceLabel(canvas, state.preferenceText("Working..."), gfx.Rect{X: x + 18, Y: y + 304 + shift, Width: 160, Height: 26}, palette.muted, 12)
+		state.interfaceLabel(canvas, state.preferenceText("Working..."), gfx.Rect{X: x + 18, Y: y + btnOff + 2, Width: 160, Height: btnH - 2}, palette.muted, 12)
 	} else if state.filesReplaceMode {
-		if button(replacePreviewID, "Preview", gfx.Rect{X: x + width - 190, Y: y + 301 + shift, Width: 82, Height: 29}, true) {
+		if button(replacePreviewID, "Preview", gfx.Rect{X: x + width - 190, Y: y + btnOff, Width: 82, Height: btnH}, true) {
 			state.startReplacePreview()
 		}
-	} else if button(filesSearchID, "Find All", gfx.Rect{X: x + width - 190, Y: y + 301, Width: 82, Height: 29}, true) {
+	} else if button(filesSearchID, "Find All", gfx.Rect{X: x + width - 190, Y: y + btnOff, Width: 82, Height: btnH}, true) {
 		state.startFileSearch()
 	}
 	if state.filesMessage != "" {
 		message := state.statusMessage(state.filesMessage)
-		bounds := gfx.Rect{X: x + 18, Y: y + 244 + shift, Width: width - 36, Height: 48}
+		bounds := gfx.Rect{X: x + 18, Y: y + msgOff, Width: width - 36, Height: msgH}
+		lineH := float32(20)
+		if compact {
+			lineH = 17
+		}
 		for index, line := range canvas.WrapLines(nil, message, 11, gfx.WeightRegular, bounds.Width, 2) {
-			smallLabel(canvas, line, gfx.Rect{X: bounds.X, Y: bounds.Y + float32(index)*20, Width: bounds.Width, Height: 20}, palette.danger, 11)
+			smallLabel(canvas, line, gfx.Rect{X: bounds.X, Y: bounds.Y + float32(index)*lineH, Width: bounds.Width, Height: lineH}, palette.danger, 11)
 		}
 		canvas.HitWithOptions(searchErrorHintID, bounds, message, gfx.HitOptions{SkipFocus: true, Hint: message})
 	}
-	if button(filesCancelID, "Cancel", gfx.Rect{X: x + width - 98, Y: y + 301 + shift, Width: 80, Height: 29}, false) {
+	if button(filesCancelID, "Cancel", gfx.Rect{X: x + width - 98, Y: y + btnOff, Width: 80, Height: btnH}, false) {
 		state.cancelFilesDialog()
 		canvas.RequestFocus(state.commandEditorFocusID())
 	}

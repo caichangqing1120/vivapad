@@ -117,11 +117,7 @@ func (state *model) applyMacroDialog() {
 
 func (state *model) paintSavedMacroMenu(canvas *gfx.Canvas, size gfx.Size, parentRight, parentY float32) {
 	palette := state.palette()
-	width := min(float32(260), size.Width-8)
-	x := parentRight
-	if x+width > size.Width-4 {
-		x = max(4, parentRight-218-width)
-	}
+	x, width := placeSubmenuHorizontal(size.Width, state.submenuParentLeft(parentRight), parentRight, 260)
 	available := size.Height - menuHeight - statusHeight - 8
 	rowHeight := float32(24)
 	visible := max(1, len(state.namedMacros))
@@ -171,7 +167,7 @@ func (state *model) paintSavedMacroMenu(canvas *gfx.Canvas, size gfx.Size, paren
 		name := state.namedMacros[index].Name
 		item := gfx.Rect{X: x + 4, Y: y + 4 + controls/2 + float32(row)*rowHeight, Width: width - 8, Height: rowHeight}
 		id := savedMacroScope.At(index)
-		if canvas.Hovered() == id {
+		if canvas.Hovered() == id || canvas.FocusVisible() == id {
 			canvas.Rounded(item, 5, palette.hover)
 		}
 		label := canvas.FitLine(name, 11, gfx.WeightRegular, item.Width-18)

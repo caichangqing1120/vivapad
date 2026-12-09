@@ -83,7 +83,7 @@ func (state *model) openBatchConvertDialog() {
 	state.batchConvert = &batchConvertDialog{
 		root: text.NewEditor(""), glob: text.NewEditor(""), selected: -1, focus: true,
 	}
-	state.menuOpen, state.menuOverflowOpen = -1, false
+	state.closeAllMenus()
 	state.calltip = nil
 	state.invalidator.Invalidate()
 }

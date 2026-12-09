@@ -14,7 +14,9 @@ func (state *model) paintMarkDialog(canvas *gfx.Canvas, size gfx.Size) {
 	canvas.PushLayer(1)
 	width, height := min(float32(560), size.Width-24), float32(314)
 	x := (size.Width - width) / 2
-	y := max(float32(28), min(float32(72), size.Height-statusHeight-height-8))
+	topSafe := max(float32(28), state.customTitlebarTopClearance(canvas, 8))
+	idealTop := max(topSafe, state.topChromeHeight()+4)
+	y := max(topSafe, min(idealTop, size.Height-statusHeight-height-8))
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	state.paintDialogSurface(canvas, panel)
 	canvas.HitWithOptions(markPanelID, panel, state.preferenceText("Mark"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})

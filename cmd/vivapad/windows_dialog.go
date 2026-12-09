@@ -274,6 +274,7 @@ func (state *model) paintWindowsDialog(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	defer closeShell()
 	x, y := shell.X, shell.Y
+	width, height = shell.Width, shell.Height
 	list := gfx.Rect{X: x + 12, Y: y + 48, Width: width - 143, Height: height - 86}
 	canvas.Border(list, 1, palette.border, palette.popup)
 	columns := windowDialogColumns(list.Width)

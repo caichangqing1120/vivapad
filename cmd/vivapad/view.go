@@ -119,11 +119,7 @@ func (state *model) setWinHeaderScheme(scheme string) {
 		target = "B"
 	}
 	state.winHeaderScheme = target
-	state.closeAllMenuSubmenus()
-	state.menuOpen = -1
-	state.winAppMenuOpen = false
-	state.winAppMenuHadChild = false
-	state.menuOverflowOpen = false
+	state.closeAllMenus()
 	state.tabPicker.open = false
 	state.saveGeneralPreferences()
 	state.invalidator.Invalidate()
@@ -431,13 +427,20 @@ func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.paintStatusPopup(canvas, size)
 	state.paintTabOverflowPicker(canvas, size)
 	if state.usesNativeMenuBar() {
-		state.menuOpen, state.menuOverflowOpen, state.winAppMenuOpen, state.winAppMenuHadChild = -1, false, false, false
+		state.closeAllMenus()
 	} else {
 		if !state.fullscreen && !postIt {
 			state.paintOpenMenu(canvas, size)
 		}
 		if !postIt && state.menuOverflowOpen {
 			state.paintOverflowMenu(canvas, size)
+		}
+	}
+	if !state.pendingMenuFocus.IsZero() {
+		target := state.pendingMenuFocus
+		state.pendingMenuFocus = gfx.ID{}
+		if _, ok := canvas.HitBounds(target); ok {
+			canvas.RequestFocus(target)
 		}
 	}
 	if state.replaceConfirmOpen {

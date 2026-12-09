@@ -160,7 +160,14 @@ func (state *model) paintHelp(canvas *gfx.Canvas, size gfx.Size) {
 	rows := state.helpDetails.localizedRows(state.helpMode, state.chineseUI)
 	width := min(float32(536), size.Width-24)
 	height := min(float32(114+len(rows)*25), size.Height-24)
+	topMinY := state.customTitlebarTopClearance(canvas, 8)
+	if topMinY > 0 && size.Height > 0 {
+		height = min(height, max(140, size.Height-topMinY-12))
+	}
 	x, y := (size.Width-width)/2, (size.Height-height)/2
+	if topMinY > 0 {
+		y = max(topMinY, y)
+	}
 	viewport := gfx.Rect{Width: size.Width, Height: size.Height}
 	canvas.SetEscapeTarget(helpCloseID)
 	canvas.PushFocusScope(helpDialogID)
