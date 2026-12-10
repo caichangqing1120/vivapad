@@ -58,6 +58,13 @@ func registerAtMode(root registry.Key, prefix, program string, force bool, notif
 			errs = append(errs, err)
 		}
 		changed = changed || ctxChanged || appChanged
+		if hasDocumentIcons() {
+			docChanged, err := writeEntriesIfChanged(root, prefix, documentEntries(program))
+			if err != nil {
+				errs = append(errs, err)
+			}
+			changed = changed || docChanged
+		}
 	}
 	if changed && notify != nil {
 		if err := notify(); err != nil {
@@ -89,8 +96,16 @@ func unregisterWithNotify(root registry.Key, prefix string, notify func() error)
 
 func unregisterAt(root registry.Key, prefix string) (bool, error) {
 	legacyChanged, legacyErr := cleanupLegacyAt(root, prefix)
-	removed, removeErr := deleteKeyTrees(root, prefix, unregisterKeyTrees())
-	return legacyChanged || removed, errors.Join(legacyErr, removeErr)
+	registered, valueErr := deleteValues(root, prefix, []entry{{Path: `Software\RegisteredApplications`, Name: appID}})
+	removed, removeErr := deleteKeyTrees(root, prefix, append(unregisterKeyTrees(), documentKeyTrees()...))
+	return legacyChanged || registered || removed, errors.Join(legacyErr, valueErr, removeErr)
+}
+
+func hasDocumentIcons() bool {
+	const groupIcon = 14
+	find := windows.NewLazySystemDLL("kernel32.dll").NewProc("FindResourceW")
+	resource, _, _ := find.Call(0, DefaultDocumentIconID, groupIcon)
+	return resource != 0
 }
 
 func notifyShellAssociationsChanged() error {

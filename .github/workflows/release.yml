@@ -135,6 +135,9 @@ jobs:
             program+=.exe
           fi
           GOOS="$BUILD_OS" GOARCH="$BUILD_ARCH" go build -trimpath -ldflags "-s -w $extra $identity" -o "$program" ./cmd/vivapad
+          if [[ "$BUILD_OS" == windows ]]; then
+            go run ./tools/windowsicon -config build/release/config "$program"
+          fi
       - name: Package and verify macOS bundle
         if: runner.os == 'macOS'
         env:
@@ -165,12 +168,15 @@ jobs:
             if [[ -n "$WINDOWS_CERTIFICATE" ]]; then
               go tool viva sign --target windows --program build/release/vivapad.exe
             fi
-            win_formats=zip
-            if [[ "$BUILD_ARCH" == amd64 ]]; then
-              win_formats=nsis,zip
-            fi
             go tool viva package -C build/release/config --target windows --arch "$BUILD_ARCH" \
-              --format "$win_formats" --program build/release/vivapad.exe -o build/release/packages
+              --format zip --program build/release/vivapad.exe -o build/release/packages
+            if [[ "$BUILD_ARCH" == amd64 ]]; then
+              setup="build/release/packages/vivapad-${RELEASE_TAG#v}-windows-amd64-setup.exe"
+              go run ./tools/windowsicon -config build/release/config -setup "$setup" build/release/vivapad.exe
+              if [[ -n "$WINDOWS_CERTIFICATE" ]]; then
+                go tool viva sign --target windows --program "$setup"
+              fi
+            fi
             7z t build/release/packages/*.zip
           else
             go tool viva package -C build/release/config --target linux --arch "$BUILD_ARCH" \
@@ -178,6 +184,12 @@ jobs:
             dpkg-deb --info build/release/packages/*.deb
             tar -tzf build/release/packages/*.tar.gz
           fi
+      - name: Verify Windows release icons
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          BUILD_ARCH: ${{ matrix.arch }}
+        run: ./tools/windows/check-release-icons.ps1 -Architecture $env:BUILD_ARCH
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: release-${{ matrix.target }}-${{ matrix.arch }}

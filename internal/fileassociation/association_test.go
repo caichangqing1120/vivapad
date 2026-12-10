@@ -11,6 +11,7 @@ import (
 func TestRegistrationNeverWritesOpenWithProgidsOrHijacksDefaults(t *testing.T) {
 	exe := `C:\Program Files\VivaPad\vivapad.exe`
 	all := append(explorerContextEntries(exe), applicationEntries(exe)...)
+	all = append(all, documentEntries(exe)...)
 	if len(all) < 20 {
 		t.Fatalf("expected explorer context and supported types entries, got %d", len(all))
 	}
@@ -25,6 +26,36 @@ func TestRegistrationNeverWritesOpenWithProgidsOrHijacksDefaults(t *testing.T) {
 	}
 }
 
+func TestDocumentIconsSeparateCommonFormatsAndCoverSupportedTypes(t *testing.T) {
+	entries := documentEntries(`C:\Program Files\VivaPad\vivapad.exe`)
+	associations := map[string]string{}
+	for _, item := range entries {
+		if item.Path != capabilitiesKey+`\FileAssociations` {
+			continue
+		}
+		if _, exists := associations[item.Name]; exists || isBlockedExtension(item.Name) {
+			t.Fatalf("duplicate or disallowed file association: %s", item.Name)
+		}
+		associations[item.Name] = item.Value
+	}
+	for _, ext := range safeSupportedExtensions()[1:] {
+		if _, exists := associations[ext]; !exists {
+			t.Errorf("%s has no document association", ext)
+		}
+	}
+	seen := map[string]string{}
+	for _, ext := range []string{".txt", ".md", ".yaml", ".json", ".xml", ".ini", ".csv", ".tsv", ".sql", ".log", ".html", ".js", ".ts", ".go", ".py"} {
+		progID := associations[ext]
+		if previous := seen[progID]; progID == "" || previous != "" {
+			t.Errorf("%q needs its own icon group, got %q also used by %q", ext, progID, previous)
+		}
+		seen[progID] = ext
+	}
+	if associations[".conf"] == "" || associations[".conf"] != associations[".cfg"] {
+		t.Fatal("less common configuration files should share the generic document icon")
+	}
+}
+
 func TestApplicationEntriesExcludeExecutableScripts(t *testing.T) {
 	exe := `C:\Program Files\VivaPad\vivapad.exe`
 	entries := applicationEntries(exe)
@@ -34,8 +65,11 @@ func TestApplicationEntriesExcludeExecutableScripts(t *testing.T) {
 	if entries[1].Path != `Software\Classes\Applications\vivapad.exe\shell\open\command` || entries[1].Value != `"`+exe+`" "%1"` {
 		t.Fatalf("unexpected open command entry: %+v", entries[1])
 	}
+	if entries[2].Path != `Software\Classes\Applications\vivapad.exe\DefaultIcon` || entries[2].Value != `"`+exe+`",0` {
+		t.Fatalf("unexpected default icon entry: %+v", entries[2])
+	}
 	seenDot := false
-	for _, e := range entries[2:] {
+	for _, e := range entries[3:] {
 		if e.Name == "." {
 			seenDot = true
 		}
@@ -111,7 +145,7 @@ func TestBlockedExecutableExtensionsExhaustive(t *testing.T) {
 		t.Fatalf("expected at least 20 blocked executable extensions, got %d", len(blockedExecutableExtensions))
 	}
 	entries := applicationEntries(`C:\Users\demo\scoop\apps\vivapad\current\vivapad.exe`)
-	for _, e := range entries[2:] {
+	for _, e := range entries[3:] {
 		if isBlockedExtension(e.Name) {
 			t.Fatalf("blocked extension %q leaked into applicationEntries", e.Name)
 		}
