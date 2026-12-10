@@ -5,7 +5,7 @@ Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class ReleaseIconCheck {
-    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
     public static extern uint ExtractIconExW(string path, int index, out IntPtr large, out IntPtr small, uint count);
     [DllImport("user32.dll")]
     public static extern bool DestroyIcon(IntPtr icon);
@@ -17,9 +17,11 @@ function Assert-EmbeddedIcon([string] $Exe, [int] $Index = 0) {
     $small = [IntPtr]::Zero
     try {
         $count = [ReleaseIconCheck]::ExtractIconExW($Exe, $Index, [ref] $large, [ref] $small, 1)
-        if ($count -ne 1 -or $large -eq [IntPtr]::Zero -or $small -eq [IntPtr]::Zero) {
-            throw "Windows could not extract both icon sizes for resource $Index from $Exe"
+        if ($count -eq 0 -or $count -eq [uint32]::MaxValue -or $large -eq [IntPtr]::Zero -or $small -eq [IntPtr]::Zero) {
+            $code = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+            throw "Windows could not extract both icon sizes for resource $Index from $Exe (count=$count, large=$large, small=$small, error=$code)"
         }
+        if ($Index -eq 0) { Write-Host "Extracted the application icon at both sizes (count=$count)" }
     } finally {
         if ($large -ne [IntPtr]::Zero) { [void] [ReleaseIconCheck]::DestroyIcon($large) }
         if ($small -ne [IntPtr]::Zero) { [void] [ReleaseIconCheck]::DestroyIcon($small) }
