@@ -16,13 +16,14 @@ const (
 // an optional "Open With" candidate without writing per-extension OpenWithProgids.
 // Windows executable and script extensions (such as .bat, .cmd, .ps1) are
 // intentionally excluded.
-var safeSupportedExtensions = []string{
-	".",
-	".txt", ".md", ".markdown", ".json", ".json5", ".jsonc",
-	".yaml", ".yml", ".xml", ".csv", ".tsv", ".log",
-	".ini", ".toml", ".conf", ".cfg", ".env",
-	".go", ".py", ".js", ".ts", ".jsx", ".tsx",
-	".html", ".css", ".scss", ".sql", ".sh",
+func safeSupportedExtensions() []string {
+	extensions := []string{"."}
+	for _, icon := range DocumentIcons {
+		for _, ext := range strings.Fields(icon.Extensions) {
+			extensions = append(extensions, "."+ext)
+		}
+	}
+	return extensions
 }
 
 // legacyPollutedExtensions lists every extension to which earlier VivaPad
@@ -106,12 +107,14 @@ func explorerContextEntries(program string) []entry {
 // Windows 10/11 to resolve the extension to Unknown / OpenWith.exe and breaks
 // double-click execution, and duplicates the installer's own Capabilities ProgIDs.
 func applicationEntries(program string) []entry {
-	entries := make([]entry, 0, 2+len(safeSupportedExtensions))
+	extensions := safeSupportedExtensions()
+	entries := make([]entry, 0, 3+len(extensions))
 	entries = append(entries,
 		entry{Path: `Software\Classes\Applications\vivapad.exe`, Name: "FriendlyAppName", Value: "VivaPad"},
 		entry{Path: `Software\Classes\Applications\vivapad.exe\shell\open\command`, Value: `"` + program + `" "%1"`},
+		entry{Path: `Software\Classes\Applications\vivapad.exe\DefaultIcon`, Value: `"` + program + `",0`},
 	)
-	for _, ext := range safeSupportedExtensions {
+	for _, ext := range extensions {
 		if isBlockedExtension(ext) {
 			continue
 		}
