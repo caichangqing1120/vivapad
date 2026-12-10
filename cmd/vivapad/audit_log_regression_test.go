@@ -20,6 +20,7 @@ func TestLogFilterExportKeepsLongLines(t *testing.T) {
 	state.runLogFilter()
 	waitLogFilterDone(t, state, driver.Pump)
 	state.exportLogFilterToNewTab()
+	waitLogFilterDone(t, state, driver.Pump)
 	if got := state.space.Current().Editor.String(); got != line {
 		t.Fatalf("export lost content: got %d bytes, want %d", len(got), len(line))
 	}
@@ -95,6 +96,7 @@ func TestLogFilterExportRefusesExternallyRewrittenLargeFile(t *testing.T) {
 	}
 	before := len(state.space.Documents)
 	state.exportLogFilterToNewTab()
+	waitLogFilterDone(t, state, driver.Pump)
 	if len(state.space.Documents) != before || state.notice != staleSearchResultNotice {
 		t.Fatalf("export accepted changed disk bytes: tabs=%d notice=%q", len(state.space.Documents), state.notice)
 	}

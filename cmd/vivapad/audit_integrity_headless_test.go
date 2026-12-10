@@ -60,6 +60,7 @@ func TestAuditIntegrityHeadlessFlows(t *testing.T) {
 				waitLogFilterDone(t, state, driver.Pump)
 				auditIntegrityShot(t, session, "log-full-export-"+strings.ReplaceAll(theme, " ", "-"))
 				clickID(t, driver, logFilterExportID)
+				waitLogFilterDone(t, state, driver.Pump)
 				if got := state.space.Current().Editor.String(); got != line {
 					t.Fatalf("long-line export lost bytes: got %d want %d", len(got), len(line))
 				}

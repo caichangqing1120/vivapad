@@ -72,6 +72,7 @@ func TestLogFilterWorkbenchIncludeExcludeJumpAndExport(t *testing.T) {
 	}
 	tabsBefore := len(state.space.Documents)
 	clickID(t, driver, logFilterExportID)
+	waitLogFilterDone(t, state, driver.Pump)
 	if len(state.space.Documents) != tabsBefore+1 {
 		t.Fatalf("expected new exported tab, docs=%d", len(state.space.Documents))
 	}

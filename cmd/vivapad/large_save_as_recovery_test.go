@@ -186,6 +186,36 @@ func TestLargeSaveAsRecoveryHandoffFailure(t *testing.T) {
 	}
 }
 
+func TestLargeSaveAsRecoveryFailureWithoutJournalRegistration(t *testing.T) {
+	state, doc, _ := journalFixture(t)
+	journal := state.overlayJournals[doc]
+	target := filepath.Join(filepath.Dir(doc.Path), "saved.txt")
+	newLog := overlaylog.LogPath(state.largeRecoveryDir(), target)
+	if err := os.WriteFile(newLog, []byte("existing recovery data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := doc.Overlay().Insert(0, []byte("saved ")); err != nil {
+		t.Fatal(err)
+	}
+	state.startOverlaySaveAs(doc, target)
+	job := state.largeSave
+	if job == nil {
+		t.Fatal(state.notice)
+	}
+	<-job.done
+	if job.recoveryErr == nil {
+		t.Fatal("expected recovery handoff failure")
+	}
+	<-journal.done
+	// Exercise the requested defense after the original worker has relinquished ownership.
+	delete(state.overlayJournals, doc)
+	state.consumeOverlaySave()
+	if state.overlayModal() || doc.OverlayEditing() || doc.Dirty() || !strings.Contains(state.notice, "File saved") {
+		t.Fatalf("committed file not adopted safely: %q", state.notice)
+	}
+	checkOverlaySaved(t, target, "saved base\n")
+}
+
 func TestLargeSaveAsBlockedJournalCanBeCanceledAfterCommit(t *testing.T) {
 	state, doc, _ := journalFixture(t)
 	journal := state.overlayJournals[doc]
