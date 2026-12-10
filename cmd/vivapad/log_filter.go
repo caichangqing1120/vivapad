@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"vivapad/internal/crashguard"
@@ -45,14 +46,19 @@ var logFilterPresets = [...]struct {
 type logFilterJob struct {
 	doc    *document.Document
 	source documentSnapshot
+	export bool
 	cancel context.CancelFunc
 	reply  chan logFilterReply
 }
 
 type logFilterReply struct {
 	result logfilter.Result
+	value  string
 	err    error
 }
+
+// Captured before the worker starts so tests can hold a disk read deterministically.
+var logFilterExportLines = logfilter.ExportLines
 
 type logFilterState struct {
 	open      bool
@@ -201,9 +207,32 @@ func (state *model) consumeLogFilter() {
 		lf.job = nil
 		lf.running = false
 		job.cancel()
-		if state.documentIndex(job.doc) < 0 || !job.source.current() {
+		current := job.source.currentDocument()
+		if !job.export {
+			current = current && job.source.currentFile()
+		}
+		if state.documentIndex(job.doc) < 0 || !current {
 			lf.result = logfilter.Result{}
 			lf.errText = staleSearchResultNotice
+			state.notice = lf.errText
+			state.invalidator.Invalidate()
+			return
+		}
+		if job.export {
+			if reply.err != nil {
+				lf.errText = reply.err.Error()
+				state.notice = lf.errText
+			} else {
+				lf.errText = ""
+				created := state.space.NewDocument()
+				if reply.value != "" {
+					created.Editor.Insert(reply.value)
+					created.Editor.ClearHistory()
+				}
+				state.showInActivePane(created)
+				state.notice = state.tr("Exported filtered lines to new tab", "已将过滤结果导出至新标签页")
+				state.showToast(state.notice)
+			}
 			state.invalidator.Invalidate()
 			return
 		}
@@ -268,31 +297,37 @@ func (state *model) jumpToLogFilterMatch(index int) {
 
 func (state *model) exportLogFilterToNewTab() {
 	lf := state.logFilter
-	if lf == nil || len(lf.result.Matches) == 0 {
+	if lf == nil || lf.running || len(lf.result.Matches) == 0 {
 		return
 	}
-	if state.documentIndex(lf.doc) < 0 || !lf.source.current() {
+	if state.documentIndex(lf.doc) < 0 || !lf.source.currentDocument() {
 		state.notice = staleSearchResultNotice
 		return
 	}
-	exported, err := logfilter.ExportLines(context.Background(), lf.source.reader(), lf.result.Matches)
-	if err != nil {
-		state.notice = err.Error()
-		return
-	}
-	if !lf.source.current() {
-		state.notice = staleSearchResultNotice
-		return
-	}
-	created := state.space.NewDocument()
-	if exported != "" {
-		created.Editor.Insert(exported)
-		created.Editor.ClearHistory()
-	}
-	state.showInActivePane(created)
-	message := state.tr("Exported filtered lines to new tab", "已将过滤结果导出至新标签页")
-	state.notice = message
-	state.showToast(message)
+	ctx, cancel := context.WithCancel(context.Background())
+	job := &logFilterJob{doc: lf.doc, source: lf.source, export: true, cancel: cancel, reply: make(chan logFilterReply, 1)}
+	matches := append([]logfilter.Match(nil), lf.result.Matches...)
+	exportLines, wake := logFilterExportLines, state.invalidator.Invalidate
+	lf.job, lf.running, lf.errText = job, true, ""
+	crashguard.Go(func() {
+		var reply logFilterReply
+		if reply.err = ctx.Err(); reply.err != nil {
+			// Canceled jobs never need to touch storage.
+		} else if !job.source.currentFile() {
+			reply.err = errors.New(staleSearchResultNotice)
+		} else {
+			reply.value, reply.err = exportLines(ctx, job.source.reader(), matches)
+			if reply.err == nil {
+				reply.err = ctx.Err()
+			}
+			if reply.err == nil && !job.source.currentFile() {
+				reply.value = ""
+				reply.err = errors.New(staleSearchResultNotice)
+			}
+		}
+		job.reply <- reply
+		wake()
+	})
 	state.invalidator.Invalidate()
 }
 
@@ -319,7 +354,11 @@ func (state *model) paintLogFilterPanel(canvas *gfx.Canvas, width, y, height flo
 		right = sliceBounds.X - 6
 	}
 
+	exporting := lf.job != nil && lf.job.export
 	exportLabel := state.tr("Export", "导出")
+	if exporting {
+		exportLabel = state.tr("Cancel", "取消")
+	}
 	exportW := min(float32(92), max(float32(48), canvas.TextWidth(exportLabel, 11)+18))
 	exportBounds := gfx.Rect{X: right - exportW, Y: y + 6, Width: exportW, Height: 24}
 	right = exportBounds.X - 6
@@ -421,7 +460,7 @@ func (state *model) paintLogFilterPanel(canvas *gfx.Canvas, width, y, height flo
 		state.runLogFilter()
 	}
 
-	canExport := len(lf.result.Matches) > 0 && !lf.running
+	canExport := exporting || len(lf.result.Matches) > 0 && !lf.running
 	exportBg, exportBorder, exportInk := palette.toolbar, palette.border, palette.muted
 	if canExport {
 		exportInk = palette.text
@@ -431,9 +470,18 @@ func (state *model) paintLogFilterPanel(canvas *gfx.Canvas, width, y, height flo
 	}
 	canvas.RoundedBorder(exportBounds, 5, 1, exportBorder, exportBg)
 	canvas.LabelCenter(canvas.FitLine(exportLabel, 11, gfx.WeightMedium, exportBounds.Width-8), exportBounds, gfx.TextStyle{Size: 11, Weight: gfx.WeightMedium, Color: exportInk})
-	canvas.HitWithOptions(logFilterExportID, exportBounds, state.tr("Export filtered lines to new tab", "导出过滤结果到新标签页"), gfx.HitOptions{Role: gfx.RoleButton, Disabled: !canExport})
+	exportHint := state.tr("Export filtered lines to new tab", "导出过滤结果到新标签页")
+	if exporting {
+		exportHint = state.tr("Cancel export", "取消导出")
+	}
+	canvas.HitWithOptions(logFilterExportID, exportBounds, exportHint, gfx.HitOptions{Role: gfx.RoleButton, Disabled: !canExport})
 	if canExport && canvas.Clicked(logFilterExportID) {
-		state.exportLogFilterToNewTab()
+		if exporting {
+			state.cancelLogFilterJob()
+			state.notice = state.tr("Export canceled", "已取消导出")
+		} else {
+			state.exportLogFilterToNewTab()
+		}
 	}
 
 	if sliceBounds.Width > 0 {
@@ -458,6 +506,9 @@ func (state *model) paintLogFilterPanel(canvas *gfx.Canvas, width, y, height flo
 	statusText := state.tr("Ready — enter a pattern or click ERROR / WARN", "就绪 — 输入关键词或点击上方级别快速过滤")
 	statusColor := palette.muted
 	switch {
+	case exporting:
+		statusText = state.tr("Exporting filtered lines...", "正在导出过滤结果…")
+		statusColor = palette.accent
 	case lf.running:
 		statusText = state.tr("Filtering lines...", "正在流式过滤…")
 		statusColor = palette.accent

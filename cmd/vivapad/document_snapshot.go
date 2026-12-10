@@ -41,6 +41,10 @@ func captureDocumentSnapshot(doc *document.Document) documentSnapshot {
 }
 
 func (s documentSnapshot) current() bool {
+	return s.currentDocument() && s.currentFile()
+}
+
+func (s documentSnapshot) currentDocument() bool {
 	if s.doc.Path != s.path || s.doc.LargeFile() != s.file {
 		return false
 	}
@@ -51,14 +55,20 @@ func (s documentSnapshot) current() bool {
 	if s.doc.Overlay() != s.overlay {
 		return false
 	}
-	if _, err := s.file.Refresh(); err != nil || s.file.Progress().Revision != s.baseRevision {
-		return false
-	}
 	if s.overlay != nil {
 		return s.overlay.Version() == s.revision
 	}
 	p := s.file.Progress()
 	return p.Revision == s.revision && p.Size == s.size
+}
+
+// Disk metadata belongs to the worker when checking an export snapshot.
+func (s documentSnapshot) currentFile() bool {
+	if s.file == nil {
+		return true
+	}
+	_, err := s.file.Refresh()
+	return err == nil && s.file.Progress().Revision == s.baseRevision
 }
 
 func (s documentSnapshot) reader() io.ReaderAt {

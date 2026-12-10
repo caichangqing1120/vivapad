@@ -243,11 +243,13 @@ func (state *model) consumeOverlaySave() {
 		state.discardFileResults()
 		if job.recoveryErr != nil {
 			journal := state.overlayJournals[job.doc]
-			select {
-			case <-journal.done:
-				delete(state.overlayJournals, job.doc)
-			default:
-				// Retain shutdown ownership until the blocked write releases its locks.
+			if journal != nil {
+				select {
+				case <-journal.done:
+					delete(state.overlayJournals, job.doc)
+				default:
+					// Retain shutdown ownership until the blocked write releases its locks.
+				}
 			}
 			if overlay := job.doc.Overlay(); overlay != nil {
 				overlay.SetObserver(nil)
