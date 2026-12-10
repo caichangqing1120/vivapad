@@ -4,9 +4,13 @@ import (
 	"math"
 
 	"github.com/vivaui/viva/gfx"
+	"vivapad/internal/document"
 )
 
 func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
+	if event.Kind == gfx.PointerDown || event.Kind == gfx.PointerExit && !event.Captured {
+		state.selectionDragDoc = nil
+	}
 	if state.overlayModal() {
 		return gfx.EventResult{}
 	}
@@ -272,25 +276,24 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 			state.resultFocusMode = false
 		}
 	}
-	if state.readOnlyDragDoc != nil && (event.Kind == gfx.PointerMove || event.Kind == gfx.PointerUp) {
-		doc := state.readOnlyDragDoc
-		if event.Kind == gfx.PointerUp || state.documentIndex(doc) < 0 {
-			state.readOnlyDragDoc = nil
+	if doc := state.selectionDragDoc; doc != nil && (event.Kind == gfx.PointerMove || event.Kind == gfx.PointerUp) {
+		pane := state.selectionDragPane
+		if event.Kind == gfx.PointerUp || state.paneDocument(pane) != doc {
+			state.selectionDragDoc = nil
 			return gfx.EventResult{Handled: true}
 		}
-		if offset, ok := state.codeEditorForPane(state.readOnlyDragPane).OffsetAt(gfx.Point{X: event.X, Y: event.Y}); ok {
-			doc.Editor.MoveTo(doc.Editor.RuneIndex(offset), true)
-		}
+		state.movePointerCaret(doc, pane, event, true)
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary && (event.Target == editorID || event.Target == rightEditorID) {
 		pane := paneForTarget(event.Target)
 		doc := state.paneDocument(pane)
-		if state.isReadOnly(doc) {
+		extend := event.Modifiers&gfx.ModifierShift != 0
+		// Viva places the caret for an ordinary click. Shift-click keeps the anchor.
+		if state.isReadOnly(doc) || extend && !doc.Editor.CompositionActive() {
 			state.activatePane(pane)
-			if offset, ok := state.codeEditorForPane(pane).OffsetAt(gfx.Point{X: event.X, Y: event.Y}); ok {
-				doc.Editor.MoveTo(doc.Editor.RuneIndex(offset), event.Modifiers&gfx.ModifierShift != 0)
-				state.readOnlyDragDoc, state.readOnlyDragPane = doc, pane
+			if state.movePointerCaret(doc, pane, event, extend) {
+				state.selectionDragDoc, state.selectionDragPane = doc, pane
 				return gfx.EventResult{Handled: true, Repaint: true, Focus: event.Target}
 			}
 		}
@@ -329,4 +332,17 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 		}
 	}
 	return state.codeEditor().Pointer(event)
+}
+
+func (state *model) movePointerCaret(doc *document.Document, pane int, event gfx.PointerEvent, extend bool) bool {
+	offset, ok := state.codeEditorForPane(pane).OffsetAt(gfx.Point{X: event.X, Y: event.Y})
+	if !ok {
+		return false
+	}
+	caret := doc.Editor.RuneIndex(offset)
+	if state.macroRecording && !state.isReadOnly(doc) && doc.Editor.Caret() != caret {
+		state.cancelMacroUnsupported("selection")
+	}
+	doc.Editor.MoveTo(caret, extend)
+	return true
 }

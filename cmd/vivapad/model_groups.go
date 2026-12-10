@@ -378,7 +378,7 @@ type modelTabDockState struct {
 	folderWatchRefreshPending  bool
 	folderWatcher              *foldertree.Watcher
 	folderWatchUnavailable     bool
-	readOnlyDragPane           int
+	selectionDragPane          int
 	csvTables                  map[*document.Document]*csvTableState
 	csvResizeDoc               *document.Document
 	csvResizeCol               int
@@ -622,7 +622,7 @@ type modelEditorAuxState struct {
 	functionPaintDoc        *document.Document
 	functionPaintValue      string
 	functionPaintMode       string
-	readOnlyDragDoc         *document.Document
+	selectionDragDoc        *document.Document
 	selectAnchors           [2]selectAnchor
 	rectangles              [2]rectangleSelection
 	multiSelections         [2]multiSelectionState
