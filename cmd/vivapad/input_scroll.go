@@ -311,9 +311,10 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 	if doc := state.paneDocument(pane); doc.LargeFile() != nil {
 		return state.scrollLarge(pane, doc, event)
 	}
-	if state.smoothWheel && (state.application != nil || state.forceSmoothWheel) && !event.Precise && wheelsmooth.IsDiscreteWheel(event.DeltaX, event.DeltaY) {
+	if state.smoothWheel && (state.application != nil || state.forceSmoothWheel) && !event.Precise && event.Pages == 0 && wheelsmooth.IsDiscreteWheel(event.DeltaX, event.DeltaY) {
 		linePx := max(float32(16), float32(state.paneFontSize(pane))*1.45)
-		if targetPx := float32(event.StepY(linePx)) * linePx * 3; targetPx != 0 {
+		// StepY already returns pixels, including the system's wheel-line setting.
+		if targetPx := event.StepY(linePx); targetPx != 0 {
 			event.DeltaY = state.wheelSmooth[pane].Push(targetPx)
 			event.Precise = true
 		}
