@@ -23,14 +23,19 @@ var editorContextCommands = [...]string{
 }
 
 type editorContextMenu struct {
-	state components.ContextMenuState
-	point gfx.Point
-	pane  int
-	doc   *document.Document
+	state      components.ContextMenuState
+	point      gfx.Point
+	pane       int
+	doc        *document.Document
+	jsonNode   text.Range
+	jsonSource string
 }
 
 func (state *model) openEditorContextMenu(event gfx.PointerEvent) gfx.EventResult {
 	pane := paneForTarget(event.Target)
+	if pane < 0 {
+		pane = foldPaneForTarget(event.Target)
+	}
 	state.activatePane(pane)
 	state.closeAllMenus()
 	state.wordCompletion = nil
@@ -40,7 +45,8 @@ func (state *model) openEditorContextMenu(event gfx.PointerEvent) gfx.EventResul
 		pane:  pane,
 		doc:   state.paneDocument(pane),
 	}
-	return gfx.EventResult{Handled: true, Repaint: true, Focus: event.Target}
+	state.prepareJSONNodeSelection(event)
+	return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}
 }
 
 func (state *model) editorContextSelection() (selected, rectangular, multiple bool) {
@@ -168,6 +174,10 @@ func (state *model) paintEditorContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 		extraItems = 1
 		menuWidth = 270
 	}
+	if context.jsonNode.Start != context.jsonNode.End {
+		extraItems++
+		menuWidth = 270
+	}
 	rowHeight := float32(25)
 	if size.Height < 460 {
 		rowHeight = 22
@@ -210,10 +220,21 @@ func (state *model) paintEditorContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 			action = smartCommand
 		}
 	}
+	if context.jsonNode.Start != context.jsonNode.End {
+		id := editorContextItems.At(len(editorContextCommands) + 1)
+		menu.AddItem(components.ContextMenuItem{ID: id, Label: state.tr("Select Entire JSON Node", "选中整个 JSON 节点")})
+		if canvas.Clicked(id) {
+			action = "Select Entire JSON Node"
+		}
+	}
 	menu.End()
 	if action != "" {
 		context.state = context.state.Dismiss()
 		state.activatePane(context.pane)
+		if action == "Select Entire JSON Node" {
+			state.selectContextJSONNode()
+			return
+		}
 		if action == "Replace..." {
 			if selected && (query == "" || strings.ContainsAny(query, "\r\n")) {
 				state.query = text.NewEditor("")

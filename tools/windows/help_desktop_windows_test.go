@@ -45,8 +45,7 @@ func TestVivaPadWindowsHelpDialogs(t *testing.T) {
 	for _, viewport := range []struct {
 		name          string
 		width, height int32
-		compact       bool
-	}{{"compact", 640, 400, true}, {"desktop", 960, 600, false}} {
+	}{{"compact", 640, 400}, {"desktop", 960, 600}} {
 		t.Run(viewport.name, func(t *testing.T) {
 			const disk = "\ufeffalpha beta\r\n"
 			const edited = "\ufeffx beta\r\n"
@@ -86,18 +85,7 @@ func TestVivaPadWindowsHelpDialogs(t *testing.T) {
 			open := func(command, dialog string, prefixes ...string) []string {
 				t.Helper()
 				selectWord()
-				if viewport.compact {
-					var overflow bool
-					helpWait(t, editor, "compact Help entry", func(nodes []helpNode) bool {
-						_, overflow = helpFind(nodes, "More menus")
-						_, direct := helpFind(nodes, "Help")
-						return overflow || direct
-					})
-					if overflow {
-						helpClick(t, editor, "More menus")
-					}
-				}
-				helpClick(t, editor, "Help")
+				helpOpenMenu(t, editor, "Help")
 				helpClick(t, editor, command)
 				var rows []string
 				helpWait(t, editor, dialog+" rows", func(nodes []helpNode) bool {
@@ -217,6 +205,12 @@ func helpWait(t *testing.T, editor *desktopEditor, purpose string, accept func([
 		names = append(names, node.Name)
 	}
 	t.Fatalf("waiting for %s: last observation %v; error %v", purpose, names, issue)
+}
+
+func helpOpenMenu(t *testing.T, editor *desktopEditor, name string) {
+	t.Helper()
+	helpClick(t, editor, "Main Menu")
+	helpClick(t, editor, name)
 }
 
 func helpClick(t *testing.T, editor *desktopEditor, name string, dialog ...string) {

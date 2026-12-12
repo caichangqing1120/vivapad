@@ -73,7 +73,7 @@ func TestVivaPadWindowsDesktopReadOnlyModes(t *testing.T) {
 	const editorModeCommand = "Read-Only on Current Document"
 	toggle := func(command string) {
 		t.Helper()
-		helpClick(t, editor, "Edit")
+		helpOpenMenu(t, editor, "Edit")
 		helpClick(t, editor, command)
 		helpWait(t, editor, "read-only menu dismissed", func(nodes []helpNode) bool {
 			_, stillOpen := helpFind(nodes, command)

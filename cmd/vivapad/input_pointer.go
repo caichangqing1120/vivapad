@@ -45,7 +45,7 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 		}
 	}
 	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary &&
-		(event.Target == editorID || event.Target == rightEditorID) &&
+		(event.Target == editorID || event.Target == rightEditorID || foldPaneForTarget(event.Target) >= 0) &&
 		!state.editorCommandFocusBlocked() && state.statusPopup.kind.IsZero() {
 		return state.openEditorContextMenu(event)
 	}
