@@ -164,6 +164,8 @@ func (state *model) revealHiddenCaret(doc *document.Document) {
 		return
 	}
 	selection := doc.Editor.Selection()
+	context := &state.editorContext
+	selectedJSONNode := context.doc == doc && context.jsonNode == selection && context.jsonSource == state.cachedDocText(doc)
 	var first, last int
 	if selection.Start != selection.End {
 		first = state.foldLineAt(doc, selection.Start)
@@ -173,6 +175,9 @@ func (state *model) revealHiddenCaret(doc *document.Document) {
 		last = first
 	}
 	for _, fold := range ranges {
+		if selectedJSONNode && first <= fold.Header && last >= fold.LastLine {
+			continue
+		}
 		if first <= fold.LastLine && last > fold.Header {
 			delete(state.folded[doc], fold.Header)
 		}

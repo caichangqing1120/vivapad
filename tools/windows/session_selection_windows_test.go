@@ -142,7 +142,7 @@ func TestVivaPadLegacySessionSelection(t *testing.T) {
 	}
 	defer dpiContext.Call(prior)
 	helpResize(t, editor, 960, 600)
-	helpClick(t, editor, "File")
+	helpOpenMenu(t, editor, "File")
 	helpClick(t, editor, "Sessions")
 	helpClick(t, editor, "Load Session...")
 	openSessionPickerFile(t, waitForSessionPicker(t, editor), xml)

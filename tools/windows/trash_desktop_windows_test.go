@@ -42,7 +42,7 @@ func TestVivaPadWindowsDesktopTrashCancelAndConfirm(t *testing.T) {
 	})
 	open := func() {
 		t.Helper()
-		helpClick(t, editor, "File")
+		helpOpenMenu(t, editor, "File")
 		helpClick(t, editor, command)
 		helpWait(t, editor, "Recycle Bin confirmation", func(nodes []helpNode) bool {
 			_, cancel := helpFind(nodes, "Cancel")
