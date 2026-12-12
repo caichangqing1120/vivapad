@@ -30,7 +30,7 @@ concurrency:
 
 env:
   GOWORK: 'off'
-  BETA_VERSION: 0.1.0-beta.5
+  BETA_VERSION: 1.2.0-beta.1
 
 jobs:
   publish:
@@ -175,8 +175,3 @@ jobs:
             --pattern latest.json --pattern latest.json.sig
           cmp "$current/latest.json" build/beta/verify/latest.json
           cmp "$current/latest.json.sig" build/beta/verify/latest.json.sig
-      - name: Retire the superseded preview
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PREVIOUS_TAG: ${{ inputs.previous_tag }}
-        run: gh release delete "$PREVIOUS_TAG" --yes --cleanup-tag

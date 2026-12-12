@@ -71,7 +71,7 @@ func TestNativeBetaPackageDelta(t *testing.T) {
 	}
 	root = filepath.Clean(filepath.Join(root, "../.."))
 	command := exec.Command("go", "tool", "viva", "feed", "--key", keyPath, "--dir", release,
-		"--out", filepath.Join(release, "latest.json"), "--app", AppID, "--version", "0.1.0-beta.5",
+		"--out", filepath.Join(release, "latest.json"), "--app", AppID, "--version", "1.2.0-beta.1",
 		"--channel", "beta", "--base-url", server.URL, "--patch-max-ratio", "0.6",
 		"--patch-from", runtime.GOOS+"/"+runtime.GOARCH+"=0.1.0-beta.4="+oldArchive)
 	command.Dir = root
@@ -149,7 +149,7 @@ func TestNativeBetaInstallChild(t *testing.T) {
 		app = ""
 	}
 	prepared := &Prepared{engine: engine, options: update.InstallOptions{
-		Version: "0.1.0-beta.5", App: app, Asset: update.Asset{Format: format},
+		Version: "1.2.0-beta.1", App: app, Asset: update.Asset{Format: format},
 		Payload: payload, Args: []string{"--help"},
 	}}
 	if err := engine.Install(prepared, func() { os.Exit(0) }); err != nil {
