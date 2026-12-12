@@ -9,8 +9,8 @@ import (
 )
 
 func TestPreviewIdentity(t *testing.T) {
-	if Version != "1.2.0-beta.1" || Channel != "beta" {
-		t.Fatalf("preview identity = %q (%q), want 1.2.0-beta.1 (beta)", Version, Channel)
+	if Version != "1.2.0-beta.2" || Channel != "beta" {
+		t.Fatalf("preview identity = %q (%q), want 1.2.0-beta.2 (beta)", Version, Channel)
 	}
 	if FeedURL != "https://github.com/caichangqing1120/vivapad/releases/download/beta-channel/latest.json" {
 		t.Fatalf("preview feed = %q", FeedURL)

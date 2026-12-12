@@ -42,7 +42,7 @@ func TestStoreLifecycleRetentionAndBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	base := time.Now().UTC().Add(-time.Hour)
 
 	if _, ok, err := store.Record("new 1", ".txt", "   \n  ", base); err != nil || ok {
 		t.Fatalf("whitespace draft should be ignored: ok=%v err=%v", ok, err)

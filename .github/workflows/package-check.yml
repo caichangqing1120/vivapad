@@ -59,7 +59,7 @@ jobs:
           $nsis | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Build and inspect beta desktop packages
         run: |
-          preview_version=1.2.0-beta.1
+          preview_version=1.2.0-beta.2
           app_version=${preview_version%%-beta.*}
           go test -tags vivapad_preview ./internal/buildinfo ./cmd/vivapad -run '^Test(PreviewIdentity|PreviewDiagnosticsShowBetaVersion)$' -count=1
           case "$RUNNER_OS" in
@@ -98,12 +98,12 @@ jobs:
               mv "build/packages/vivapad-$app_version-linux-amd64.tar.gz" "build/packages/vivapad-$preview_version-linux-amd64.tar.gz"
               dpkg-deb -R "build/packages/vivapad_${app_version}_amd64.deb" build/beta-deb-root
               grep -qx "Version: $app_version" build/beta-deb-root/DEBIAN/control
-              sed -i 's/^Version: 1\.2\.0$/Version: 1.2.0~beta1/' build/beta-deb-root/DEBIAN/control
+              sed -i 's/^Version: 1\.2\.0$/Version: 1.2.0~beta2/' build/beta-deb-root/DEBIAN/control
               dpkg-deb --build build/beta-deb-root "build/packages/vivapad-$preview_version-linux-amd64.deb"
               rm "build/packages/vivapad_${app_version}_amd64.deb"
-              [[ $(dpkg-deb --field build/packages/*.deb Version) == 1.2.0~beta1 ]]
-              dpkg --compare-versions '0.1.0~beta5' lt '1.2.0~beta1'
-              dpkg --compare-versions '1.2.0~beta1' lt '1.2.0'
+              [[ $(dpkg-deb --field build/packages/*.deb Version) == 1.2.0~beta2 ]]
+              dpkg --compare-versions '1.2.0~beta1' lt '1.2.0~beta2'
+              dpkg --compare-versions '1.2.0~beta2' lt '1.2.0'
               dpkg-deb --info build/packages/*.deb
               tar -tzf build/packages/*.tar.gz
               ;;
@@ -143,7 +143,7 @@ jobs:
                 ditto -c -k --keepParent "$old_bundle" "$old_archive"
                 git worktree remove --force "$base"
               fi
-              new_archive="build/packages/vivapad-1.2.0-beta.1-darwin-$arch.zip"
+              new_archive="build/packages/vivapad-1.2.0-beta.2-darwin-$arch.zip"
               ;;
             Windows)
               old_archive="$PWD/build/beta-base-cache/vivapad-beta-base-windows-amd64.zip"
@@ -153,8 +153,8 @@ jobs:
                 cp "$base/build/packages/vivapad-0.1.0-windows-amd64.zip" "$old_archive"
                 git worktree remove --force "$base"
               fi
-              new_archive=build/packages/vivapad-1.2.0-beta.1-windows-amd64.zip
-              export VIVAPAD_BETA_INSTALLER_ARCHIVE="$PWD/build/packages/vivapad-1.2.0-beta.1-windows-amd64-setup.exe"
+              new_archive=build/packages/vivapad-1.2.0-beta.2-windows-amd64.zip
+              export VIVAPAD_BETA_INSTALLER_ARCHIVE="$PWD/build/packages/vivapad-1.2.0-beta.2-windows-amd64-setup.exe"
               ;;
             Linux)
               old_archive="$PWD/build/beta-base-cache/vivapad-beta-base-linux-amd64.tar.gz"
@@ -164,7 +164,7 @@ jobs:
                 cp "$base/build/packages/vivapad-0.1.0-linux-amd64.tar.gz" "$old_archive"
                 git worktree remove --force "$base"
               fi
-              new_archive=build/packages/vivapad-1.2.0-beta.1-linux-amd64.tar.gz
+              new_archive=build/packages/vivapad-1.2.0-beta.2-linux-amd64.tar.gz
               ;;
             *) exit 1 ;;
           esac

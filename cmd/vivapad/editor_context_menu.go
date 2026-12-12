@@ -175,7 +175,7 @@ func (state *model) paintEditorContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 		menuWidth = 270
 	}
 	if context.jsonNode.Start != context.jsonNode.End {
-		extraItems++
+		extraItems += 2
 		menuWidth = 270
 	}
 	rowHeight := float32(25)
@@ -226,13 +226,20 @@ func (state *model) paintEditorContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 		if canvas.Clicked(id) {
 			action = "Select Entire JSON Node"
 		}
+		deleteID := editorContextItems.At(len(editorContextCommands) + 2)
+		menu.AddItem(components.ContextMenuItem{ID: deleteID, Label: state.tr("Delete Entire JSON Node", "删除整个 JSON 节点"), Disabled: readonly})
+		if !readonly && canvas.Clicked(deleteID) {
+			action = "Delete Entire JSON Node"
+		}
 	}
 	menu.End()
 	if action != "" {
 		context.state = context.state.Dismiss()
 		state.activatePane(context.pane)
-		if action == "Select Entire JSON Node" {
-			state.selectContextJSONNode()
+		if action == "Select Entire JSON Node" || action == "Delete Entire JSON Node" {
+			if state.selectContextJSONNode() && action == "Delete Entire JSON Node" {
+				state.command("Delete")
+			}
 			return
 		}
 		if action == "Replace..." {
