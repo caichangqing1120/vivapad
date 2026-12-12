@@ -16,6 +16,7 @@ import (
 	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/text"
 	"github.com/vivaui/viva/update"
+	"vivapad/internal/buildinfo"
 	"vivapad/internal/preferences"
 	"vivapad/internal/updater"
 )
@@ -69,7 +70,7 @@ func TestM6PreferencesDriver(t *testing.T) {
 	clickID(t, driver, menuItemScope.At(slices.Index(menuCommands[12], checkUpdatesCommand)))
 	clickID(t, driver, copyDiagnosticsID)
 	clipboard := driver.Clipboard()
-	if !strings.Contains(clipboard, "Version: 0.1.0") || !strings.Contains(clipboard, "Viva:") || state.updates.copiedUntil.IsZero() {
+	if !strings.Contains(clipboard, "Version: "+buildinfo.Version) || !strings.Contains(clipboard, "Viva:") || state.updates.copiedUntil.IsZero() {
 		t.Fatalf("diagnostics = %q", clipboard)
 	}
 }
