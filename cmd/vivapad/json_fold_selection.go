@@ -42,9 +42,10 @@ func (state *model) prepareJSONNodeSelection(event gfx.PointerEvent) {
 	context.jsonSource = value
 }
 
-func (state *model) selectContextJSONNode() {
+func (state *model) selectContextJSONNode() bool {
 	context := &state.editorContext
-	if context.doc.Editor.String() != context.jsonSource {
+	current := context.doc.Editor.String() == context.jsonSource
+	if !current {
 		state.notice = state.tr("Document changed; select the node again", "文档已更改，请重新选择节点")
 	} else {
 		state.multiSelections[context.pane] = multiSelectionState{}
@@ -53,4 +54,5 @@ func (state *model) selectContextJSONNode() {
 	}
 	state.requestEditorCommandFocus()
 	state.invalidator.Invalidate()
+	return current
 }
