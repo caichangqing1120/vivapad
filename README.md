@@ -121,6 +121,12 @@ go test ./... -count=1
 go run ./tools/perfbench -quick -markdown
 ```
 
+## Community
+
+[![LINUX DO Community](assets/badge-linuxdo.svg)](https://linux.do/)
+
+We recognize and support the [LINUX DO community](https://linux.do/). Thank you for providing a place to share and discuss open-source projects.
+
 ## License
 
 [Apache License 2.0](LICENSE)

@@ -140,6 +140,12 @@ vp --register-shell              # Windows：注册资源管理器右键菜单�
   go run ./tools/perfbench -quick -markdown
   ```
 
+## 社区
+
+[![LINUX DO Community](assets/badge-linuxdo.svg)](https://linux.do/)
+
+认可并支持 [LINUX DO 社区](https://linux.do/)，感谢社区提供开源项目分享与交流的平台。
+
 ## 开源协议
 
 [Apache License 2.0](LICENSE)
