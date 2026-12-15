@@ -13,7 +13,7 @@ require (
 	github.com/hexops/gotextdiff v1.0.3
 	github.com/rivo/uniseg v0.4.7
 	github.com/tc-hib/winres v0.3.1
-	github.com/vivaui/viva v0.6.13-0.20261208154625-fd8310ccddb8
+	github.com/vivaui/viva v0.7.0
 	golang.org/x/image v0.48.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/text v0.44.0
