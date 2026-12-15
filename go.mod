@@ -15,7 +15,7 @@ require (
 	github.com/tc-hib/winres v0.3.1
 	github.com/vivaui/viva v0.6.13-0.20261208154625-fd8310ccddb8
 	golang.org/x/image v0.48.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 	golang.org/x/text v0.44.0
 )
 
