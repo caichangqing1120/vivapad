@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,7 +50,9 @@ func runNativeMenuCheck() error {
 		state.resolveInterfaceLanguage()
 		state.syncNativeMenuBar()
 		titlesEn = darwinMainMenuTitles()
-		application.Post(func() { application.Quit() })
+		if !application.Delivery().Post(application.Quit) {
+			return fmt.Errorf("could not queue application quit")
+		}
 		return nil
 	})
 	if err != nil {

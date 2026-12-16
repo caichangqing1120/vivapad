@@ -122,8 +122,7 @@ func TestConsumerMetadataBoundedForManyEdits(t *testing.T) {
 
 	// Deterministic mixed workload: coalesced typing, deletion, saves and
 	// undo/redo. Every accepted primitive is consumed immediately, like a live
-	// view would. Kept inside the producer's own 256-unit history window so the
-	// measurement is not the documented trim invalidation path.
+	// view would. Keep this measurement within the producer's Undo window.
 	high := consumer.metadataBytes
 	operations := 0
 	for round := 0; round < 40; round++ {
@@ -247,28 +246,44 @@ func TestConsumerMissingCheckpointReleasesRetainedMetadata(t *testing.T) {
 	t.Logf("missing-checkpoint refusal: %v", err)
 }
 
-// TestConsumerProducerTrimInvalidates pins the second missing-checkpoint path:
-// the producer's ordinary Undo-unit trim invalidates itself instead of rebasing
-// the metadata, so a consumer that keeps reading must release its retained
-// metadata and report unavailable rather than "no changes".
-func TestConsumerProducerTrimInvalidates(t *testing.T) {
+// Viva can retire an Undo unit while still delivering a complete frame chain.
+// Only a consumer that misses frames loses its checkpoint.
+func TestConsumerSurvivesUndoTrimUntilItMissesFrames(t *testing.T) {
 	editor := text.NewEditor("abc")
 	consumer := mustConsumer(t, editor)
-	for index := 0; index < 256; index++ {
+	editor.SetSavePoint()
+	syncConsumer(t, consumer, "initial save")
+	for range 257 {
 		editor.BreakUndoGroup()
 		editor.Insert("x")
-		syncConsumer(t, consumer, "retained unit")
+		syncConsumer(t, consumer, "forward edit")
 	}
-	retained := consumer.metadataBytes
-	if retained <= 0 {
-		t.Fatalf("expected nonzero retained metadata, got %d", retained)
+	for range 256 {
+		if !editor.Undo() {
+			t.Fatal("lost a retained Undo unit")
+		}
+		syncConsumer(t, consumer, "retained undo")
 	}
-	editor.BreakUndoGroup()
-	editor.Insert("x")
-	err := consumer.Sync()
-	if err == nil {
-		t.Fatal("ordinary trim was silently accepted as a complete checkpoint")
+	if editor.CanUndo() || editor.AtSavePoint() || editor.String() != "abcx" {
+		t.Fatalf("after Undo trim: text=%q canUndo=%t saved=%t", editor.String(), editor.CanUndo(), editor.AtSavePoint())
 	}
-	assertUnavailable(t, consumer, "producer trim")
-	t.Logf("producer trim after 256 units: retained=%d bytes released, refusal=%v", retained, err)
+	if mask, err := consumer.LineMask(0, 4, 4); err != nil || mask&4 == 0 {
+		t.Fatalf("retired edit lost its modified marker: mask=%d err=%v", mask, err)
+	}
+	if !editor.Redo() {
+		t.Fatal("lost the first retained Redo unit")
+	}
+	editor.SetSavePoint()
+	syncConsumer(t, consumer, "redo and save")
+	if mask, err := consumer.LineMask(0, 5, 5); err != nil || mask != 2 {
+		t.Fatalf("saved marker after trim: mask=%d err=%v", mask, err)
+	}
+	for range 257 {
+		editor.BreakUndoGroup()
+		editor.Insert("y")
+	}
+	if err := consumer.Sync(); err == nil {
+		t.Fatal("an unread edit gap was accepted as a complete checkpoint")
+	}
+	assertUnavailable(t, consumer, "unread edit gap")
 }

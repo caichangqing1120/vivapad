@@ -220,7 +220,7 @@ func TrySend(endpoint string, req LaunchRequest) (bool, error) {
 }
 
 // Listen binds an authenticated loopback TCP socket and records it to endpoint.
-func Listen(endpoint string, handle func(LaunchRequest)) (*Server, error) {
+func Listen(endpoint string, handle func(LaunchRequest) bool) (*Server, error) {
 	if endpoint == "" {
 		return nil, errors.New("singleinstance: empty endpoint")
 	}
@@ -268,7 +268,7 @@ func Listen(endpoint string, handle func(LaunchRequest)) (*Server, error) {
 	return srv, nil
 }
 
-func (s *Server) serve(handle func(LaunchRequest)) {
+func (s *Server) serve(handle func(LaunchRequest) bool) {
 	defer s.wg.Done()
 	for {
 		conn, err := s.ln.Accept()
@@ -279,7 +279,7 @@ func (s *Server) serve(handle func(LaunchRequest)) {
 	}
 }
 
-func (s *Server) handleConn(conn net.Conn, handle func(LaunchRequest)) {
+func (s *Server) handleConn(conn net.Conn, handle func(LaunchRequest) bool) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
 	reader := bufio.NewReader(io.LimitReader(conn, MaxPayloadBytes))
@@ -299,10 +299,11 @@ func (s *Server) handleConn(conn net.Conn, handle func(LaunchRequest)) {
 	if err := json.Unmarshal(line, &req); err != nil {
 		return
 	}
-	_, _ = conn.Write([]byte("OK\n"))
-	if handle != nil {
-		handle(req)
+	// Acknowledge only after the window has accepted the request.
+	if handle != nil && !handle(req) {
+		return
 	}
+	_, _ = conn.Write([]byte("OK\n"))
 }
 
 // Close stops accepting connections and removes the lock file if still owned by this server.

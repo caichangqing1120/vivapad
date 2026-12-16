@@ -53,7 +53,7 @@ func runNativeTheme() error {
 				want = 0x1e1f22
 			}
 			result = checkNativeThemeFrame(canvas, want)
-			application.Post(func() {
+			if !application.Delivery().Post(func() {
 				if result != nil || step+1 == len(choices) {
 					completed = result == nil
 					application.Quit()
@@ -63,7 +63,10 @@ func runNativeTheme() error {
 				nextPosted = false
 				state.themeChoice = choices[step]
 				state.invalidator.Invalidate()
-			})
+			}) {
+				result = fmt.Errorf("could not queue native theme check")
+				application.Quit()
+			}
 		}
 		_, err := application.OpenWindow(config, new(gfx.Canvas))
 		return err

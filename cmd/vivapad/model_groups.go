@@ -23,6 +23,7 @@ import (
 	"vivapad/internal/runcommand"
 	"vivapad/internal/searchfiles"
 	"vivapad/internal/shortcuts"
+	"vivapad/internal/singleinstance"
 	"vivapad/internal/syntax"
 	"vivapad/internal/themeimport"
 	"vivapad/internal/websearch"
@@ -302,6 +303,7 @@ type modelMacroRunState struct {
 	runInput           *text.Editor
 	runName            *text.Editor
 	globalHotkeyHandle globalhotkey.Handle
+	launchServer       *singleinstance.Server
 }
 
 // modelTabDockState belongs to the Tab Bar, Split Pane, Side/Bottom Docks &
@@ -578,6 +580,7 @@ type workbenchHostState struct {
 type modelEditorAuxState struct {
 	independentWindow       bool
 	invalidator             app.Invalidator
+	delivery                app.Delivery
 	application             *app.Application
 	eolLabels               [2][]string
 	focusViewRequested      bool

@@ -39,6 +39,7 @@ func newConfig(state *model) app.Config {
 		},
 		WindowControls: controls,
 		Invalidator:    &state.invalidator,
+		Delivery:       &state.delivery,
 		Icon:           assets.WindowIcon(),
 	}
 	config.Paint = func(canvas *gfx.Canvas, size gfx.Size) {
@@ -175,6 +176,10 @@ func (state *model) handleWake() {
 }
 
 func (state *model) handleClosed() {
+	if state.launchServer != nil {
+		_ = state.launchServer.Close()
+		state.launchServer = nil
+	}
 	if state.globalHotkeyHandle != nil {
 		_ = state.globalHotkeyHandle.Close()
 		state.globalHotkeyHandle = nil

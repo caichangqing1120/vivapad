@@ -37,7 +37,7 @@ func TestDocumentPathsWriteWindowsClipboard(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		application.Post(func() {
+		if !application.Delivery().Post(func() {
 			defer window.Close()
 			selection := text.Range{Start: 1, End: 5}
 			main.Editor.SetSelection(selection)
@@ -55,7 +55,9 @@ func TestDocumentPathsWriteWindowsClipboard(t *testing.T) {
 				}
 			}
 			checked = true
-		})
+		}) {
+			return fmt.Errorf("could not queue document path clipboard check")
+		}
 		return nil
 	})
 	if err != nil || checkErr != nil || !checked {

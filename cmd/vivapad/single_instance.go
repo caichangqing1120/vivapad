@@ -51,6 +51,23 @@ func tryForwardSingleInstance(sessionPath string, args []string, piped string, p
 	return err == nil && forwarded
 }
 
+func (state *model) listenForLaunchRequests(sessionPath string) error {
+	endpoint := singleInstanceEndpoint(sessionPath)
+	if endpoint == "" {
+		return nil
+	}
+	server, err := singleinstance.Listen(endpoint, state.postLaunchRequest)
+	if err != nil {
+		return err
+	}
+	state.launchServer = server
+	return nil
+}
+
+func (state *model) postLaunchRequest(req singleinstance.LaunchRequest) bool {
+	return state.postToWindow(func() { state.applyIncomingLaunchRequest(req) })
+}
+
 func (state *model) applyIncomingLaunchRequest(req singleinstance.LaunchRequest) {
 	if state.closingAccepted {
 		return

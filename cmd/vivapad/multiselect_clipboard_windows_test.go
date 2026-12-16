@@ -56,7 +56,7 @@ func checkSelectionHashWritesWindowsClipboard(t *testing.T, source string, encod
 		if err != nil {
 			return err
 		}
-		application.Post(func() {
+		if !application.Delivery().Post(func() {
 			defer window.Close()
 			const command = "Generate from selection into clipboard"
 			whole := text.Range{Start: 0, End: doc.Editor.RuneCount()}
@@ -81,7 +81,9 @@ func checkSelectionHashWritesWindowsClipboard(t *testing.T, source string, encod
 			}
 			checkErr = windows.CheckSelectionHashClipboard()
 			checked = true
-		})
+		}) {
+			return fmt.Errorf("could not queue selection hash clipboard check")
+		}
 		return nil
 	})
 	if err != nil || checkErr != nil || !checked {
@@ -109,7 +111,7 @@ func TestMultiSelectionWritesWindowsClipboard(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		application.Post(func() {
+		if !application.Delivery().Post(func() {
 			defer window.Close()
 			for _, command := range []string{"Copy", "Cut"} {
 				sequence := windows.ClipboardSequence()
@@ -123,7 +125,9 @@ func TestMultiSelectionWritesWindowsClipboard(t *testing.T) {
 					return
 				}
 			}
-		})
+		}) {
+			return fmt.Errorf("could not queue multi-selection clipboard check")
+		}
 		return nil
 	})
 	if err != nil || checkErr != nil {

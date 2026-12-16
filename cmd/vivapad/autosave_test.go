@@ -10,6 +10,36 @@ import (
 	"vivapad/internal/preferences"
 )
 
+func TestDelayedAutoSaveWakesIdleWindow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "note.txt")
+	if err := os.WriteFile(path, []byte("note"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	state, driver := startDriver(t)
+	if err := state.space.Open(path); err != nil {
+		t.Fatal(err)
+	}
+	state.autoSave.mode = "afterDelay"
+	state.autoSave.delayMs = 500
+	doc := state.space.Current()
+	doc.Editor.Insert("updated ")
+	state.tickAutoSave()
+	timeout := time.After(5 * time.Second)
+	for doc.Dirty() {
+		select {
+		case <-driver.Wakes():
+			if err := driver.Pump(); err != nil {
+				t.Fatal(err)
+			}
+		case <-timeout:
+			t.Fatal("idle window never saved the pending edit")
+		}
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "updated note" {
+		t.Fatalf("delayed save wrote %q, err=%v", got, err)
+	}
+}
+
 func TestAutoSaveSafetyGuardsBlurAndDelayModes(t *testing.T) {
 	dir := t.TempDir()
 	prefPath := filepath.Join(dir, "settings.json")
