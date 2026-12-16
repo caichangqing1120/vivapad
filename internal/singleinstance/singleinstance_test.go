@@ -8,6 +8,18 @@ import (
 	"time"
 )
 
+func TestRejectedLaunchIsNotAcknowledged(t *testing.T) {
+	endpoint := EndpointPath(t.TempDir())
+	server, err := Listen(endpoint, func(LaunchRequest) bool { return false })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	if forwarded, err := TrySend(endpoint, LaunchRequest{Args: []string{"example.txt"}}); err != nil || forwarded {
+		t.Fatalf("rejected launch was forwarded: %t, err: %v", forwarded, err)
+	}
+}
+
 func TestSingleInstanceRoundTripAndStaleRecovery(t *testing.T) {
 	dir := t.TempDir()
 	endpoint := EndpointPath(dir)
@@ -27,8 +39,9 @@ func TestSingleInstanceRoundTripAndStaleRecovery(t *testing.T) {
 	}
 
 	received := make(chan LaunchRequest, 1)
-	srv, err := Listen(endpoint, func(req LaunchRequest) {
+	srv, err := Listen(endpoint, func(req LaunchRequest) bool {
 		received <- req
+		return true
 	})
 	if err != nil {
 		t.Fatalf("Listen failed after stale file cleanup: %v", err)

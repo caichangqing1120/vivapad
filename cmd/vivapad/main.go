@@ -112,7 +112,9 @@ func main() {
 			state.closeWindow = func() { config.OnCloseRequest(window.Close) }
 			state.bindWindowModeControls(window)
 			state.postBrowserResult = func(fn func()) {
-				application.Post(func() { crashguard.Protect(fn) })
+				if !state.postToWindow(fn) {
+					log.Print("could not queue browser result")
+				}
 			}
 			state.saveSessionPicker = app.SaveFileWithCheckbox
 			state.printJob = func(job printing.Job) (int, error) {
@@ -129,40 +131,23 @@ func main() {
 			})
 			if liveColdStdin {
 				crashguard.Go(func() {
-					streamStdinToLocalApp(os.Stdin, "stdin (live)", func(req singleinstance.LaunchRequest) bool {
-						if state.closingAccepted {
-							return false
-						}
-						application.Post(func() {
-							crashguard.Protect(func() { state.applyIncomingLaunchRequest(req) })
-						})
-						return true
-					})
+					streamStdinToLocalApp(os.Stdin, "stdin (live)", state.postLaunchRequest)
 				})
 			}
 			if !independent {
-				if endpoint := singleInstanceEndpoint(sessionPath); endpoint != "" {
-					if ipcServer, ipcErr := singleinstance.Listen(endpoint, func(req singleinstance.LaunchRequest) {
-						application.Post(func() {
-							crashguard.Protect(func() { state.applyIncomingLaunchRequest(req) })
-						})
-					}); ipcErr == nil {
-						defer ipcServer.Close()
-					}
+				// The event loop outlives this callback. handleClosed releases both registrations.
+				if err := state.listenForLaunchRequests(sessionPath); err != nil && !errors.Is(err, singleinstance.ErrAlreadyRunning) {
+					log.Printf("single-instance forwarding unavailable: %v", err)
 				}
 				if hkHandle, regErr := globalhotkey.Register(globalhotkey.DefaultShortcut, func() {
-					application.Post(func() {
-						crashguard.Protect(func() {
-							window.Show()
-							state.activateScratchpadFromHotkey()
-						})
-					})
+					if !state.postToWindow(func() {
+						window.Show()
+						state.activateScratchpadFromHotkey()
+					}) {
+						log.Print("could not queue scratchpad activation")
+					}
 				}); regErr == nil && hkHandle != nil {
 					state.globalHotkeyHandle = hkHandle
-					defer func() {
-						_ = hkHandle.Close()
-						state.globalHotkeyHandle = nil
-					}()
 				}
 				if state.autoUpdate {
 					state.startAutomaticUpdates(5 * time.Second)
@@ -176,6 +161,14 @@ func main() {
 	if runErr != nil {
 		log.Fatal(runErr)
 	}
+}
+
+func (state *model) postToWindow(fn func()) bool {
+	return state.delivery.Post(func() {
+		if !state.closingAccepted {
+			crashguard.Protect(fn)
+		}
+	})
 }
 
 func (state *model) openPrimaryWindow(application *app.Application, config app.Config, canvas *gfx.Canvas) (*app.Window, error) {

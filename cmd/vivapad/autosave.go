@@ -16,7 +16,7 @@ type autoSaveState struct {
 	delayMs    int
 	revisions  map[*document.Document]uint64
 	lastEditAt map[*document.Document]time.Time
-	timerArmed bool
+	wakeAt     time.Time
 }
 
 var autoSaveModeScope = tree.Sub(page, tree.Name("preferences-auto-save"))
@@ -122,14 +122,10 @@ func (state *model) tickAutoSave() {
 			needTimer = true
 		}
 	}
-	if needTimer && !state.autoSave.timerArmed {
-		state.autoSave.timerArmed = true
-		time.AfterFunc(delay, func() {
-			state.invalidator.Post(func() {
-				state.autoSave.timerArmed = false
-				state.tickAutoSave()
-			})
-		})
+	if needTimer && !now.Before(state.autoSave.wakeAt) {
+		// OnWake runs the maintenance pass, including this check, on the window thread.
+		state.autoSave.wakeAt = now.Add(delay)
+		time.AfterFunc(delay, state.invalidator.Invalidate)
 	}
 }
 
