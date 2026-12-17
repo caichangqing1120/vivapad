@@ -679,7 +679,7 @@ func (engine *Engine) populateCandidateNotesFromSources(ctx context.Context, can
 				md, err := fetchHTTPSStringWithClient(ctx, src.http, timeout, targetURL, "", maxNotesMarkdownBytes)
 				if err == nil && strings.TrimSpace(md) != "" {
 					candidate.notesMarkdown = md
-					if page := releasePageForSourceTag(src.feedURL, tag); page != "" && candidate.releasePageURL == "" {
+					if page := releasePageForSourceTag(src.feedURL, tag); page != "" {
 						candidate.releasePageURL = page
 					}
 					return

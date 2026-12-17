@@ -23,6 +23,8 @@ test('beta feed is signed for beta without changing the stable feed contract', (
   for (const [version, channel] of [['0.1.0-beta.2', 'beta'], ['0.1.0', 'stable']]) {
     const release = path.join(directory, channel);
     fs.mkdirSync(release);
+    const notes = '# VivaPad ' + version + '\n\n## 中文\n- 自动保存\n\n## English\n- Autosave\n';
+    fs.writeFileSync(path.join(release, 'release-notes.md'), notes);
     fs.writeFileSync(path.join(release, `vivapad-${version}-linux-amd64.tar.gz`), 'fixture archive');
     const result = spawnSync('bash', [path.join(root, 'scripts/build-update-feed.sh'), release, version, 'https://example.invalid/preview'], {
       cwd: root, encoding: 'utf8', env: { ...environment, VIVAPAD_UPDATE_CHANNEL: channel },
@@ -31,6 +33,8 @@ test('beta feed is signed for beta without changing the stable feed contract', (
     const feed = JSON.parse(fs.readFileSync(path.join(release, 'latest.json'), 'utf8'));
     assert.equal(feed.channel, channel);
     assert.equal(feed.latest.version, version);
+    assert.equal(feed.latest.notes_url, 'https://example.invalid/preview/release-notes.md');
+    assert.equal(fs.readFileSync(path.join(release, 'release-notes.md'), 'utf8'), notes);
     assert.equal(feed.latest.assets.length, 1);
     assert.ok(fs.existsSync(path.join(release, 'latest.json.sig')));
   }
