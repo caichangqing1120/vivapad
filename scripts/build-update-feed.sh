@@ -43,13 +43,19 @@ trap 'rm -rf -- "$stage"' EXIT
 
 notes_args=()
 script_root=$(cd "$(dirname "$0")/.." && pwd)
+notes_file="$release_dir/release-notes.md"
 for candidate_notes in "$script_root/release-notes/v$version.md" "$script_root/release-notes/$version.md"; do
-  if [[ -f $candidate_notes && ! -e $release_dir/release-notes.md ]]; then
-    cp "$candidate_notes" "$release_dir/release-notes.md"
-    notes_args+=(--notes "$base_url/release-notes.md")
-    break
+  [[ -f $candidate_notes ]] || continue
+  if [[ -e $notes_file ]]; then
+    cmp "$candidate_notes" "$notes_file" || exit 1
+  else
+    cp "$candidate_notes" "$notes_file"
   fi
+  break
 done
+if [[ -s $notes_file ]]; then
+  notes_args+=(--notes "$base_url/release-notes.md")
+fi
 
 go tool viva feed --dir "$release_dir" --out "$stage/latest.json" --app dev.vivapad.app \
   --version "$version" --channel "$channel" --base-url "$base_url" --patch-max-ratio 0.6 \

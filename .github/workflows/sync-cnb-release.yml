@@ -4,6 +4,14 @@
 name: Mirror release to CNB
 
 on:
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+    secrets:
+      CNB_TOKEN:
+        required: true
   workflow_dispatch:
     inputs:
       tag:
@@ -60,7 +68,7 @@ jobs:
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$dir/assets"
           latest_tag="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName || true)"
           extra=()
-          if [ -n "$latest_tag" ] && [ "$TAG" = "$latest_tag" ]; then
+          if [ -n "$latest_tag" ] && [ "$TAG" = "$latest_tag" ] && jq -e '.isPrerelease == false' "$dir/release.json" >/dev/null; then
             extra=(--make-latest)
           fi
           node tools/github/sync-cnb-release.cjs \

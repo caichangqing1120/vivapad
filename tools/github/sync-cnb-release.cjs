@@ -415,6 +415,14 @@ async function syncCnbRelease({
     throw new Error('GitHub release JSON contains no tagName');
   }
 
+  // Versioned releases are immutable. The beta alias reuses the same asset names.
+  if (tag === 'beta-channel') {
+    if (!githubRelease.isPrerelease || makeLatest) {
+      throw new Error('beta-channel must stay a prerelease outside the stable latest alias');
+    }
+    overwrite = true;
+  }
+
   const verifiedCount = await verifySha256Sums(assetsDir, {
     allowMissing: allowMissingChecksums,
   });

@@ -520,6 +520,35 @@ test('historical backfill explicitly sends make_latest="false", reruns idempoten
   assert.equal(release.make_latest, 'true');
 });
 
+test('beta-channel refreshes the signed feed and bilingual body without promoting a stable release', async (t) => {
+  const assetsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vivapad-beta-mirror-'));
+  const mock = await startMockCnbServer({ uploadDelayMs: 0 });
+  t.after(async () => {
+    await mock.close();
+    fs.rmSync(assetsDir, { recursive: true, force: true });
+  });
+  const githubReleaseData = { tagName: 'beta-channel', isPrerelease: true, name: 'VivaPad beta update channel' };
+  const options = { githubReleaseData, assetsDir, token: mock.state.expectedToken, apiBase: mock.baseUrl, logger: silentLogger };
+  for (const version of ['1.2.0-beta.2', '1.2.0-beta.3']) {
+    githubReleaseData.body = '# VivaPad ' + version + '\n\n## 中文\n- 更新\n\n## English\n- Update\n';
+    const feed = JSON.stringify({ channel: 'beta', latest: { version } });
+    const signature = 'signature-' + version;
+    fs.writeFileSync(path.join(assetsDir, 'latest.json'), feed);
+    fs.writeFileSync(path.join(assetsDir, 'latest.json.sig'), signature);
+    fs.writeFileSync(path.join(assetsDir, 'SHA256SUMS'),
+      sha256Hex(feed) + '  latest.json\n' + sha256Hex(signature) + '  latest.json.sig\n');
+    const result = await syncCnbRelease(options);
+    const release = mock.state.releasesById.get(result.releaseId);
+    assert.equal(release.body, githubReleaseData.body);
+    assert.equal(release.prerelease, true);
+    assert.equal(release.make_latest, 'false');
+    assert.deepEqual(result.uploaded.slice(-2), ['latest.json.sig', 'latest.json']);
+    assert.equal(mock.state.confirmedBlobs.get(release.id + ':latest.json').toString(), feed);
+    assert.equal(mock.state.confirmedBlobs.get(release.id + ':latest.json.sig').toString(), signature);
+  }
+  await assert.rejects(syncCnbRelease({ ...options, makeLatest: true }), /beta-channel/);
+});
+
 test('SHA256SUMS is required by default (unless --allow-missing-checksums) and rejects corrupted or missing files before contacting CNB', async (t) => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vivapad-cnb-sha-'));
   const mock = await startMockCnbServer({ uploadDelayMs: 0 });

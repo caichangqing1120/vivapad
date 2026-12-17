@@ -12,7 +12,7 @@ on:
         required: true
         type: string
       previous_tag:
-        description: Existing prerelease to replace after validation
+        description: Existing prerelease to use as the delta base
         required: true
         type: string
       previous_version:
@@ -30,7 +30,7 @@ concurrency:
 
 env:
   GOWORK: 'off'
-  BETA_VERSION: 1.2.0-beta.2
+  BETA_VERSION: 1.2.0-beta.3
 
 jobs:
   publish:
@@ -148,6 +148,7 @@ jobs:
           }
           NODE
           (cd "$current" && sha256sum --check SHA256SUMS)
+          cmp "release-notes/$BETA_VERSION.md" "$current/release-notes.md"
       - name: Publish versioned beta prerelease
         env:
           GH_TOKEN: ${{ github.token }}
@@ -155,23 +156,43 @@ jobs:
         run: |
           gh release create "$TAG" build/beta/current/* --verify-tag --prerelease --latest=false \
             --title "VivaPad $BETA_VERSION Preview" \
-            --notes-file "release-notes/$BETA_VERSION.md"
+            --notes-file build/beta/current/release-notes.md
       - name: Update the separate fixed beta channel
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           current=build/beta/current
+          (cd "$current" && sha256sum latest.json.sig latest.json) > build/beta/SHA256SUMS
+          files=("$current/latest.json.sig" "$current/latest.json" build/beta/SHA256SUMS)
           if gh release view beta-channel >/dev/null 2>&1; then
-            gh release upload beta-channel "$current/latest.json" "$current/latest.json.sig" --clobber
-            gh release edit beta-channel --notes-file "release-notes/$BETA_VERSION.md"
+            gh release upload beta-channel "${files[@]}" --clobber
+            gh release edit beta-channel --notes-file "$current/release-notes.md"
           else
-            gh release create beta-channel "$current/latest.json" "$current/latest.json.sig" \
+            gh release create beta-channel "${files[@]}" \
               --target "$GITHUB_SHA" --prerelease --latest=false \
               --title 'VivaPad beta update channel' \
-              --notes-file "release-notes/$BETA_VERSION.md"
+              --notes-file "$current/release-notes.md"
           fi
           mkdir -p build/beta/verify
           gh release download beta-channel --dir build/beta/verify \
-            --pattern latest.json --pattern latest.json.sig
+            --pattern latest.json --pattern latest.json.sig --pattern SHA256SUMS
+          (cd build/beta/verify && sha256sum --check SHA256SUMS)
           cmp "$current/latest.json" build/beta/verify/latest.json
           cmp "$current/latest.json.sig" build/beta/verify/latest.json.sig
+
+  mirror-preview:
+    needs: publish
+    uses: ./.github/workflows/sync-cnb-release.yml
+    with:
+      tag: ${{ inputs.tag }}
+    secrets:
+      CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
+
+  # The fixed feed may only point to packages and notes already available on CNB.
+  mirror-channel:
+    needs: mirror-preview
+    uses: ./.github/workflows/sync-cnb-release.yml
+    with:
+      tag: beta-channel
+    secrets:
+      CNB_TOKEN: ${{ secrets.CNB_TOKEN }}

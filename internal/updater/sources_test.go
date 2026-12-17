@@ -623,6 +623,30 @@ func TestBetaPreviewTagExtractionAndCNBNoGitHubAPITimeout(t *testing.T) {
 		return raw, sig
 	}
 
+	t.Run("full notes follow the mirror that supplied the beta highlights", func(t *testing.T) {
+		const tag = "preview-20261212-4c634e7"
+		const notes = "## 中文\n- 修复自动保存\n\n## English\n- Fix autosave\n"
+		for _, sources := range [][2]string{{CNBReleaseDownloadPrefix, GitHubReleaseDownloadPrefix}, {GitHubReleaseDownloadPrefix, CNBReleaseDownloadPrefix}} {
+			primary, fallback := sources[0], sources[1]
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.String() == fallback+tag+"/release-notes.md" {
+					return memoryHTTPResponse(req, http.StatusOK, notes), nil
+				}
+				return memoryHTTPResponse(req, http.StatusNotFound, "missing"), nil
+			})}
+			candidate := &Candidate{notesURL: GitHubReleaseDownloadPrefix + tag + "/release-notes.md"}
+			engine := &Engine{}
+			engine.populateCandidateNotesFromSources(t.Context(), candidate, []sourceRuntime{
+				{feedURL: primary + "beta-channel/latest.json", releaseDownloadPrefix: primary, http: client},
+				{feedURL: fallback + "beta-channel/latest.json", releaseDownloadPrefix: fallback, http: client},
+			})
+			want := releasePageForSourceTag(fallback+"beta-channel/latest.json", tag)
+			if candidate.NotesMarkdown() != notes || candidate.NotesURL() != want {
+				t.Errorf("fallback notes from %s: body=%q page=%q, want %q", fallback, candidate.NotesMarkdown(), candidate.NotesURL(), want)
+			}
+		}
+	})
+
 	t.Run("beta preview resolves real preview tag for releasePageURL and GitHub API fallback", func(t *testing.T) {
 		const previewTag = "preview-20261209-8e96258"
 		notesURL := GitHubReleaseDownloadPrefix + previewTag + "/release-notes.md"
