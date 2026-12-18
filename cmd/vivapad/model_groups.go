@@ -330,6 +330,7 @@ type modelTabDockState struct {
 	leftDockResizeStartW       float32
 	projectsPath               string
 	outlineExpanded            map[string]bool
+	outlineExpandedGen         uint64
 	outlineSelectedPath        string
 	outlineSelectedLine        int
 	outlineOffset              int
@@ -342,6 +343,9 @@ type modelTabDockState struct {
 	outlineErr                 error
 	outlineFlat                []outline.FlatNode
 	outlineCopyFn              func(string) error
+	overviewRulerBounds        [2]gfx.Rect
+	overviewRulerDragging      bool
+	overviewRulerDragPane      int
 	paneTabOffset              [2]int
 	paneTabVisible             [2]int
 	paneTabIndex               [2]int

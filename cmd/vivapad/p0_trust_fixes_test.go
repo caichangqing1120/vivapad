@@ -33,7 +33,7 @@ func clickHitID(t *testing.T, driver *app.Driver, id gfx.ID) {
 }
 
 func TestP0NDJSONTableReadOnlyGuard(t *testing.T) {
-	t.Run("content-detected-ndjson-without-extension", func(t *testing.T) {
+	t.Run("content-detected-ndjson-lossless-never-csv", func(t *testing.T) {
 		state, driver := startDriver(t)
 		doc := state.space.Current()
 		original := "{\"id\":1,\"name\":\"alice\",\"extra\":true}\n{\"id\":2,\"name\":\"bob\"}\n"
@@ -47,19 +47,32 @@ func TestP0NDJSONTableReadOnlyGuard(t *testing.T) {
 		if st == nil || !st.parsedAsNDJSON {
 			t.Fatalf("expected content-detected NDJSON to set parsedAsNDJSON=true, got %+v", st)
 		}
-		st.editRow, st.editCol = 0, 0
-		st.cellEditor = text.NewEditor("corrupted")
+		// P2-4 lossless NDJSON edit must preserve valid JSON and untouched fields (never CSV).
+		nameCol := -1
+		for i, h := range st.headers() {
+			if h == "name" {
+				nameCol = i
+				break
+			}
+		}
+		if nameCol < 0 {
+			t.Fatalf("missing name column in %v", st.headers())
+		}
+		st.editRow, st.editCol = 0, nameCol
+		st.cellEditor = text.NewEditor("charlie")
 		state.applyCSVCellEdit(doc, st)
-		if got := doc.Editor.String(); got != original {
-			t.Fatalf("NDJSON write-back modified document!\ngot:  %q\nwant: %q", got, original)
+		got := doc.Editor.String()
+		want := "{\"id\":1,\"name\":\"charlie\",\"extra\":true}\n{\"id\":2,\"name\":\"bob\"}\n"
+		if got != want {
+			t.Fatalf("NDJSON lossless edit mismatch!\ngot:  %q\nwant: %q", got, want)
 		}
 	})
 
-	t.Run("ndjson-extension-blocks-writeback", func(t *testing.T) {
+	t.Run("duplicate-key-ndjson-line-blocks-writeback", func(t *testing.T) {
 		state, driver := startDriver(t)
 		dir := t.TempDir()
 		p := filepath.Join(dir, "events.ndjson")
-		original := "{\"k\":\"v1\"}\n{\"k\":\"v2\"}\n"
+		original := "{\"k\":\"v1\",\"k\":\"dup\"}\n{\"k\":\"v2\"}\n"
 		if err := os.WriteFile(p, []byte(original), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -79,7 +92,7 @@ func TestP0NDJSONTableReadOnlyGuard(t *testing.T) {
 		st.cellEditor = text.NewEditor("mutated")
 		state.applyCSVCellEdit(doc, st)
 		if got := doc.Editor.String(); got != original {
-			t.Fatalf("NDJSON extension file was mutated: %q", got)
+			t.Fatalf("duplicate-key NDJSON line was mutated: %q", got)
 		}
 	})
 }

@@ -23,6 +23,27 @@ var (
 	outlineRowCopyScope   = tree.Sub(page, tree.Name("outline-row-copy"))
 )
 
+func outlineExpandedSignature(m map[string]bool) uint64 {
+	if len(m) == 0 {
+		return 0
+	}
+	var acc uint64 = uint64(len(m)) * 0x9e3779b97f4a7c15
+	for k, v := range m {
+		var h uint64 = 14695981039346656037
+		for i := 0; i < len(k); i++ {
+			h ^= uint64(k[i])
+			h *= 1099511628211
+		}
+		if v {
+			h ^= 0x5555555555555555
+		} else {
+			h ^= 0xaaaaaaaaaaaaaaaa
+		}
+		acc ^= h
+	}
+	return acc
+}
+
 func (state *model) ensureOutlineFilter() *text.Editor {
 	if state.outlineFilter == nil {
 		state.outlineFilter = text.NewEditor("")
@@ -40,62 +61,64 @@ func (state *model) outlineForDoc(doc *document.Document) ([]outline.Node, error
 		return nil, nil, false
 	}
 	mode := state.languageFor(doc)
+	s := state.ensureDocSession(doc)
 	if lf := doc.LargeFile(); lf != nil {
 		if !strings.EqualFold(mode, ".json") {
 			return nil, nil, false
 		}
 		prog := lf.Progress()
-		if state.outlineCacheDoc == doc && state.outlineCacheLen == int(prog.Size) &&
-			state.outlineCacheHash == prog.Revision && state.outlineCacheMode == mode {
-			return state.outlineNodes, state.outlineErr, true
+		if s.hasOutline && s.outline.size == int(prog.Size) && s.outline.revision == prog.Revision && s.outline.mode == mode {
+			state.outlineCacheDoc, state.outlineNodes, state.outlineErr = doc, s.outline.nodes, s.outline.err
+			return s.outline.nodes, s.outline.err, true
 		}
 		scanCap := min(prog.Size, int64(32<<20))
 		nodes, _, err := outline.ParseJSONStream(io.NewSectionReader(lf, 0, scanCap), 2000, 6)
-		state.outlineCacheDoc = doc
-		state.outlineCacheLen = int(prog.Size)
-		state.outlineCacheHash = prog.Revision
-		state.outlineCacheMode = mode
-		state.outlineNodes = nodes
-		state.outlineErr = err
+		totalNodes, maxDepth := 0, 0
+		if err == nil {
+			totalNodes, maxDepth = outline.CountStats(nodes)
+		}
+		s.outline = outlineSessionCache{
+			revision: prog.Revision, size: int(prog.Size), mode: mode,
+			nodes: nodes, err: err, totalNodes: totalNodes, maxDepth: maxDepth, hasStats: err == nil,
+		}
+		s.hasOutline = true
+		state.outlineCacheDoc, state.outlineCacheLen, state.outlineCacheHash, state.outlineCacheMode = doc, int(prog.Size), prog.Revision, mode
+		state.outlineNodes, state.outlineErr = nodes, err
 		return nodes, err, true
 	}
 	if doc.Editor == nil {
 		return nil, nil, false
 	}
+	rev := doc.Editor.TrackEdits()
+	if s.hasOutline && s.outline.revision == rev && s.outline.mode == mode {
+		state.outlineCacheDoc, state.outlineNodes, state.outlineErr = doc, s.outline.nodes, s.outline.err
+		return s.outline.nodes, s.outline.err, true
+	}
 	value := state.cachedDocText(doc)
+	var nodes []outline.Node
+	var err error
 	if doc.Lightweight() {
 		if !strings.EqualFold(mode, ".json") {
 			return nil, nil, false
 		}
-		rev := doc.Editor.TrackEdits()
-		if state.outlineCacheDoc == doc && state.outlineCacheLen == len(value) &&
-			state.outlineCacheHash == rev && state.outlineCacheMode == mode {
-			return state.outlineNodes, state.outlineErr, true
+		nodes, _, err = outline.ParseJSONStreamString(value, 2000, 6)
+	} else {
+		if !outline.Supports(mode, value) {
+			return nil, nil, false
 		}
-		nodes, _, err := outline.ParseJSONStreamString(value, 2000, 6)
-		state.outlineCacheDoc = doc
-		state.outlineCacheLen = len(value)
-		state.outlineCacheHash = rev
-		state.outlineCacheMode = mode
-		state.outlineNodes = nodes
-		state.outlineErr = err
-		return nodes, err, true
+		nodes, err = outline.Parse(mode, value)
 	}
-	if !outline.Supports(mode, value) {
-		return nil, nil, false
+	totalNodes, maxDepth := 0, 0
+	if err == nil {
+		totalNodes, maxDepth = outline.CountStats(nodes)
 	}
-	sigLen, sigHash := contentSignature(value)
-	if state.outlineCacheDoc == doc && state.outlineCacheLen == sigLen &&
-		state.outlineCacheHash == sigHash && state.outlineCacheMode == mode {
-		return state.outlineNodes, state.outlineErr, true
+	s.outline = outlineSessionCache{
+		revision: rev, size: len(value), mode: mode,
+		nodes: nodes, err: err, totalNodes: totalNodes, maxDepth: maxDepth, hasStats: err == nil,
 	}
-	nodes, err := outline.Parse(mode, value)
-	state.outlineCacheDoc = doc
-	state.outlineCacheLen = sigLen
-	state.outlineCacheHash = sigHash
-	state.outlineCacheMode = mode
-	state.outlineNodes = nodes
-	state.outlineErr = err
+	s.hasOutline = true
+	state.outlineCacheDoc, state.outlineCacheLen, state.outlineCacheHash, state.outlineCacheMode = doc, len(value), rev, mode
+	state.outlineNodes, state.outlineErr = nodes, err
 	return nodes, err, true
 }
 
@@ -213,6 +236,7 @@ func (state *model) paintOutlinePanel(canvas *gfx.Canvas, bounds gfx.Rect) {
 	canvas.HoverHint(page, expAllBtn, expHint, outlineExpandAllID)
 	if hitButton(canvas, outlineExpandAllID, expAllBtn, expHint) && supported && err == nil {
 		state.outlineExpanded = outline.ExpandMap(nodes, true)
+		state.outlineExpandedGen++
 	}
 	if canvas.Hovered() == outlineCollapseAllID {
 		canvas.Rounded(colAllBtn, 4, palette.hover)
@@ -221,6 +245,7 @@ func (state *model) paintOutlinePanel(canvas *gfx.Canvas, bounds gfx.Rect) {
 	canvas.HoverHint(page, colAllBtn, colHint, outlineCollapseAllID)
 	if hitButton(canvas, outlineCollapseAllID, colAllBtn, colHint) && supported && err == nil {
 		state.outlineExpanded = outline.ExpandMap(nodes, false)
+		state.outlineExpandedGen++
 	}
 
 	footerH := float32(22)
@@ -276,12 +301,30 @@ func (state *model) paintOutlinePanel(canvas *gfx.Canvas, bounds gfx.Rect) {
 		treeQuery = ""
 	}
 	if supported && err == nil {
-		state.outlineFlat = outline.Flatten(nodes, state.outlineExpanded, treeQuery)
+		s := state.ensureDocSession(doc)
+		expSig := outlineExpandedSignature(state.outlineExpanded)
+		if s != nil && s.hasOutline && s.outline.hasFlat && s.outline.flatQuery == treeQuery && s.outline.flatGen == expSig {
+			state.outlineFlat = s.outline.flat
+		} else {
+			flat := outline.Flatten(nodes, state.outlineExpanded, treeQuery)
+			state.outlineFlat = flat
+			if s != nil && s.hasOutline {
+				s.outline.flat = flat
+				s.outline.flatQuery = treeQuery
+				s.outline.flatGen = expSig
+				s.outline.hasFlat = true
+			}
+		}
 	} else {
 		state.outlineFlat = nil
 	}
 	if supported && err == nil {
-		totalNodes, maxDepth := outline.CountStats(nodes)
+		totalNodes, maxDepth := 0, 0
+		if s := state.docSession(doc); s != nil && s.hasOutline && s.outline.hasStats {
+			totalNodes, maxDepth = s.outline.totalNodes, s.outline.maxDepth
+		} else {
+			totalNodes, maxDepth = outline.CountStats(nodes)
+		}
 		statsRect := gfx.Rect{X: 9, Y: bounds.Y + bounds.Height - footerH, Width: max(20, bounds.Width-18), Height: footerH}
 		canvas.Fill(gfx.Rect{X: 0, Y: statsRect.Y, Width: bounds.Width, Height: 1}, palette.border)
 		statsText := fmt.Sprintf(state.tr("%d nodes · depth %d", "%d 节点 · %d 层"), totalNodes, maxDepth)
@@ -393,6 +436,7 @@ func (state *model) paintOutlinePanel(canvas *gfx.Canvas, bounds gfx.Rect) {
 
 	if togglePath != "" {
 		state.outlineExpanded[togglePath] = !toggleCur
+		state.outlineExpandedGen++
 		state.invalidator.Invalidate()
 	}
 	if copiedRowPath != "" {

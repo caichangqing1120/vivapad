@@ -1,10 +1,17 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/vivaui/viva/gfx"
+	"vivapad/internal/document"
+)
+
+var (
+	largeMapJumpScope = tree.Sub(page, tree.Name("large-map-jump"))
+	largeMapGoToID    = tree.ID(page, "large-map-goto")
 )
 
 func (state *model) documentMapWidth(width float32) float32 {
@@ -107,6 +114,7 @@ func (state *model) paintDocumentMap(canvas *gfx.Canvas, bounds gfx.Rect, editor
 		return
 	}
 	if doc.LargeFile() != nil {
+		state.paintLargeDocumentMapHelper(canvas, content, doc)
 		return
 	}
 	editor := state.codeEditor()
@@ -168,4 +176,76 @@ func (state *model) paintDocumentMap(canvas *gfx.Canvas, bounds gfx.Rect, editor
 	state.paintDocumentMapMarkers(canvas, content, doc, value)
 	canvas.Unclip()
 	canvas.HitWithOptions(documentMapID, content, "Scroll Document Map", gfx.HitOptions{Role: gfx.RoleButton, Hint: "Scroll the active editor view"})
+}
+
+func (state *model) paintLargeDocumentMapHelper(canvas *gfx.Canvas, bounds gfx.Rect, doc *document.Document) {
+	palette := state.palette()
+	surface := state.settingsColors()
+	prog := doc.LargeProgress()
+	pane := 0
+	if state.splitEnabled {
+		pane = state.activePane
+	}
+	view := state.largeView(doc, pane)
+	curLine, _, _ := view.position()
+	totalLines := max(1, prog.Lines)
+	pct := min(100, max(0, int(float64(curLine)*100.0/float64(totalLines))))
+
+	canvas.Clip(bounds)
+	defer canvas.Unclip()
+	y := bounds.Y + 4
+	sizeLabel := fmt.Sprintf("%.1f MiB", float64(doc.LargeContentLen())/(1024*1024))
+	canvas.Label(state.tr("Large File", "大文件导航"), gfx.Rect{X: bounds.X + 4, Y: y, Width: bounds.Width - 8, Height: 16}, gfx.TextStyle{Size: 10.5, Weight: gfx.WeightSemibold, Color: palette.accent})
+	y += 18
+	canvas.Label(sizeLabel, gfx.Rect{X: bounds.X + 4, Y: y, Width: bounds.Width - 8, Height: 14}, gfx.TextStyle{Size: 10, Mono: true, Color: palette.text})
+	y += 16
+	lineSummary := fmt.Sprintf(state.tr("%d lines", "共 %d 行"), prog.Lines)
+	canvas.Label(canvas.FitLine(lineSummary, 9.5, gfx.WeightRegular, bounds.Width-8), gfx.Rect{X: bounds.X + 4, Y: y, Width: bounds.Width - 8, Height: 14}, gfx.TextStyle{Size: 9.5, Mono: true, Color: palette.muted})
+	y += 18
+	posSummary := fmt.Sprintf("L%d (%d%%)", curLine, pct)
+	canvas.Label(canvas.FitLine(posSummary, 9.5, gfx.WeightMedium, bounds.Width-8), gfx.Rect{X: bounds.X + 4, Y: y, Width: bounds.Width - 8, Height: 14}, gfx.TextStyle{Size: 9.5, Mono: true, Color: palette.text})
+	y += 16
+	track := gfx.Rect{X: bounds.X + 4, Y: y, Width: max(12, bounds.Width-8), Height: 6}
+	canvas.Rounded(track, 3, surface.border)
+	fillW := max(4, track.Width*float32(pct)/100.0)
+	canvas.Rounded(gfx.Rect{X: track.X, Y: track.Y, Width: min(track.Width, fillW), Height: 6}, 3, palette.accent)
+	y += 14
+
+	jumps := [...]struct {
+		label string
+		ratio float64
+	}{
+		{state.tr("Top (1)", "文件首行"), 0.0},
+		{"25%", 0.25},
+		{"50%", 0.50},
+		{"75%", 0.75},
+		{state.tr("Bottom", "文件末尾"), 1.0},
+	}
+	for i, j := range jumps {
+		if y+22 > bounds.Y+bounds.Height-28 {
+			break
+		}
+		btn := gfx.Rect{X: bounds.X + 4, Y: y, Width: max(20, bounds.Width-8), Height: 20}
+		id := largeMapJumpScope.At(i)
+		bg := surface.btnBg
+		if canvas.Hovered() == id {
+			bg = surface.btnHoverBg
+		}
+		canvas.RoundedBorder(btn, 4, 1, surface.btnBorder, bg)
+		canvas.LabelCenter(j.label, btn, gfx.TextStyle{Size: 10, Color: palette.text})
+		if hitButton(canvas, id, btn, j.label) {
+			target := max(1, min(totalLines, int(float64(totalLines-1)*j.ratio)+1))
+			v := state.largeView(doc, state.activePane)
+			v.top = target
+			v.fraction = 0
+			state.invalidator.Invalidate()
+		}
+		y += 24
+	}
+	if y+24 <= bounds.Y+bounds.Height {
+		gotoBtn := gfx.Rect{X: bounds.X + 4, Y: y + 2, Width: max(20, bounds.Width-8), Height: 22}
+		if state.settingsButton(canvas, largeMapGoToID, gotoBtn, state.tr("Go to Line…", "跳转到行…"), true) {
+			state.command("Go to Line...")
+		}
+	}
 }

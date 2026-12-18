@@ -89,9 +89,28 @@ func (state *model) paintComparison(canvas *gfx.Canvas, bounds gfx.Rect, view *c
 		if bar.Width >= 780 {
 			semBtn := gfx.Rect{X: cursorX - 68, Y: bar.Y + 4, Width: 64, Height: 24}
 			if diffAction(compareSemanticID, semBtn, state.tr("JSON/XML", "语义归一"), view.semanticNormalized, false) {
-				state.normalizeComparisonStructured(view)
+				state.toggleComparisonSemanticPreview(view)
 			}
 			cursorX = semBtn.X
+			if view.semanticNormalized && state.compareHasPendingNormalizedWriteBack(view) && bar.Width >= 900 {
+				wbLabel := state.tr("Write Back", "写回原文档")
+				wbW := max(float32(66), canvas.TextWidth(wbLabel, 11)+12)
+				wbBtn := gfx.Rect{X: cursorX - wbW - 4, Y: bar.Y + 4, Width: wbW, Height: 24}
+				if diffAction(compareWriteNormalizedID, wbBtn, wbLabel, false, false) {
+					state.writeBackComparisonNormalized(view)
+				}
+				cursorX = wbBtn.X
+			}
+			if bar.Width >= 850 {
+				foldLabel := state.tr("Fold ±3", "折叠未变")
+				foldW := max(float32(54), canvas.TextWidth(foldLabel, 11)+12)
+				foldBtn := gfx.Rect{X: cursorX - foldW - 4, Y: bar.Y + 4, Width: foldW, Height: 24}
+				if diffAction(compareFoldUnchangedID, foldBtn, foldLabel, view.foldUnchanged, false) {
+					view.foldUnchanged = !view.foldUnchanged
+					state.invalidator.Invalidate()
+				}
+				cursorX = foldBtn.X
+			}
 		}
 	}
 	badgeW := canvas.TextWidth(badgeText, 11) + 14
@@ -100,8 +119,8 @@ func (state *model) paintComparison(canvas *gfx.Canvas, bounds gfx.Rect, view *c
 		canvas.RoundedBorder(badgeRect, 4, 1, palette.chromeLine, palette.popup)
 		canvas.LabelCenter(badgeText, badgeRect, gfx.TextStyle{Size: 11, Color: palette.accent})
 	}
-	canApplyRight := count > 0 && view.docs[1] != nil && !state.isReadOnly(view.docs[1])
-	canApplyLeft := count > 0 && view.docs[0] != nil && !state.isReadOnly(view.docs[0])
+	canApplyRight := !view.semanticNormalized && count > 0 && view.docs[1] != nil && !state.isReadOnly(view.docs[1])
+	canApplyLeft := !view.semanticNormalized && count > 0 && view.docs[0] != nil && !state.isReadOnly(view.docs[0])
 	if diffAction(compareApplyLeftID, applyLeftBtn, "←", false, !canApplyLeft) {
 		state.applyCompareHunkAt(view, max(0, view.current), 1, 0)
 	}
@@ -136,7 +155,11 @@ func (state *model) paintComparison(canvas *gfx.Canvas, bounds gfx.Rect, view *c
 	previewSuffix := state.tr(" (Saved)", "（已保存）")
 	previewHeaderSuffix := state.tr(" (Saved, Read-Only)", "（已保存，只读）")
 	previewLabel := state.tr("Saved version (Read-Only)", "已保存版本（只读）")
-	if view.clipboard {
+	if view.historyLabel != "" {
+		previewSuffix = " (" + view.historyLabel + ")"
+		previewHeaderSuffix = " (" + view.historyLabel + state.tr(", Read-Only)", "，只读）")
+		previewLabel = view.historyLabel + state.tr(" (Read-Only)", "（只读）")
+	} else if view.clipboard {
 		previewSuffix = state.tr(" (Clipboard)", "（剪贴板）")
 		previewHeaderSuffix = state.tr(" (Clipboard, Read-Only)", "（剪贴板，只读）")
 		previewLabel = state.tr("Clipboard snapshot (Read-Only)", "剪贴板快照（只读）")
@@ -184,6 +207,9 @@ func (state *model) paintComparison(canvas *gfx.Canvas, bounds gfx.Rect, view *c
 			if view.isPreview() {
 				label += state.tr(" (Current)", "（当前）")
 			}
+			if view.semanticNormalized {
+				label += state.tr(" [Normalized Preview]", " [语义只读预览]")
+			}
 		} else {
 			label = view.docs[1-side].Name + previewHeaderSuffix
 		}
@@ -191,29 +217,48 @@ func (state *model) paintComparison(canvas *gfx.Canvas, bounds gfx.Rect, view *c
 		canvas.Border(header, 1, palette.border, palette.tabs)
 		smallLabel(canvas, canvas.FitLine(label, 11, gfx.WeightRegular, max(0, header.Width-16)), header.Inset(gfx.All(5)), palette.text, 11)
 		pane.Y, pane.Height = pane.Y+header.Height, pane.Height-header.Height
-		if doc := view.docs[side]; doc != nil {
+		if doc := view.docs[side]; doc != nil && !view.semanticNormalized {
 			state.paintPane(canvas, pane, side, doc)
 		} else {
 			theme := state.editorTheme()
-			peerDoc := view.docs[1-side]
+			langDoc := view.docs[side]
+			if langDoc == nil {
+				langDoc = view.docs[1-side]
+			}
 			previewLang := ""
-			if peerDoc != nil {
-				previewLang = state.languageFor(peerDoc)
+			if langDoc != nil {
+				previewLang = state.languageFor(langDoc)
 			}
 			var previewHighlight func(string, string, []components.CodeEditorRun) []components.CodeEditorRun
 			var previewHighlightLine func(string, int, string, []components.CodeEditorRun) []components.CodeEditorRun
 			if previewLang != "" && previewLang != ".nfo" {
 				previewHighlight = state.syntax.Highlight
-				if syntax.SupportsMultilineContext(previewLang) && len(view.values[side]) < asyncHighlightThresholdBytes {
+				if view.docs[side] == nil && syntax.SupportsMultilineContext(previewLang) && len(view.values[side]) < asyncHighlightThresholdBytes {
 					if view.previewMultiline == nil || view.previewMultiline.Mode() != strings.ToLower(previewLang) {
 						view.previewMultiline = syntax.NewMultilineHighlighter(previewLang, &state.syntax)
 					}
 					previewHighlightLine = view.previewMultiline.ForText(view.values[side])
 				}
 			}
-			snapshot := components.CodeEditorSnapshot{ID: comparePreviewID, Label: previewLabel, ReadOnly: true,
-				Value: view.values[side], FontSize: float32(state.paneFontSize(1 - side)), MonoFace: state.editorMonoFace(), TabWidth: state.tabWidth,
-				LineNumbers: state.showLineNumbers, Wrap: state.wrap, ScrollbarID: compareScrollID, HorizontalScrollbarID: compareHorizID,
+			edID, scrID, hScrID := comparePreviewID, compareScrollID, compareHorizID
+			edLabel := previewLabel
+			targetEd := &view.preview
+			if view.docs[side] != nil {
+				edLabel = label
+				targetEd = &view.semanticEditors[side]
+				if side == 0 {
+					edID, scrID, hScrID = compareSemanticLeftID, compareSemanticLeftScroll, compareSemanticLeftHoriz
+				} else {
+					edID, scrID, hScrID = compareSemanticRightID, compareSemanticRightScrl, compareSemanticRightHoriz
+				}
+			}
+			fontPane := side
+			if view.docs[side] == nil {
+				fontPane = 1 - side
+			}
+			snapshot := components.CodeEditorSnapshot{ID: edID, Label: edLabel, ReadOnly: true,
+				Value: view.values[side], FontSize: float32(state.paneFontSize(fontPane)), MonoFace: state.editorMonoFace(), TabWidth: state.tabWidth,
+				LineNumbers: state.showLineNumbers, Wrap: state.wrap, ScrollbarID: scrID, HorizontalScrollbarID: hScrID,
 				Language: previewLang, Highlight: previewHighlight, HighlightLine: previewHighlightLine}
 			if previewHighlight != nil {
 				var styleTokens map[gfx.Color]gfx.Color
@@ -223,14 +268,14 @@ func (state *model) paintComparison(canvas *gfx.Canvas, bounds gfx.Rect, view *c
 				state.renderTheme.ApplyColors(previewLang, &snapshot, styleTokens)
 			}
 			view.decorate(&snapshot, side, palette)
-			view.preview.Paint(canvas, theme, pane, snapshot)
+			targetEd.Paint(canvas, theme, pane, snapshot)
 		}
 	}
 	if bridgeW >= 24 && count > 0 {
 		state.paintCompareBridgeConnectors(canvas, divider, bounds.Y+23, max(0, bounds.Height-23), view, canApplyLeft, canApplyRight)
 	}
 	state.syncCompareAfterPaint(view)
-	if !view.isPreview() {
+	if !view.isPreview() && !view.semanticNormalized {
 		state.syncScrollAfterPaint()
 	}
 }
@@ -238,6 +283,9 @@ func (state *model) paintComparison(canvas *gfx.Canvas, bounds gfx.Rect, view *c
 func (state *model) compareEditor(view *compareView, side int) *components.CodeEditor {
 	if view.isPreview() && side == view.savedPane {
 		return &view.preview
+	}
+	if view.semanticNormalized && view.docs[side] != nil {
+		return &view.semanticEditors[side]
 	}
 	return state.codeEditorForPane(side)
 }
@@ -486,28 +534,29 @@ func canonicalizeStructuredPayload(src string) (string, bool) {
 	return "", false
 }
 
-func (state *model) normalizeComparisonStructured(view *compareView) {
+func (state *model) toggleComparisonSemanticPreview(view *compareView) {
 	if view == nil {
+		return
+	}
+	if view.semanticNormalized {
+		view.semanticNormalized = false
+		view.forceRefresh = true
+		view.refresh()
+		msg := state.tr("Restored original text comparison view", "已恢复原始文本对比视图")
+		state.notice = msg
+		state.showToast(msg)
 		return
 	}
 	normalizedCount := 0
 	for side := 0; side < 2; side++ {
-		if doc := view.docs[side]; doc != nil {
-			if state.isReadOnly(doc) {
-				continue
-			}
-			current := doc.Editor.String()
-			if canonical, ok := canonicalizeStructuredPayload(current); ok {
-				if current != canonical {
-					_, _ = applyToolReplacement(doc, "Normalize JSON/XML", current, 0, len(current), canonical)
-				}
-				normalizedCount++
-			}
-		} else if view.isPreview() && side == view.savedPane {
-			if canonical, ok := canonicalizeStructuredPayload(view.values[side]); ok {
-				view.values[side] = canonical
-				normalizedCount++
-			}
+		raw := view.rawValues[side]
+		if doc := view.docs[side]; doc != nil && doc.Editor != nil {
+			raw = state.cachedDocText(doc)
+		} else if raw == "" {
+			raw = view.values[side]
+		}
+		if _, ok := canonicalizeStructuredPayload(raw); ok {
+			normalizedCount++
 		}
 	}
 	if normalizedCount == 0 {
@@ -517,9 +566,51 @@ func (state *model) normalizeComparisonStructured(view *compareView) {
 	view.semanticNormalized = true
 	view.forceRefresh = true
 	view.refresh()
-	msg := state.tr("Normalized JSON/XML keys and indentation", "已完成 JSON/XML 键序与缩进语义归一化")
+	msg := state.tr("Semantic JSON/XML preview active (original buffers unchanged)", "已启用 JSON/XML 语义归一化视图（原文档未修改）")
 	state.notice = msg
 	state.showToast(msg)
+}
+
+func (state *model) compareHasPendingNormalizedWriteBack(view *compareView) bool {
+	if view == nil || !view.semanticNormalized {
+		return false
+	}
+	for side := 0; side < 2; side++ {
+		doc := view.docs[side]
+		if doc == nil || doc.Editor == nil || state.isReadOnly(doc) {
+			continue
+		}
+		if view.values[side] != view.rawValues[side] {
+			return true
+		}
+	}
+	return false
+}
+
+func (state *model) writeBackComparisonNormalized(view *compareView) {
+	if view == nil {
+		return
+	}
+	written := 0
+	for side := 0; side < 2; side++ {
+		doc := view.docs[side]
+		if doc == nil || doc.Editor == nil || state.isReadOnly(doc) {
+			continue
+		}
+		current := doc.Editor.String()
+		if canonical, ok := canonicalizeStructuredPayload(current); ok && current != canonical {
+			if _, err := applyToolReplacement(doc, "Normalize JSON/XML", current, 0, len(current), canonical); err == nil {
+				written++
+			}
+		}
+	}
+	view.forceRefresh = true
+	view.refresh()
+	if written > 0 {
+		msg := state.tr("Wrote normalized JSON/XML back to buffer(s)", "已将语义归一化后的 JSON/XML 写回原文档（可撤销）")
+		state.notice = msg
+		state.showToast(msg)
+	}
 }
 
 func (state *model) compareWithTab(doc *document.Document) {
@@ -590,5 +681,28 @@ func (state *model) syncCompareAfterPaint(view *compareView) {
 }
 
 func isComparePreview(target gfx.ID) bool {
-	return target == comparePreviewID || target == compareScrollID || target == compareHorizID
+	return target == comparePreviewID || target == compareScrollID || target == compareHorizID ||
+		target == compareSemanticLeftID || target == compareSemanticLeftScroll || target == compareSemanticLeftHoriz ||
+		target == compareSemanticRightID || target == compareSemanticRightScrl || target == compareSemanticRightHoriz
+}
+
+func comparePreviewTargetEditor(view *compareView, target gfx.ID) (*components.CodeEditor, int, gfx.ID) {
+	if view == nil {
+		return nil, -1, gfx.ID{}
+	}
+	switch target {
+	case comparePreviewID, compareScrollID, compareHorizID:
+		if view.isPreview() {
+			return &view.preview, view.savedPane, comparePreviewID
+		}
+	case compareSemanticLeftID, compareSemanticLeftScroll, compareSemanticLeftHoriz:
+		if view.semanticNormalized && view.docs[0] != nil {
+			return &view.semanticEditors[0], 0, compareSemanticLeftID
+		}
+	case compareSemanticRightID, compareSemanticRightScrl, compareSemanticRightHoriz:
+		if view.semanticNormalized && view.docs[1] != nil {
+			return &view.semanticEditors[1], 1, compareSemanticRightID
+		}
+	}
+	return nil, -1, gfx.ID{}
 }

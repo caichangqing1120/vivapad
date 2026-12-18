@@ -185,10 +185,10 @@ func (state *model) applyTimeSlicePreset(index int) {
 		to = ui.bounds.Last
 		from = to.Add(-time.Hour)
 	case 3: // Caret ±2m
-		center := ui.bounds.Last
-		if ui.hasCaret {
-			center = ui.caretTime
+		if !ui.hasCaret {
+			return
 		}
+		center := ui.caretTime
 		from = center.Add(-2 * time.Minute)
 		to = center.Add(2 * time.Minute)
 	default: // Full Range
@@ -372,15 +372,21 @@ func (state *model) paintTimeSliceDialog(canvas *gfx.Canvas, size gfx.Size) {
 			if px+pw > x+width-20 {
 				break
 			}
+			disabled := i == 3 && !ui.hasCaret
 			id := timeSlicePresetScope.At(i)
 			rect := gfx.Rect{X: px, Y: curY, Width: pw, Height: 22}
-			bg, border := surface.btnBg, surface.btnBorder
-			if canvas.Hovered() == id {
+			bg, border, ink := surface.btnBg, surface.btnBorder, palette.text
+			hint := label
+			if disabled {
+				ink = palette.muted
+				hint = state.tr("Move caret onto a timestamped log line to use Caret ±2m", "请将光标移至含时间戳的日志行后使用")
+			} else if canvas.Hovered() == id {
 				bg, border = surface.accentSoft, surface.accentBorder
 			}
 			canvas.RoundedBorder(rect, 11, 1, border, bg)
-			canvas.LabelCenter(label, rect, gfx.TextStyle{Size: 10.5, Weight: gfx.WeightMedium, Color: palette.text})
-			if hitButton(canvas, id, rect, label) {
+			canvas.LabelCenter(label, rect, gfx.TextStyle{Size: 10.5, Weight: gfx.WeightMedium, Color: ink})
+			canvas.HitWithOptions(id, rect, label, gfx.HitOptions{Role: gfx.RoleButton, Disabled: disabled, Hint: hint, SkipFocus: true})
+			if !disabled && canvas.Clicked(id) {
 				state.applyTimeSlicePreset(i)
 			}
 			px += pw + 6

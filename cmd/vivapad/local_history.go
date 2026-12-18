@@ -17,6 +17,7 @@ const localHistoryCommand = "Local History..."
 var (
 	localHistoryPanelID       = tree.ID(page, "local-history-panel")
 	localHistoryListID        = tree.ID(page, "local-history-list")
+	localHistoryPreviewID     = tree.ID(page, "local-history-preview")
 	localHistoryCompareID     = tree.ID(page, "local-history-compare")
 	localHistoryRestoreID     = tree.ID(page, "local-history-restore")
 	localHistoryCloseID       = tree.ID(page, "local-history-close")
@@ -25,13 +26,21 @@ var (
 )
 
 type localHistoryUIState struct {
-	open     bool
-	doc      *document.Document
-	entries  []localhistory.Entry
-	selected int
-	offset   int
-	visible  int
-	preview  string
+	open           bool
+	doc            *document.Document
+	entries        []localhistory.Entry
+	selected       int
+	offset         int
+	visible        int
+	preview        string
+	previewOffset  int
+	previewVisible int
+	diffRows       []historyDiffRow
+	diffRemoved    int
+	diffAdded      int
+	diffRev        uint64
+	diffSelected   int
+	diffComputed   bool
 }
 
 func (state *model) ensureLocalHistoryStore() *localhistory.Store {
@@ -106,12 +115,88 @@ func (state *model) selectLocalHistoryEntry(idx int) {
 		return
 	}
 	ui.selected = idx
+	ui.previewOffset = 0
+	ui.diffComputed = false
+	if idx < ui.offset {
+		ui.offset = idx
+	} else if ui.visible > 0 && idx >= ui.offset+ui.visible {
+		ui.offset = idx - ui.visible + 1
+	}
 	store := state.ensureLocalHistoryStore()
 	if store != nil && ui.doc != nil {
 		if raw, err := store.Read(ui.doc.Path, ui.entries[idx].ID); err == nil {
 			ui.preview = string(raw)
 		}
 	}
+}
+
+func (state *model) compareSelectedLocalHistory() {
+	ui := state.localHistoryUI
+	if ui == nil || ui.selected < 0 || ui.selected >= len(ui.entries) || ui.doc == nil {
+		return
+	}
+	doc := ui.doc
+	entry := ui.entries[ui.selected]
+	previewText := strings.ReplaceAll(strings.ReplaceAll(ui.preview, "\r\n", "\n"), "\r", "\n")
+	state.closeLocalHistoryDialog()
+	if !canCompareDocument(doc) {
+		state.notice = "Compare is unavailable for large documents"
+		return
+	}
+	tsLabel := entry.Timestamp.Local().Format("01-02 15:04:05")
+	view := &compareView{
+		owner:         state,
+		current:       -1,
+		wasSplit:      state.splitEnabled,
+		positionDirty: true,
+		saved:         true,
+		savedPane:     1 - state.activePane,
+		historyLabel:  state.tr("History ", "历史快照 ") + tsLabel,
+	}
+	view.docs[1-view.savedPane] = doc
+	view.values[view.savedPane] = previewText
+	view.rawValues[view.savedPane] = previewText
+	if idx := state.documentIndex(doc); idx >= 0 {
+		state.space.Select(idx)
+	}
+	if view.refresh() {
+		state.comparison = view
+		state.notice = view.status()
+	} else {
+		state.notice = "Compare is unavailable for large documents"
+	}
+	state.invalidator.Invalidate()
+}
+
+func (state *model) handleLocalHistoryKey(event gfx.KeyEvent) gfx.EventResult {
+	ui := state.localHistoryUI
+	if ui == nil || !ui.open {
+		return gfx.EventResult{Handled: true}
+	}
+	if event.Release {
+		return gfx.EventResult{Handled: true}
+	}
+	switch event.Key {
+	case gfx.KeyEscape:
+		state.closeLocalHistoryDialog()
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}
+	case gfx.KeyUp, gfx.KeyDown:
+		if len(ui.entries) > 0 {
+			step := 1
+			if event.Key == gfx.KeyUp {
+				step = -1
+			}
+			next := (ui.selected + step + len(ui.entries)) % len(ui.entries)
+			state.selectLocalHistoryEntry(next)
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}
+	case gfx.KeyEnter:
+		if ui.selected >= 0 && ui.selected < len(ui.entries) {
+			state.compareSelectedLocalHistory()
+			return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}
+		}
+	}
+	return gfx.EventResult{Handled: true, Repaint: true}
 }
 
 func (state *model) paintLocalHistoryDialog(canvas *gfx.Canvas, size gfx.Size) {
@@ -188,12 +273,22 @@ func (state *model) paintLocalHistoryDialog(canvas *gfx.Canvas, size gfx.Size) {
 	}
 
 	if ui.selected >= 0 && ui.selected < len(ui.entries) {
-		curNorm := ""
+		curRev := uint64(0)
 		if ui.doc != nil && ui.doc.Editor != nil {
-			curNorm = strings.ReplaceAll(ui.doc.Editor.String(), "\r\n", "\n")
+			curRev = ui.doc.Editor.TrackEdits()
 		}
-		snapNorm := strings.ReplaceAll(ui.preview, "\r\n", "\n")
-		diffRows, removedCount, addedCount := buildLocalHistoryDiffRows(snapNorm, curNorm)
+		if !ui.diffComputed || ui.diffSelected != ui.selected || ui.diffRev != curRev {
+			curNorm := ""
+			if ui.doc != nil && ui.doc.Editor != nil {
+				curNorm = strings.ReplaceAll(state.cachedDocText(ui.doc), "\r\n", "\n")
+			}
+			snapNorm := strings.ReplaceAll(ui.preview, "\r\n", "\n")
+			ui.diffRows, ui.diffRemoved, ui.diffAdded = buildLocalHistoryDiffRows(snapNorm, curNorm)
+			ui.diffRev = curRev
+			ui.diffSelected = ui.selected
+			ui.diffComputed = true
+		}
+		diffRows, removedCount, addedCount := ui.diffRows, ui.diffRemoved, ui.diffAdded
 
 		headH := float32(25)
 		canvas.Clip(previewBox.Inset(gfx.All(1)))
@@ -209,11 +304,13 @@ func (state *model) paintLocalHistoryDialog(canvas *gfx.Canvas, size gfx.Size) {
 		canvas.Unclip()
 
 		contentArea := gfx.Rect{X: previewBox.X + 2, Y: previewBox.Y + headH + 2, Width: previewBox.Width - 4, Height: max(20, previewBox.Height-headH-4)}
+		canvas.HitWithOptions(localHistoryPreviewID, contentArea, state.tr("Snapshot diff preview", "快照差异预览"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
 		canvas.Clip(contentArea)
 		lineH := float32(17)
-		maxLines := min(len(diffRows), max(1, int((contentArea.Height-8)/lineH)))
-		for i := 0; i < maxLines; i++ {
-			dr := diffRows[i]
+		ui.previewVisible = max(1, int((contentArea.Height-8)/lineH))
+		ui.previewOffset = min(max(0, ui.previewOffset), max(0, len(diffRows)-ui.previewVisible))
+		for i := 0; i < ui.previewVisible && ui.previewOffset+i < len(diffRows); i++ {
+			dr := diffRows[ui.previewOffset+i]
 			rowRect := gfx.Rect{X: contentArea.X + 2, Y: contentArea.Y + 4 + float32(i)*lineH, Width: contentArea.Width - 4, Height: lineH}
 			fg := palette.editorForeground
 			marker := " "
@@ -260,17 +357,7 @@ func (state *model) paintLocalHistoryDialog(canvas *gfx.Canvas, size gfx.Size) {
 	compareBtn := gfx.Rect{X: rx - compareW, Y: footerY + 9, Width: compareW, Height: 28}
 
 	if state.paintDialogButton(canvas, localHistoryCompareID, compareBtn, compareLabel, true, ui.selected < 0 || ui.doc == nil) {
-		state.closeLocalHistoryDialog()
-		snapDoc := state.space.NewDocument()
-		snapDoc.Name = fmt.Sprintf("%s @ %s", ui.doc.Name, ui.entries[ui.selected].Timestamp.Local().Format("15:04:05"))
-		snapDoc.Editor.Insert(ui.preview)
-		snapDoc.Editor.ClearHistory()
-		state.splitEnabled = true
-		state.paneDocs[0] = ui.doc
-		state.paneDocs[1] = snapDoc
-		state.activePane = 0
-		state.space.Select(state.documentIndex(ui.doc))
-		state.command(compareSplitCommand)
+		state.compareSelectedLocalHistory()
 	}
 	if state.paintDialogButton(canvas, localHistoryRestoreID, restoreBtn, restoreLabel, false, !canAct) {
 		state.recordLocalHistory(ui.doc, "restore")

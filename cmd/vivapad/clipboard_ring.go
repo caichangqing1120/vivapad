@@ -28,7 +28,10 @@ var (
 	clipboardRingPasteID       = tree.ID(page, "clipboard-ring-paste")
 	clipboardRingFilterID      = tree.ID(page, "clipboard-ring-filter")
 	clipboardRingListID        = tree.ID(page, "clipboard-ring-list")
+	clipboardRingPreviewID     = tree.ID(page, "clipboard-ring-preview")
 	clipboardRingRowScope      = tree.Sub(page, tree.Name("clipboard-ring-rows"))
+	clipboardRingPinScope      = tree.Sub(page, tree.Name("clipboard-ring-pin"))
+	clipboardRingDelScope      = tree.Sub(page, tree.Name("clipboard-ring-del"))
 	preferencesLargeUndoID     = tree.ID(page, "preferences-large-group-undo")
 )
 
@@ -38,16 +41,20 @@ type clipboardRingEntry struct {
 	lines    int
 	bytes    int
 	copiedAt time.Time
+	pinned   bool
 }
 
 type clipboardRingUIState struct {
-	open      bool
-	filter    *text.Editor
-	filtered  []int
-	selected  int
-	offset    int
-	visible   int
-	focusPend bool
+	open           bool
+	filter         *text.Editor
+	filtered       []int
+	selected       int
+	offset         int
+	visible        int
+	previewOffset  int
+	previewVisible int
+	previewLines   int
+	focusPend      bool
 }
 
 func (state *model) ensureClipboardRingUI() *clipboardRingUIState {
@@ -80,6 +87,22 @@ func summarizeClipboardPreview(raw string) string {
 	return collapsed
 }
 
+func (state *model) normalizeClipboardRingOrder() {
+	var pinned, unpinned []clipboardRingEntry
+	for _, item := range state.clipboardRing {
+		if item.pinned {
+			pinned = append(pinned, item)
+		} else {
+			unpinned = append(unpinned, item)
+		}
+	}
+	maxUnpinned := max(0, maxClipboardRingItems-len(pinned))
+	if len(unpinned) > maxUnpinned {
+		unpinned = unpinned[:maxUnpinned]
+	}
+	state.clipboardRing = append(pinned, unpinned...)
+}
+
 func (state *model) recordClipboardHistory(raw string) {
 	if raw == "" {
 		return
@@ -92,25 +115,47 @@ func (state *model) recordClipboardHistory(raw string) {
 		}
 		clipped = clipped[:n]
 	}
-	// Remove duplicate if already in ring.
-	out := make([]clipboardRingEntry, 0, min(maxClipboardRingItems, len(state.clipboardRing)+1))
-	out = append(out, clipboardRingEntry{
+	wasPinned := false
+	rest := make([]clipboardRingEntry, 0, len(state.clipboardRing))
+	for _, existing := range state.clipboardRing {
+		if existing.text == clipped {
+			wasPinned = wasPinned || existing.pinned
+			continue
+		}
+		rest = append(rest, existing)
+	}
+	fresh := clipboardRingEntry{
 		text:     clipped,
 		preview:  summarizeClipboardPreview(clipped),
 		lines:    strings.Count(strings.ReplaceAll(clipped, "\r\n", "\n"), "\n") + 1,
 		bytes:    len(clipped),
 		copiedAt: state.nowTime(),
-	})
-	for _, existing := range state.clipboardRing {
-		if existing.text == clipped {
-			continue
-		}
-		out = append(out, existing)
-		if len(out) >= maxClipboardRingItems {
-			break
-		}
+		pinned:   wasPinned,
 	}
-	state.clipboardRing = out
+	state.clipboardRing = append([]clipboardRingEntry{fresh}, rest...)
+	state.normalizeClipboardRingOrder()
+}
+
+func (state *model) toggleClipboardRingPin(ringIdx int) {
+	if ringIdx < 0 || ringIdx >= len(state.clipboardRing) {
+		return
+	}
+	state.clipboardRing[ringIdx].pinned = !state.clipboardRing[ringIdx].pinned
+	state.normalizeClipboardRingOrder()
+	state.rebuildClipboardRingFilter()
+	state.invalidator.Invalidate()
+}
+
+func (state *model) deleteClipboardRingEntry(ringIdx int) {
+	if ringIdx < 0 || ringIdx >= len(state.clipboardRing) {
+		return
+	}
+	state.clipboardRing = append(state.clipboardRing[:ringIdx], state.clipboardRing[ringIdx+1:]...)
+	if state.clipboardRingUI != nil {
+		state.clipboardRingUI.previewOffset = 0
+	}
+	state.rebuildClipboardRingFilter()
+	state.invalidator.Invalidate()
 }
 
 func (state *model) captureDocSelectionToClipboardRing(doc *document.Document, pane int) {
@@ -193,11 +238,24 @@ func (state *model) closeClipboardRingDialog() {
 }
 
 func (state *model) clearClipboardRing() {
-	state.clipboardRing = nil
+	var pinned []clipboardRingEntry
+	unpinnedCount := 0
+	for _, item := range state.clipboardRing {
+		if item.pinned {
+			pinned = append(pinned, item)
+		} else {
+			unpinnedCount++
+		}
+	}
+	if unpinnedCount > 0 {
+		state.clipboardRing = pinned
+	} else {
+		state.clipboardRing = nil
+	}
 	if state.clipboardRingUI != nil {
-		state.clipboardRingUI.filtered = nil
-		state.clipboardRingUI.selected = -1
 		state.clipboardRingUI.offset = 0
+		state.clipboardRingUI.previewOffset = 0
+		state.rebuildClipboardRingFilter()
 	}
 	state.invalidator.Invalidate()
 }
@@ -267,6 +325,7 @@ func (state *model) handleClipboardRingKey(event gfx.KeyEvent) gfx.EventResult {
 				step = -1
 			}
 			ui.selected = (ui.selected + step + len(ui.filtered)) % len(ui.filtered)
+			ui.previewOffset = 0
 			if ui.selected < ui.offset {
 				ui.offset = ui.selected
 			} else if ui.selected >= ui.offset+max(1, ui.visible) {
@@ -393,14 +452,20 @@ func (state *model) paintClipboardRingDialog(canvas *gfx.Canvas, size gfx.Size) 
 		ui.visible = max(1, int((listBox.Height-8)/rowH))
 		ui.offset = min(ui.offset, max(0, len(ui.filtered)-ui.visible))
 		canvas.Clip(listBox.Inset(gfx.All(4)))
+		pinToggleIdx := -1
+		delItemIdx := -1
 		for i := 0; i < ui.visible && ui.offset+i < len(ui.filtered); i++ {
 			fIdx := ui.offset + i
-			entry := state.clipboardRing[ui.filtered[fIdx]]
+			ringIdx := ui.filtered[fIdx]
+			entry := state.clipboardRing[ringIdx]
 			id := clipboardRingRowScope.At(fIdx)
+			pinID := clipboardRingPinScope.At(fIdx)
+			delID := clipboardRingDelScope.At(fIdx)
 			row := gfx.Rect{X: listBox.X + 4, Y: listBox.Y + 4 + float32(i)*rowH, Width: listBox.Width - 8, Height: rowH - 2}
+			hoveredRow := canvas.Hovered() == id || canvas.Hovered() == pinID || canvas.Hovered() == delID
 			if fIdx == ui.selected {
 				canvas.Rounded(row, 6, surface.navActive)
-			} else if canvas.Hovered() == id {
+			} else if hoveredRow {
 				canvas.Rounded(row, 6, surface.navHover)
 			}
 			badgeW := float32(0)
@@ -410,15 +475,23 @@ func (state *model) paintClipboardRingDialog(canvas *gfx.Canvas, size gfx.Size) 
 				canvas.LabelCenter(fmt.Sprintf("%d", fIdx+1), badge, gfx.TextStyle{Size: 9.5, Weight: gfx.WeightSemibold, Color: palette.accent})
 				badgeW = 24
 			}
-			labelRect := gfx.Rect{X: row.X + 8 + badgeW, Y: row.Y + 4, Width: max(20, row.Width-16-badgeW), Height: 17}
+			actionsW := float32(42)
+			delRect := gfx.Rect{X: row.X + row.Width - 20, Y: row.Y + 5, Width: 17, Height: 17}
+			pinRect := gfx.Rect{X: delRect.X - 20, Y: row.Y + 5, Width: 18, Height: 17}
+			labelRect := gfx.Rect{X: row.X + 8 + badgeW, Y: row.Y + 4, Width: max(20, row.Width-14-badgeW-actionsW), Height: 17}
 			state.settingsLabel(canvas, canvas.FitLine(entry.preview, 11.5, gfx.WeightMedium, labelRect.Width), labelRect, palette.text, 11.5, gfx.WeightMedium)
 			meta := fmt.Sprintf("%dL · %d B · %s", entry.lines, entry.bytes, entry.copiedAt.Local().Format("15:04:05"))
 			if state.chineseUI {
 				meta = fmt.Sprintf("%d 行 · %d B · %s", entry.lines, entry.bytes, entry.copiedAt.Local().Format("15:04:05"))
 			}
+			if entry.pinned {
+				meta = state.tr("Pinned · ", "已置顶 · ") + meta
+			}
 			metaRect := gfx.Rect{X: row.X + 8 + badgeW, Y: row.Y + 22, Width: max(20, row.Width-16-badgeW), Height: 14}
 			state.interfaceLabel(canvas, meta, metaRect, palette.muted, 10)
-			canvas.HitWithOptions(id, row, entry.preview, gfx.HitOptions{Role: gfx.RoleButton, Selected: fIdx == ui.selected})
+
+			hitRowRect := gfx.Rect{X: row.X, Y: row.Y, Width: max(20, pinRect.X-row.X-2), Height: row.Height}
+			canvas.HitWithOptions(id, hitRowRect, entry.preview, gfx.HitOptions{Role: gfx.RoleButton, Selected: fIdx == ui.selected})
 			if canvas.Clicked(id) {
 				if ui.selected == fIdx {
 					state.pasteClipboardRingSelection(fIdx)
@@ -427,9 +500,39 @@ func (state *model) paintClipboardRingDialog(canvas *gfx.Canvas, size gfx.Size) 
 					return
 				}
 				ui.selected = fIdx
+				ui.previewOffset = 0
+			}
+			pinColor := palette.muted
+			if entry.pinned {
+				pinColor = palette.pin
+				canvas.Rounded(pinRect, 4, surface.accentSoft)
+			} else if canvas.Hovered() == pinID {
+				canvas.Rounded(pinRect, 4, palette.toolbarHover)
+			}
+			pinGlyph := "☆"
+			pinHint := state.tr("Pin snippet", "置顶此条")
+			if entry.pinned {
+				pinGlyph = "★"
+				pinHint = state.tr("Unpin snippet", "取消置顶")
+			}
+			canvas.LabelCenter(pinGlyph, pinRect, gfx.TextStyle{Size: 10.5, Color: pinColor})
+			if hitButton(canvas, pinID, pinRect, pinHint) {
+				pinToggleIdx = ringIdx
+			}
+			if canvas.Hovered() == delID {
+				canvas.Rounded(delRect, 4, palette.toolbarHover)
+			}
+			canvas.LabelCenter("×", delRect, gfx.TextStyle{Size: 11, Color: palette.muted})
+			if hitButton(canvas, delID, delRect, state.tr("Delete snippet", "删除此条")) {
+				delItemIdx = ringIdx
 			}
 		}
 		canvas.Unclip()
+		if pinToggleIdx >= 0 {
+			state.toggleClipboardRingPin(pinToggleIdx)
+		} else if delItemIdx >= 0 {
+			state.deleteClipboardRingEntry(delItemIdx)
+		}
 
 		if ui.selected >= 0 && ui.selected < len(ui.filtered) {
 			entry := state.clipboardRing[ui.filtered[ui.selected]]
@@ -442,15 +545,19 @@ func (state *model) paintClipboardRingDialog(canvas *gfx.Canvas, size gfx.Size) 
 				headMeta = fmt.Sprintf("#%d  ·  %d 行  ·  %d 字节", ui.selected+1, entry.lines, entry.bytes)
 			}
 			state.interfaceLabel(canvas, headMeta, gfx.Rect{X: previewBox.X + 10, Y: previewBox.Y + 3, Width: previewBox.Width - 20, Height: 20}, palette.muted, 10.5)
+			canvas.Unclip()
 
+			contentArea := gfx.Rect{X: previewBox.X + 2, Y: previewBox.Y + headH + 2, Width: previewBox.Width - 4, Height: max(20, previewBox.Height-headH-4)}
+			canvas.HitWithOptions(clipboardRingPreviewID, contentArea, state.tr("Clipboard snippet preview", "剪贴板片段预览"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
+			canvas.Clip(contentArea)
 			lineH := float32(18)
-			maxLines := max(1, int((previewBox.Height-headH-12)/lineH))
-			maxCols := max(10, int((previewBox.Width-24)/7.3))
+			ui.previewVisible = max(1, int((contentArea.Height-8)/lineH))
+			maxCols := max(10, int((contentArea.Width-20)/7.3))
 			mono := gfx.TextStyle{Size: 11.5, Color: palette.editorForeground, Mono: true, MonoFace: state.editorMonoFace()}
-			rawLines := strings.SplitN(strings.ReplaceAll(entry.text, "\r\n", "\n"), "\n", maxLines+1)
-			wrapped := make([]string, 0, maxLines)
+			rawLines := strings.Split(strings.ReplaceAll(entry.text, "\r\n", "\n"), "\n")
+			wrapped := make([]string, 0, min(len(rawLines), 512))
 			for _, raw := range rawLines {
-				if len(wrapped) >= maxLines {
+				if len(wrapped) >= 1000 {
 					break
 				}
 				expanded := strings.ReplaceAll(raw, "\t", "    ")
@@ -458,7 +565,7 @@ func (state *model) paintClipboardRingDialog(canvas *gfx.Canvas, size gfx.Size) 
 					wrapped = append(wrapped, "")
 					continue
 				}
-				for expanded != "" && len(wrapped) < maxLines {
+				for expanded != "" && len(wrapped) < 1000 {
 					cols, splitAt := 0, len(expanded)
 					for idx, r := range expanded {
 						w := 1
@@ -475,9 +582,11 @@ func (state *model) paintClipboardRingDialog(canvas *gfx.Canvas, size gfx.Size) 
 					expanded = expanded[splitAt:]
 				}
 			}
-			for li, seg := range wrapped {
-				ly := previewBox.Y + headH + 6 + float32(li)*lineH
-				canvas.Label(seg, gfx.Rect{X: previewBox.X + 10, Y: ly, Width: previewBox.Width - 20, Height: lineH}, mono)
+			ui.previewLines = len(wrapped)
+			ui.previewOffset = min(max(0, ui.previewOffset), max(0, len(wrapped)-ui.previewVisible))
+			for li := 0; li < ui.previewVisible && ui.previewOffset+li < len(wrapped); li++ {
+				ly := contentArea.Y + 4 + float32(li)*lineH
+				canvas.Label(wrapped[ui.previewOffset+li], gfx.Rect{X: contentArea.X + 8, Y: ly, Width: contentArea.Width - 16, Height: lineH}, mono)
 			}
 			canvas.Unclip()
 		}

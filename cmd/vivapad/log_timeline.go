@@ -135,7 +135,7 @@ func (state *model) paintLogTimeline(canvas *gfx.Canvas, bounds gfx.Rect, doc *d
 	canvas.Fill(gfx.Rect{X: bounds.X + 4, Y: metaY, Width: bounds.Width - 8, Height: 1}, palette.chromeLine)
 	metaY += 4
 
-	plotH := bounds.Y + bounds.Height - metaY - 22
+	plotH := bounds.Y + bounds.Height - metaY - 34
 	if plotH < 24 || len(tl.Buckets) == 0 {
 		return
 	}
@@ -210,7 +210,7 @@ func (state *model) paintLogTimeline(canvas *gfx.Canvas, bounds gfx.Rect, doc *d
 	}
 
 	// Footer readout for active drag brush, hovered bucket, or total errors.
-	footerY := bounds.Y + bounds.Height - 19
+	footerY := bounds.Y + bounds.Height - 31
 	footerText := ""
 	footerCol := palette.muted
 	if brushActive && brushLo >= 0 && brushHi < len(tl.Buckets) {
@@ -237,8 +237,12 @@ func (state *model) paintLogTimeline(canvas *gfx.Canvas, bounds gfx.Rect, doc *d
 		footerText = fmt.Sprintf("ERR %d · WARN %d", totE, totW)
 	}
 	canvas.Label(canvas.FitLine(footerText, 9.5, gfx.WeightMedium, bounds.Width-12),
-		gfx.Rect{X: bounds.X + 6, Y: footerY, Width: bounds.Width - 12, Height: 16},
+		gfx.Rect{X: bounds.X + 6, Y: footerY, Width: bounds.Width - 12, Height: 14},
 		gfx.TextStyle{Size: 9.5, Mono: true, Color: footerCol})
+	brushHint := state.tr("Drag to slice window", "拖拽框选时间段截取")
+	canvas.Label(canvas.FitLine(brushHint, 8.5, gfx.WeightRegular, bounds.Width-12),
+		gfx.Rect{X: bounds.X + 6, Y: footerY + 14, Width: bounds.Width - 12, Height: 13},
+		gfx.TextStyle{Size: 8.5, Color: palette.muted})
 }
 
 func (state *model) handleTimelineBrushPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
@@ -467,16 +471,25 @@ func (state *model) applyLogRuleSet(rs logfilter.RuleSet) {
 	lf := state.ensureLogFilter()
 	lf.open = true
 	state.activeBottomDock = "logfilter"
-	pattern := rs.Include
+	lf.levelMask = 0
 	lf.invert = false
-	if pattern == "" && rs.Exclude != "" {
-		pattern = rs.Exclude
-		lf.invert = true
-	}
 	lf.regex = rs.Regex
 	lf.matchCase = rs.MatchCase
 	lf.query.SetSelection(text.Range{Start: 0, End: lf.query.RuneCount()})
-	lf.query.Insert(pattern)
+	lf.query.Insert(rs.Include)
+	if lf.excludeQuery != nil {
+		lf.excludeQuery.SetSelection(text.Range{Start: 0, End: lf.excludeQuery.RuneCount()})
+		lf.excludeQuery.Insert(rs.Exclude)
+	}
+	if rs.Include == "" && rs.Exclude != "" {
+		lf.query.SetSelection(text.Range{Start: 0, End: lf.query.RuneCount()})
+		lf.query.Insert(rs.Exclude)
+		if lf.excludeQuery != nil {
+			lf.excludeQuery.SetSelection(text.Range{Start: 0, End: lf.excludeQuery.RuneCount()})
+			lf.excludeQuery.Insert("")
+		}
+		lf.invert = true
+	}
 	// Also apply highlight tokens onto the active document (up to tokenStyleCount).
 	doc := state.space.Current()
 	if doc != nil && len(rs.Highlights) > 0 {
@@ -532,11 +545,18 @@ func (state *model) styleTokenText(doc *document.Document, style int, token stri
 func (state *model) saveCurrentLogRuleSet(name string) {
 	lf := state.ensureLogFilter()
 	q := strings.TrimSpace(lf.query.String())
-	if q == "" {
+	ex := ""
+	if lf.excludeQuery != nil {
+		ex = strings.TrimSpace(lf.excludeQuery.String())
+	}
+	if q == "" && ex == "" {
 		return
 	}
 	if strings.TrimSpace(name) == "" {
 		name = q
+		if name == "" {
+			name = "NOT " + ex
+		}
 		if len(name) > 22 {
 			name = name[:22]
 		}
@@ -546,6 +566,7 @@ func (state *model) saveCurrentLogRuleSet(name string) {
 		rs.Exclude = q
 	} else {
 		rs.Include = q
+		rs.Exclude = ex
 	}
 	replaced := false
 	for i := range state.savedLogRuleSets {

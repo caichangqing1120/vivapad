@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,8 @@ import (
 	"vivapad/internal/texttools"
 )
 
+const MaxOutputBytes = 16 << 20
+
 // Result holds the transformed output and execution metrics of a text pipeline.
 type Result struct {
 	Output      string
@@ -27,6 +30,17 @@ type Result struct {
 // Execute runs a pipe-separated sequence of pure-Go stream transformation stages
 // (e.g. `grep ERROR | jq .msg | uniq -c | sort -rn`) over src.
 func Execute(src, spec string) (Result, error) {
+	return ExecuteContext(context.Background(), src, spec)
+}
+
+// ExecuteContext runs pipeline stages with context cancellation and bounded output safety.
+func ExecuteContext(ctx context.Context, src, spec string) (Result, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	started := time.Now()
 	normalized := strings.ReplaceAll(strings.ReplaceAll(src, "\r\n", "\n"), "\r", "\n")
 	trimmedHasTrailingNL := strings.HasSuffix(normalized, "\n")
@@ -38,6 +52,9 @@ func Execute(src, spec string) (Result, error) {
 		return Result{}, err
 	}
 	if len(rawStages) == 0 {
+		if len(normalized) > MaxOutputBytes {
+			return Result{}, fmt.Errorf("pipeline output exceeds %d MiB safety limit", MaxOutputBytes>>20)
+		}
 		return Result{
 			Output:      normalized,
 			InputLines:  inCount,
@@ -49,6 +66,9 @@ func Execute(src, spec string) (Result, error) {
 
 	cur := lines
 	for idx, raw := range rawStages {
+		if err := ctx.Err(); err != nil {
+			return Result{}, err
+		}
 		args, err := splitStageArgs(raw)
 		if err != nil {
 			return Result{}, fmt.Errorf("stage %d: %w", idx+1, err)
@@ -56,9 +76,16 @@ func Execute(src, spec string) (Result, error) {
 		if len(args) == 0 {
 			continue
 		}
-		cur, err = runStage(cur, args)
+		cur, err = runStageContext(ctx, cur, args)
 		if err != nil {
 			return Result{}, fmt.Errorf("stage %d (%s): %w", idx+1, args[0], err)
+		}
+		totalBytes := 0
+		for _, l := range cur {
+			totalBytes += len(l) + 1
+			if totalBytes > MaxOutputBytes {
+				return Result{}, fmt.Errorf("stage %d (%s): output exceeds %d MiB safety limit", idx+1, args[0], MaxOutputBytes>>20)
+			}
 		}
 	}
 
@@ -185,25 +212,28 @@ func splitStageArgs(stage string) ([]string, error) {
 	return args, nil
 }
 
-func runStage(lines []string, args []string) ([]string, error) {
+func runStageContext(ctx context.Context, lines []string, args []string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	cmd := strings.ToLower(args[0])
 	rest := args[1:]
 
 	switch cmd {
 	case "grep", "filter":
-		return stageGrep(lines, rest)
+		return stageGrep(ctx, lines, rest)
 	case "jq", "json":
-		return stageJQ(lines, rest)
+		return stageJQ(ctx, lines, rest)
 	case "col", "fields", "cut":
 		return stageColumns(lines, cmd, rest)
 	case "extract":
-		return stageExtract(lines, rest)
+		return stageExtract(ctx, lines, rest)
 	case "replace", "sub":
-		return stageReplace(lines, rest)
+		return stageReplace(ctx, lines, rest)
 	case "sort":
-		return stageSort(lines, rest), nil
+		return stageSort(lines, rest)
 	case "uniq", "dedup":
-		return stageUniq(lines, rest), nil
+		return stageUniq(lines, rest)
 	case "trim":
 		out := make([]string, len(lines))
 		for i, l := range lines {
@@ -274,11 +304,16 @@ func runStage(lines []string, args []string) ([]string, error) {
 	}
 }
 
-func stageGrep(lines []string, args []string) ([]string, error) {
+func stageGrep(ctx context.Context, lines []string, args []string) ([]string, error) {
 	invert, ignoreCase := false, false
+	stopFlags := false
 	var patternParts []string
 	for _, a := range args {
-		if strings.HasPrefix(a, "-") && len(a) > 1 && len(patternParts) == 0 {
+		if !stopFlags && a == "--" {
+			stopFlags = true
+			continue
+		}
+		if !stopFlags && strings.HasPrefix(a, "-") && len(a) > 1 && len(patternParts) == 0 {
 			for _, f := range a[1:] {
 				switch f {
 				case 'v':
@@ -286,7 +321,7 @@ func stageGrep(lines []string, args []string) ([]string, error) {
 				case 'i':
 					ignoreCase = true
 				default:
-					patternParts = append(patternParts, a)
+					return nil, fmt.Errorf("unknown flag -%c (supported: -i, -v; use -- before patterns starting with -)", f)
 				}
 			}
 			continue
@@ -302,16 +337,17 @@ func stageGrep(lines []string, args []string) ([]string, error) {
 		expr = "(?i)" + expr
 	}
 	re, err := regexp.Compile(expr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid regex: %w", err)
+	}
 	var out []string
-	for _, l := range lines {
-		var matched bool
-		if err == nil {
-			matched = re.MatchString(l)
-		} else if ignoreCase {
-			matched = strings.Contains(strings.ToLower(l), strings.ToLower(pat))
-		} else {
-			matched = strings.Contains(l, pat)
+	for i, l := range lines {
+		if i&255 == 0 {
+			if cerr := ctx.Err(); cerr != nil {
+				return nil, cerr
+			}
 		}
+		matched := re.MatchString(l)
 		if invert {
 			matched = !matched
 		}
@@ -322,16 +358,21 @@ func stageGrep(lines []string, args []string) ([]string, error) {
 	return out, nil
 }
 
-func stageExtract(lines []string, args []string) ([]string, error) {
+func stageExtract(ctx context.Context, lines []string, args []string) ([]string, error) {
 	if len(args) == 0 {
 		return nil, errors.New("extract expects a regex pattern")
 	}
 	re, err := regexp.Compile(strings.Join(args, " "))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("invalid regex: %w", err)
 	}
 	var out []string
-	for _, l := range lines {
+	for i, l := range lines {
+		if i&255 == 0 {
+			if cerr := ctx.Err(); cerr != nil {
+				return nil, cerr
+			}
+		}
 		sub := re.FindStringSubmatch(l)
 		if len(sub) == 0 {
 			continue
@@ -345,7 +386,7 @@ func stageExtract(lines []string, args []string) ([]string, error) {
 	return out, nil
 }
 
-func stageReplace(lines []string, args []string) ([]string, error) {
+func stageReplace(ctx context.Context, lines []string, args []string) ([]string, error) {
 	if len(args) < 1 {
 		return nil, errors.New("replace expects <pattern> [replacement]")
 	}
@@ -355,27 +396,35 @@ func stageReplace(lines []string, args []string) ([]string, error) {
 		repl = strings.Join(args[1:], " ")
 	}
 	re, err := regexp.Compile(pat)
+	if err != nil {
+		return nil, fmt.Errorf("invalid regex: %w", err)
+	}
 	out := make([]string, len(lines))
 	for i, l := range lines {
-		if err == nil {
-			out[i] = re.ReplaceAllString(l, repl)
-		} else {
-			out[i] = strings.ReplaceAll(l, pat, repl)
+		if i&255 == 0 {
+			if cerr := ctx.Err(); cerr != nil {
+				return nil, cerr
+			}
 		}
+		out[i] = re.ReplaceAllString(l, repl)
 	}
 	return out, nil
 }
 
-func stageSort(lines []string, args []string) []string {
+func stageSort(lines []string, args []string) ([]string, error) {
 	reverse, numeric := false, false
 	for _, a := range args {
-		if strings.HasPrefix(a, "-") {
-			for _, f := range a[1:] {
-				if f == 'r' {
-					reverse = true
-				} else if f == 'n' {
-					numeric = true
-				}
+		if !strings.HasPrefix(a, "-") || len(a) < 2 {
+			return nil, fmt.Errorf("unexpected argument %q (supported flags: -r, -n)", a)
+		}
+		for _, f := range a[1:] {
+			switch f {
+			case 'r':
+				reverse = true
+			case 'n':
+				numeric = true
+			default:
+				return nil, fmt.Errorf("unknown flag -%c (supported: -r, -n)", f)
 			}
 		}
 	}
@@ -402,7 +451,7 @@ func stageSort(lines []string, args []string) []string {
 		}
 		return cmp
 	})
-	return out
+	return out, nil
 }
 
 func parseLeadingFloat(s string) (float64, bool) {
@@ -418,11 +467,14 @@ func parseLeadingFloat(s string) (float64, bool) {
 	return v, err == nil
 }
 
-func stageUniq(lines []string, args []string) []string {
+func stageUniq(lines []string, args []string) ([]string, error) {
 	withCount := false
 	for _, a := range args {
-		if a == "-c" || a == "--count" {
+		switch a {
+		case "-c", "--count":
 			withCount = true
+		default:
+			return nil, fmt.Errorf("unknown flag %q (supported: -c, --count)", a)
 		}
 	}
 	var order []string
@@ -434,7 +486,7 @@ func stageUniq(lines []string, args []string) []string {
 		counts[l]++
 	}
 	if !withCount {
-		return order
+		return order, nil
 	}
 	slices.SortStableFunc(order, func(a, b string) int {
 		if counts[a] != counts[b] {
@@ -446,7 +498,7 @@ func stageUniq(lines []string, args []string) []string {
 	for i, k := range order {
 		out[i] = fmt.Sprintf("%6d  %s", counts[k], k)
 	}
-	return out
+	return out, nil
 }
 
 func stageColumns(lines []string, cmd string, args []string) ([]string, error) {
@@ -538,10 +590,48 @@ func splitColumnsLine(line, delim string) []string {
 	return strings.Fields(line)
 }
 
-func stageJQ(lines []string, args []string) ([]string, error) {
+func validateJQPath(expr string) error {
+	expr = strings.TrimSpace(expr)
+	if expr == "" || expr == "." || expr == "$" {
+		return nil
+	}
+	expr = strings.TrimPrefix(expr, "$")
+	expr = strings.TrimPrefix(expr, ".")
+	if expr == "" {
+		return nil
+	}
+	for _, seg := range strings.Split(expr, ".") {
+		if seg == "" {
+			return fmt.Errorf("jq: invalid empty segment in path %q", expr)
+		}
+		open := strings.IndexByte(seg, '[')
+		closeIdx := strings.IndexByte(seg, ']')
+		if open < 0 && closeIdx < 0 {
+			continue
+		}
+		if open < 0 || !strings.HasSuffix(seg, "]") || strings.Count(seg, "[") != 1 || strings.Count(seg, "]") != 1 {
+			return fmt.Errorf("jq: invalid bracket expression %q", seg)
+		}
+		inner := seg[open+1 : len(seg)-1]
+		if inner != "" {
+			if idx, err := strconv.Atoi(inner); err != nil || idx < 0 {
+				return fmt.Errorf("jq: invalid array index %q", inner)
+			}
+		}
+	}
+	return nil
+}
+
+func stageJQ(ctx context.Context, lines []string, args []string) ([]string, error) {
+	if len(args) > 1 {
+		return nil, fmt.Errorf("jq: unexpected extra argument %q", args[1])
+	}
 	path := "."
 	if len(args) > 0 {
 		path = strings.TrimSpace(args[0])
+	}
+	if err := validateJQPath(path); err != nil {
+		return nil, err
 	}
 	joined := strings.TrimSpace(strings.Join(lines, "\n"))
 	if joined == "" {
@@ -557,7 +647,12 @@ func stageJQ(lines []string, args []string) ([]string, error) {
 
 	// Otherwise evaluate line-by-line (JSONL or log lines with embedded JSON objects).
 	var out []string
-	for _, l := range lines {
+	for i, l := range lines {
+		if i&255 == 0 {
+			if cerr := ctx.Err(); cerr != nil {
+				return nil, cerr
+			}
+		}
 		trimmed := strings.TrimSpace(l)
 		if trimmed == "" {
 			continue

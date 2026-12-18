@@ -413,6 +413,9 @@ func (state *model) paintTokenMarkerBar(canvas *gfx.Canvas, bounds gfx.Rect, pan
 		jumpID := tokenMarkerPillScope.At(slot)
 		delID := tokenMarkerClearScope.At(slot)
 		textLabel := fmt.Sprintf("%s (%d)", item.label, item.count)
+		if doc != nil && doc.LargeFile() != nil {
+			textLabel = fmt.Sprintf(state.tr("%s (view %d)", "%s (视口 %d)"), item.label, item.count)
+		}
 		textW := canvas.TextWidthWeight(textLabel, 10.5, gfx.WeightMedium)
 		pillW := min(180, max(58, 18+textW+8+18))
 		if x+pillW > rightLimit {

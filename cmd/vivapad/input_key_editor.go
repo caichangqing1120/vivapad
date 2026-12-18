@@ -221,7 +221,7 @@ func (state *model) handleEscapeKey(event gfx.KeyEvent) (gfx.EventResult, bool) 
 		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}, true
 	}
 	if state.logFilter != nil && state.logFilter.open &&
-		(event.Target == logFilterQueryID || event.Target == logFilterPaneID || event.Target.Scope() == logFilterRowScope || event.Target.Scope() == logFilterPresetScope) {
+		(event.Target == logFilterQueryID || event.Target == logFilterExcludeID || event.Target == logFilterPaneID || event.Target.Scope() == logFilterRowScope || event.Target.Scope() == logFilterPresetScope) {
 		state.closeLogFilter()
 		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}, true
 	}
@@ -320,6 +320,9 @@ func (state *model) handleEditorAndDialogBodyKey(event gfx.KeyEvent) gfx.EventRe
 	}
 	if result := state.folderWorkspaceKey(event); result.Handled {
 		return result
+	}
+	if res, ok := state.handleCSVTableKey(event); ok {
+		return res
 	}
 	if (event.Target == editorID || event.Target == rightEditorID) && event.Modifiers == gfx.ModifierAlt|gfx.ModifierShift {
 		pane := paneForTarget(event.Target)
@@ -425,7 +428,7 @@ func (state *model) handleEditorAndDialogBodyKey(event gfx.KeyEvent) gfx.EventRe
 		state.findIncremental(event.Modifiers&gfx.ModifierShift != 0, true)
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	if state.logFilter != nil && state.logFilter.open && event.Target == logFilterQueryID && event.Key == gfx.KeyEnter {
+	if state.logFilter != nil && state.logFilter.open && (event.Target == logFilterQueryID || event.Target == logFilterExcludeID) && event.Key == gfx.KeyEnter {
 		state.runLogFilter()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}

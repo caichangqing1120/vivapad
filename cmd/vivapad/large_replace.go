@@ -54,6 +54,10 @@ func (state *model) prepareLargeReplace(one bool) {
 	}
 	doc := state.space.Current()
 	if doc.OverlayEditing() {
+		if one {
+			state.replaceOneInLargeOverlay(doc)
+			return
+		}
 		sess := state.ensureDocSession(doc)
 		sess.largeOverlayReplacePrompt = true
 		sess.largeOverlayReplaceOne = one
@@ -112,6 +116,47 @@ func (state *model) prepareLargeReplace(one bool) {
 	state.cancelLargeSearch()
 	state.largeReplace = request
 	state.largeReplaceConfirmOpen = true
+}
+
+func (state *model) replaceOneInLargeOverlay(doc *document.Document) {
+	query := state.query.CommittedString()
+	if query == "" {
+		state.notice = "Enter text to find"
+		return
+	}
+	if state.isReadOnly(doc) || state.monitors[doc] != nil {
+		state.notice = "Turn off read-only or monitoring before replacing this file"
+		return
+	}
+	view := state.largeView(doc, state.activePane)
+	if !largeHitSelected(view) {
+		state.find(false)
+		return
+	}
+	if view.hit.End <= view.hit.Offset || view.hit.End-view.hit.Offset > 1<<20 {
+		state.notice = "Match extends beyond the visible segment; use Replace All or narrow the search"
+		return
+	}
+	buf := make([]byte, view.hit.End-view.hit.Offset)
+	n, err := doc.Overlay().ReadAt(buf, view.hit.Offset)
+	if err != nil && n == 0 {
+		state.notice = err.Error()
+		return
+	}
+	matched := string(buf[:n])
+	edits, err := document.ReplacementEditsInText(matched, query, state.replacement.CommittedString(), state.searchOptions)
+	if err != nil {
+		state.notice = err.Error()
+		return
+	}
+	if len(edits) == 0 {
+		state.find(false)
+		return
+	}
+	repl := edits[0].Text
+	state.replaceLarge(doc, view.hit.Offset, view.hit.End, repl)
+	view.hit = largefile.Match{}
+	state.find(false)
 }
 
 func largeHitSelected(view *largeView) bool {

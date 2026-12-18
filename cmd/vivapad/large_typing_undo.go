@@ -13,10 +13,11 @@ const (
 )
 
 type largeTypingTracker struct {
-	runs     []int
-	redoRuns []int
-	lastEnd  int64
-	lastAt   time.Time
+	runs          []int
+	redoRuns      []int
+	lastEnd       int64
+	lastBackStart int64
+	lastAt        time.Time
 }
 
 func (state *model) ensureLargeTypingTracker(doc *document.Document) *largeTypingTracker {
@@ -50,18 +51,29 @@ func (state *model) recordLargeTypingEdit(doc *document.Document, start, end int
 	}
 	tr := state.ensureLargeTypingTracker(doc)
 	now := state.nowTime()
-	coalesce := typing && isCoalescableTypingChunk(start, end, value, false)
-	if coalesce && len(tr.runs) > 0 && tr.lastEnd == start && !tr.lastAt.IsZero() && now.Sub(tr.lastAt) <= largeTypingCoalesceWin {
+	coalesceInsert := typing && isCoalescableTypingChunk(start, end, value, false)
+	coalesceBackspace := typing && value == "" && end > start && end-start <= 4
+	inWindow := len(tr.runs) > 0 && !tr.lastAt.IsZero() && now.Sub(tr.lastAt) <= largeTypingCoalesceWin
+	if coalesceInsert && inWindow && tr.lastEnd == start {
+		tr.runs[len(tr.runs)-1]++
+	} else if coalesceBackspace && inWindow && tr.lastBackStart == end {
 		tr.runs[len(tr.runs)-1]++
 	} else {
 		tr.runs = append(tr.runs, 1)
 	}
 	tr.redoRuns = tr.redoRuns[:0]
-	if coalesce {
+	switch {
+	case coalesceInsert:
 		tr.lastEnd = start + int64(len(value))
+		tr.lastBackStart = -1
 		tr.lastAt = now
-	} else {
+	case coalesceBackspace:
 		tr.lastEnd = -1
+		tr.lastBackStart = start
+		tr.lastAt = now
+	default:
+		tr.lastEnd = -1
+		tr.lastBackStart = -1
 		tr.lastAt = time.Time{}
 	}
 }

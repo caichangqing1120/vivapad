@@ -246,13 +246,17 @@ func TestV08EndToEndHeadlessVerification(t *testing.T) {
 		}
 
 		// Re-open and click primary "Compare with Current" button
+		beforeDocs := len(state.space.Documents)
 		state.command(localHistoryCommand)
 		state.invalidator.Invalidate()
 		_ = drv.Pump()
 		clickID(t, drv, localHistoryRowScope.At(1))
 		clickID(t, drv, localHistoryCompareID)
-		if !state.splitEnabled || state.comparison == nil {
-			t.Fatalf("Compare with Current did not enter split compare: split=%v comparison=%v", state.splitEnabled, state.comparison)
+		if state.comparison == nil || !state.comparison.isPreview() {
+			t.Fatalf("Compare with Current did not enter non-polluting virtual compare: comparison=%+v", state.comparison)
+		}
+		if len(state.space.Documents) != beforeDocs {
+			t.Fatalf("Local History Compare polluted tab strip: got %d docs, want %d", len(state.space.Documents), beforeDocs)
 		}
 	})
 

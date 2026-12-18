@@ -78,10 +78,12 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if isComparePreview(event.Target) {
-		if view := state.activeComparison(); view != nil && view.isPreview() {
-			result := view.preview.Scroll(event)
-			state.syncCompareFrom(view, view.savedPane)
-			return result
+		if view := state.activeComparison(); view != nil {
+			if ed, side, _ := comparePreviewTargetEditor(view, event.Target); ed != nil {
+				result := ed.Scroll(event)
+				state.syncCompareFrom(view, side)
+				return result
+			}
 		}
 		return gfx.EventResult{Handled: true}
 	}
@@ -233,14 +235,29 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 			return scrollBoundedOffset(&st.scrollRow, st.activeRowCount(), max(1, st.visibleRows), 3, 24, event)
 		}
 	}
-	if state.localHistoryUI != nil && state.localHistoryUI.open && (event.Target == localHistoryListID || event.Target.Scope() == localHistoryRowScope) {
-		return scrollBoundedOffset(&state.localHistoryUI.offset, len(state.localHistoryUI.entries), max(1, state.localHistoryUI.visible), 1, 42, event)
+	if state.localHistoryUI != nil && state.localHistoryUI.open {
+		if event.Target == localHistoryPreviewID {
+			return scrollBoundedOffset(&state.localHistoryUI.previewOffset, len(state.localHistoryUI.diffRows), max(1, state.localHistoryUI.previewVisible), 3, 17, event)
+		}
+		if event.Target == localHistoryListID || event.Target.Scope() == localHistoryRowScope {
+			return scrollBoundedOffset(&state.localHistoryUI.offset, len(state.localHistoryUI.entries), max(1, state.localHistoryUI.visible), 1, 42, event)
+		}
 	}
-	if state.clipboardRingUI != nil && state.clipboardRingUI.open && (event.Target == clipboardRingListID || event.Target.Scope() == clipboardRingRowScope) {
-		return scrollBoundedOffset(&state.clipboardRingUI.offset, len(state.clipboardRingUI.filtered), max(1, state.clipboardRingUI.visible), 1, 42, event)
+	if state.clipboardRingUI != nil && state.clipboardRingUI.open {
+		if event.Target == clipboardRingPreviewID {
+			return scrollBoundedOffset(&state.clipboardRingUI.previewOffset, state.clipboardRingUI.previewLines, max(1, state.clipboardRingUI.previewVisible), 3, 18, event)
+		}
+		if event.Target == clipboardRingListID || event.Target.Scope() == clipboardRingRowScope || event.Target.Scope() == clipboardRingPinScope || event.Target.Scope() == clipboardRingDelScope {
+			return scrollBoundedOffset(&state.clipboardRingUI.offset, len(state.clipboardRingUI.filtered), max(1, state.clipboardRingUI.visible), 1, 42, event)
+		}
 	}
-	if state.draftTrashUI != nil && state.draftTrashUI.open && (event.Target == draftTrashListID || event.Target.Scope() == draftTrashRowScope) {
-		return scrollBoundedOffset(&state.draftTrashUI.offset, len(state.draftTrashUI.entries), max(1, state.draftTrashUI.visible), 1, 44, event)
+	if state.draftTrashUI != nil && state.draftTrashUI.open {
+		if event.Target == draftTrashPreviewID {
+			return scrollBoundedOffset(&state.draftTrashUI.previewOffset, state.draftTrashUI.previewTotal, max(1, state.draftTrashUI.previewVisible), 3, 18, event)
+		}
+		if event.Target == draftTrashListID || event.Target.Scope() == draftTrashRowScope {
+			return scrollBoundedOffset(&state.draftTrashUI.offset, len(state.draftTrashUI.filtered), max(1, state.draftTrashUI.visible), 1, 44, event)
+		}
 	}
 	if state.pipelineVisible() && (event.Target == pipelinePaneID || event.Target == pipelineQueryID) {
 		return state.scrollPipelinePanel(event)
@@ -314,6 +331,13 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 			state.resultScrolled = true
 		}
 		return res
+	}
+	if state.logMergeUI != nil && state.logMergeUI.open &&
+		(event.Target == mergeListID || event.Target.Scope() == mergeDelScope) {
+		return scrollBoundedOffset(&state.logMergeUI.offset, len(state.logMergeUI.sources), max(1, state.logMergeUI.visible), 1, 28, event)
+	}
+	if lf := state.logFilter; lf != nil && lf.open && (event.Target == logJSONPanelID || event.Target.Scope() == logJSONFieldScope) {
+		return scrollBoundedOffset(&lf.jsonScroll, lf.jsonFieldCount, max(1, lf.jsonVisible), 1, 20, event)
 	}
 	if lf := state.logFilter; lf != nil && lf.open && (event.Target == logFilterPaneID || event.Target.Scope() == logFilterRowScope) {
 		return scrollBoundedOffset(&lf.offset, len(lf.result.Matches), max(1, lf.visible), 1, 22, event)

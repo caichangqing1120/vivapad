@@ -467,15 +467,22 @@ func TestV10HeadlessEndToEndAndVisualAudit(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Toggle Group Large-File Typing Undo in Preferences > Editing!
+		// Toggle Group Large-File Typing Undo in Preferences > Editing (default ON since P2-3)!
 		state.command("Preferences...")
 		if err := driver.Pump(); err != nil {
 			t.Fatal(err)
 		}
 		clickID(t, driver, preferencesEditingID)
+		if !state.groupLargeTypingUndo {
+			t.Fatal("expected groupLargeTypingUndo to default to true")
+		}
+		clickID(t, driver, preferencesLargeUndoID)
+		if state.groupLargeTypingUndo {
+			t.Fatal("preferencesLargeUndoID did not disable groupLargeTypingUndo")
+		}
 		clickID(t, driver, preferencesLargeUndoID)
 		if !state.groupLargeTypingUndo {
-			t.Fatal("preferencesLargeUndoID did not enable groupLargeTypingUndo")
+			t.Fatal("preferencesLargeUndoID did not re-enable groupLargeTypingUndo")
 		}
 		if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
 			t.Fatalf("preferences editing with large undo toggle layout: %+v", problems)

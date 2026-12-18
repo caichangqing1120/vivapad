@@ -82,7 +82,7 @@ type State struct {
 	RainbowCSV            bool              `json:"rainbow_csv"`
 	AutoDetectLanguage    bool              `json:"auto_detect_language"`
 	EditorConfigEnabled   bool              `json:"editorconfig_enabled"`
-	GroupLargeTypingUndo  bool              `json:"group_large_typing_undo,omitempty"`
+	GroupLargeTypingUndo  bool              `json:"group_large_typing_undo"`
 	StickyScrollDisabled  bool              `json:"sticky_scroll_disabled,omitempty"`
 	FontLigaturesDisabled bool              `json:"font_ligatures_disabled,omitempty"`
 	SmoothScrollDisabled  bool              `json:"smooth_scroll_disabled,omitempty"`
@@ -114,6 +114,7 @@ func Default() State {
 		DateTimeFormat: datetime.DefaultFormat, ShowIndentGuides: true, ShowControls: true,
 		NPCMode: "abbreviation", ChangeHistoryView: "margin",
 		RainbowCSV: true, AutoDetectLanguage: true, EditorConfigEnabled: true,
+		GroupLargeTypingUndo: true,
 		Print: printing.DefaultSettings(),
 	}
 }

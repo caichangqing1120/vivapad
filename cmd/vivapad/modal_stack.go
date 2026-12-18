@@ -449,11 +449,7 @@ func init() {
 				return s.tr("Close Local History before exiting", "请先关闭本地历史记录窗口后再退出")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape && !event.Release {
-					s.closeLocalHistoryDialog()
-					return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
-				}
-				return gfx.EventResult{Handled: true, Repaint: true}, true
+				return s.handleLocalHistoryKey(event), true
 			},
 		},
 		{
@@ -467,16 +463,9 @@ func init() {
 			closeNotice: func(s *model) string {
 				return s.tr("Close Closed Drafts before exiting", "请先关闭草稿回收站窗口后再退出")
 			},
+			inputTarget: func(_ *model, target gfx.ID) bool { return target == draftTrashFilterID },
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape && !event.Release {
-					s.closeDraftTrashDialog()
-					return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
-				}
-				if event.Key == gfx.KeyEnter && !event.Release && s.draftTrashUI.selected >= 0 {
-					s.restoreSelectedDraft()
-					return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
-				}
-				return gfx.EventResult{Handled: true, Repaint: true}, true
+				return s.handleDraftTrashKey(event), true
 			},
 		},
 		{

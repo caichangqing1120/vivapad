@@ -21,16 +21,21 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 		return gfx.EventResult{}
 	}
 	if isComparePreview(event.Target) {
-		if view := state.activeComparison(); view != nil && view.isPreview() {
-			result := view.preview.Pointer(event)
-			state.syncCompareFrom(view, view.savedPane)
-			result.Handled = true
-			if event.Kind == gfx.PointerDown {
-				result.Focus = comparePreviewID
+		if view := state.activeComparison(); view != nil {
+			if ed, side, focusID := comparePreviewTargetEditor(view, event.Target); ed != nil {
+				result := ed.Pointer(event)
+				state.syncCompareFrom(view, side)
+				result.Handled = true
+				if event.Kind == gfx.PointerDown {
+					result.Focus = focusID
+				}
+				return result
 			}
-			return result
 		}
 		return gfx.EventResult{Handled: true}
+	}
+	if result, handled := state.handleOverviewRulerPointer(event); handled {
+		return result
 	}
 	if event.Kind == gfx.PointerDown {
 		state.pointerCompositionAway(event.Target)

@@ -420,8 +420,18 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 		view.decorate(&snapshot, pane, palette)
 	}
 	bounds = state.paintTokenMarkerBar(canvas, bounds, pane, doc, value, provisional)
+	editorBounds := bounds
+	showOverviewRuler := bounds.Width >= 220 && bounds.Height >= 60 && !showEmptyLaunchpad
+	var rulerBounds gfx.Rect
+	if showOverviewRuler {
+		editorBounds.Width = max(40, bounds.Width-overviewRulerWidth)
+		rulerBounds = gfx.Rect{X: editorBounds.X + editorBounds.Width, Y: bounds.Y, Width: overviewRulerWidth, Height: bounds.Height}
+	}
 	ed := state.codeEditorForPane(pane)
-	ed.Paint(canvas, theme, bounds, snapshot)
+	ed.Paint(canvas, theme, editorBounds, snapshot)
+	if showOverviewRuler {
+		state.paintOverviewRuler(canvas, rulerBounds, pane, doc, value, ed, snapshot, bookmarks)
+	}
 	if s := state.docSession(doc); s != nil && s.pendingFollowBottom {
 		s.pendingFollowBottom = false
 		ed.SetScrollY(ed.MaxScrollY())
@@ -430,7 +440,7 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 	if dec, ok := snapshot.Decorations.(*components.CodeEditorDecorations); ok && dec != nil && dec.GutterWidth > 0 {
 		decorationLane = dec.GutterWidth
 	}
-	state.paintStickyScroll(canvas, bounds, pane, doc, value, snapshot.FoldGutter || len(snapshot.FoldMarkers) > 0, decorationLane)
+	state.paintStickyScroll(canvas, editorBounds, pane, doc, value, snapshot.FoldGutter || len(snapshot.FoldMarkers) > 0, decorationLane)
 	for _, marker := range snapshot.FoldMarkers {
 		if !canvas.Clicked(marker.ID) && !canvas.Clicked(marker.PlaceholderID) {
 			continue
@@ -443,12 +453,12 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 		break
 	}
 	if showEmptyLaunchpad {
-		state.paintEmptyEditorWatermark(canvas, bounds)
+		state.paintEmptyEditorWatermark(canvas, editorBounds)
 	}
-	if state.monitors[doc] != nil && state.monitorPaused[doc] && bounds.Width >= 220 && bounds.Height >= 80 {
+	if state.monitors[doc] != nil && state.monitorPaused[doc] && editorBounds.Width >= 220 && editorBounds.Height >= 80 {
 		pillText := state.tr("↓ Tail paused · Jump to bottom", "↓ 已暂停跟随 · 回到底部")
-		pillW := min(bounds.Width-24, canvas.TextWidth(pillText, 11)+24)
-		pill := gfx.Rect{X: bounds.X + bounds.Width - pillW - 18, Y: bounds.Y + bounds.Height - 40, Width: pillW, Height: 28}
+		pillW := min(editorBounds.Width-24, canvas.TextWidth(pillText, 11)+24)
+		pill := gfx.Rect{X: editorBounds.X + editorBounds.Width - pillW - 18, Y: editorBounds.Y + editorBounds.Height - 40, Width: pillW, Height: 28}
 		canvas.Rounded(gfx.Rect{X: pill.X, Y: pill.Y + 2, Width: pill.Width, Height: pill.Height + 1}, 14, gfx.RGBA(0, 0, 0, 0.16))
 		bg := palette.accent
 		if canvas.Hovered() == smallFollowResumeID {
@@ -464,7 +474,7 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 			state.resumeMonitoringFollow(doc)
 		}
 	} else {
-		state.paintSmartOverlays(canvas, bounds, pane, doc, value)
+		state.paintSmartOverlays(canvas, editorBounds, pane, doc, value)
 	}
 }
 

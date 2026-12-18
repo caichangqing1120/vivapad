@@ -34,7 +34,15 @@ var (
 	comparePreviewID          = tree.ID(page, "compare-saved-preview")
 	compareScrollID           = tree.ID(page, "compare-saved-scrollbar")
 	compareHorizID            = tree.ID(page, "compare-saved-horizontal")
+	compareSemanticLeftID     = tree.ID(page, "compare-semantic-left")
+	compareSemanticLeftScroll = tree.ID(page, "compare-semantic-left-scroll")
+	compareSemanticLeftHoriz  = tree.ID(page, "compare-semantic-left-horiz")
+	compareSemanticRightID    = tree.ID(page, "compare-semantic-right")
+	compareSemanticRightScrl  = tree.ID(page, "compare-semantic-right-scroll")
+	compareSemanticRightHoriz = tree.ID(page, "compare-semantic-right-horiz")
 	compareSemanticID         = tree.ID(page, "compare-semantic")
+	compareWriteNormalizedID  = tree.ID(page, "compare-write-normalized")
+	compareFoldUnchangedID    = tree.ID(page, "compare-fold-unchanged")
 	compareCopyHunkID         = tree.ID(page, "compare-copy-hunk")
 	compareApplyAllID         = tree.ID(page, "compare-apply-all")
 	compareBridgeApplyScope   = tree.Sub(page, tree.Name("compare-bridge-apply"))
@@ -48,6 +56,7 @@ type compareView struct {
 	docs               [2]*document.Document
 	revs               [2]uint64
 	hasRevs            bool
+	rawValues          [2]string
 	values             [2]string
 	starts             [2][]int
 	result             compare.LineDiff
@@ -61,14 +70,18 @@ type compareView struct {
 	saved              bool
 	clipboard          bool
 	gitHead            bool
+	historyLabel       string
 	savedPane          int
 	wasSplit           bool
 	preview            components.CodeEditor
 	previewMultiline   *syntax.MultilineHighlighter
+	semanticEditors    [2]components.CodeEditor
 	palette            *themePalette
 	marks              [2][]components.CodeEditorMarkLayer
 	bars               [2][]components.CodeEditorGutterBar
 	semanticNormalized bool
+	lastSemantic       bool
+	foldUnchanged      bool
 }
 
 func (view *compareView) isPreview() bool {
@@ -224,19 +237,26 @@ func (state *model) activeComparison() *compareView {
 	if view == nil {
 		return nil
 	}
+	for _, doc := range view.docs {
+		if doc != nil && state.documentIndex(doc) < 0 {
+			state.clearComparison()
+			state.notice = "Comparison cleared"
+			return nil
+		}
+	}
 	previewMode := view.isPreview()
+	// Suspend rendering without destroying comparison state when user temporarily
+	// switches to unrelated tabs, toggles split, or enters distraction-free mode.
 	if state.distractionFree || state.splitEnabled != view.wasSplit ||
 		previewMode && (state.activePane == view.savedPane || state.space.Current() != view.docs[1-view.savedPane]) ||
 		!previewMode && view.docs != [2]*document.Document{state.paneDocument(0), state.paneDocument(1)} {
-		state.clearComparison()
-		state.notice = "Comparison cleared"
 		return nil
 	}
 	return view
 }
 
 func (view *compareView) refresh() bool {
-	values := view.values
+	raw := view.rawValues
 	revs := view.revs
 	for side, doc := range view.docs {
 		if doc != nil {
@@ -248,18 +268,28 @@ func (view *compareView) refresh() bool {
 			}
 			revs[side] = doc.Editor.TrackEdits()
 			if view.owner != nil {
-				values[side] = view.owner.cachedDocText(doc)
+				raw[side] = view.owner.cachedDocText(doc)
 			} else {
-				values[side] = doc.Editor.String()
+				raw[side] = doc.Editor.String()
 			}
-			if int64(len(values[side])) >= document.LargeFileThreshold {
+			if int64(len(raw[side])) >= document.LargeFileThreshold {
 				return false
+			}
+		} else if raw[side] == "" && view.values[side] != "" {
+			raw[side] = view.values[side]
+		}
+	}
+	values := raw
+	if view.semanticNormalized {
+		for side := range values {
+			if canonical, ok := canonicalizeStructuredPayload(raw[side]); ok {
+				values[side] = canonical
 			}
 		}
 	}
 	if !view.forceRefresh && view.starts[0] != nil &&
-		((view.hasRevs && revs == view.revs && values == view.values) || values == view.values) &&
-		view.options == view.lastOptions {
+		((view.hasRevs && revs == view.revs && raw == view.rawValues && values == view.values) || (raw == view.rawValues && values == view.values)) &&
+		view.options == view.lastOptions && view.semanticNormalized == view.lastSemantic {
 		return true
 	}
 	for _, value := range values {
@@ -267,9 +297,10 @@ func (view *compareView) refresh() bool {
 			return false
 		}
 	}
+	view.rawValues = raw
 	view.values = values
 	view.revs, view.hasRevs = revs, true
-	view.lastOptions, view.forceRefresh = view.options, false
+	view.lastOptions, view.lastSemantic, view.forceRefresh = view.options, view.semanticNormalized, false
 	view.result = compare.DiffLinesWithOptions(values[0], values[1], view.options)
 	for side, value := range values {
 		starts := append(view.starts[side][:0], 0)
@@ -453,18 +484,84 @@ func (view *compareView) style(palette *themePalette) {
 	}
 }
 
+func computeCompareUnchangedFolds(totalLines int, hunks []compare.Hunk, side, contextLines int) []components.CodeEditorFoldRange {
+	if totalLines <= contextLines*2+2 {
+		return nil
+	}
+	keep := make([]bool, totalLines)
+	for _, h := range hunks {
+		start, end := h.Range(side)
+		lo := max(0, start-contextLines)
+		hi := min(totalLines, max(start+1, end)+contextLines)
+		for ln := lo; ln < hi; ln++ {
+			keep[ln] = true
+		}
+	}
+	var folds []components.CodeEditorFoldRange
+	for ln := 0; ln < totalLines; {
+		if keep[ln] {
+			ln++
+			continue
+		}
+		runStart := ln
+		for ln < totalLines && !keep[ln] {
+			ln++
+		}
+		runEnd := ln - 1
+		if runEnd-runStart >= 2 {
+			folds = append(folds, components.CodeEditorFoldRange{Header: runStart, LastLine: runEnd})
+		}
+	}
+	return folds
+}
+
+func mergeSortedFoldRanges(existing, extra []components.CodeEditorFoldRange) []components.CodeEditorFoldRange {
+	if len(extra) == 0 {
+		return existing
+	}
+	combined := make([]components.CodeEditorFoldRange, 0, len(existing)+len(extra))
+	combined = append(combined, existing...)
+	combined = append(combined, extra...)
+	slices.SortFunc(combined, func(a, b components.CodeEditorFoldRange) int {
+		if a.Header != b.Header {
+			return a.Header - b.Header
+		}
+		return a.LastLine - b.LastLine
+	})
+	merged := combined[:0]
+	for _, cand := range combined {
+		if cand.LastLine <= cand.Header {
+			continue
+		}
+		if len(merged) > 0 && cand.Header <= merged[len(merged)-1].LastLine {
+			merged[len(merged)-1].LastLine = max(merged[len(merged)-1].LastLine, cand.LastLine)
+		} else {
+			merged = append(merged, cand)
+		}
+	}
+	return merged
+}
+
 func (view *compareView) decorate(snapshot *components.CodeEditorSnapshot, side int, palette *themePalette) {
-	if len(view.bars[side]) == 0 || snapshot.Value != view.values[side] {
+	if snapshot.Value != view.values[side] {
 		return
 	}
-	snapshot.MarkLayers = append(snapshot.MarkLayers, view.marks[side]...)
-	decorations := components.CodeEditorDecorations{GutterWidth: 9, GutterBackground: palette.gutter, GutterBars: view.bars[side]}
-	if current, ok := snapshot.Decorations.(*components.CodeEditorDecorations); ok {
-		decorations.IndicatorLayers = current.IndicatorLayers
-		decorations.GutterBars = append(slices.Clone(current.GutterBars), view.bars[side]...)
-		sort.SliceStable(decorations.GutterBars, func(first, second int) bool {
-			return decorations.GutterBars[first].Line < decorations.GutterBars[second].Line
-		})
+	if len(view.bars[side]) > 0 {
+		snapshot.MarkLayers = append(snapshot.MarkLayers, view.marks[side]...)
+		decorations := components.CodeEditorDecorations{GutterWidth: 9, GutterBackground: palette.gutter, GutterBars: view.bars[side]}
+		if current, ok := snapshot.Decorations.(*components.CodeEditorDecorations); ok {
+			decorations.IndicatorLayers = current.IndicatorLayers
+			decorations.GutterBars = append(slices.Clone(current.GutterBars), view.bars[side]...)
+			sort.SliceStable(decorations.GutterBars, func(first, second int) bool {
+				return decorations.GutterBars[first].Line < decorations.GutterBars[second].Line
+			})
+		}
+		snapshot.Decorations = &decorations
 	}
-	snapshot.Decorations = &decorations
+	if view.foldUnchanged {
+		if extra := computeCompareUnchangedFolds(len(view.starts[side]), view.result.Hunks, side, 3); len(extra) > 0 {
+			snapshot.FoldGutter = true
+			snapshot.FoldedLines = mergeSortedFoldRanges(snapshot.FoldedLines, extra)
+		}
+	}
 }

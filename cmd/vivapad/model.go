@@ -539,6 +539,8 @@ func newModel() *model {
 	state.winHeaderScheme = "A"
 	state.fontLigatures = true
 	state.smoothWheel = true
+	state.groupLargeTypingUndo = true
+	state.logTimelineMode = true
 	state.shortcuts, _ = shortcuts.Load("", state.shortcutCatalog())
 	return state
 }

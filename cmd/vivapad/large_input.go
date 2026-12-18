@@ -255,7 +255,7 @@ func (state *model) deleteLarge(doc *document.Document, backward bool) {
 		state.notice = err.Error()
 		return
 	}
-	state.replaceLarge(doc, start, end, "")
+	state.replaceLargeKind(doc, start, end, "", backward)
 }
 
 func largeRuneDeletion(o *largefile.ObservedOverlay, off int64, backward bool) (int64, int64, error) {

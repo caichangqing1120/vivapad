@@ -426,6 +426,23 @@ func (state *model) paintLargePane(canvas *gfx.Canvas, bounds gfx.Rect, pane int
 			markLayers = append(markLayers, components.CodeEditorMarkLayer{Spans: spans, Color: col})
 		}
 	}
+	if state.searchOpen && doc == state.space.Current() && state.query.String() != "" {
+		if spans := findLargeViewportSearchSpans(view.value, state.query.String(), state.searchOptions); len(spans) > 0 {
+			col := palette.findMatch
+			if state.renderTheme == syntax.ClassicLight {
+				col = gfx.RGBA(245, 158, 11, 0.28)
+			}
+			markLayers = append(markLayers, components.CodeEditorMarkLayer{Spans: spans, Color: col})
+		}
+	} else if state.incrementOpen && state.incrementHighlight && doc == state.space.Current() && state.incrementQuery.String() != "" {
+		if spans := findLargeViewportSearchSpans(view.value, state.incrementQuery.String(), document.SearchOptions{MatchCase: state.incrementMatchCase}); len(spans) > 0 {
+			col := palette.findMatch
+			if state.renderTheme == syntax.ClassicLight {
+				col = gfx.RGBA(245, 158, 11, 0.28)
+			}
+			markLayers = append(markLayers, components.CodeEditorMarkLayer{Spans: spans, Color: col})
+		}
+	}
 	// This pane owns native placement below. Paint without CodeEditor's own hit
 	// so there is exactly one editor target and a stable, clamped caret rectangle.
 	largeLang := state.languageFor(doc)
@@ -455,6 +472,8 @@ func (state *model) paintLargePane(canvas *gfx.Canvas, bounds gfx.Rect, pane int
 		Focused: canvas.Focused() == id, Label: state.largeViewLabel(doc), Value: view.value, ReadOnly: state.isReadOnly(doc),
 		ShowCaret: !view.rangeActive || view.rangeAnchor == view.rangeCaret, Caret: view.caret, SelectionStart: selectionStart, SelectionEnd: selectionEnd,
 		FontSize: font, MonoFace: monoFace, TabWidth: state.tabWidth, Wrap: state.wrap, HorizontalScrollbarID: horizontalID,
+		CurrentLine: true, MatchBrackets: true,
+		ShowIndentGuides: state.showIndentGuides, ShowWhitespace: state.showWhitespace, ShowEOL: state.showEOL, InvisibleColor: palette.invisible,
 		MarkLayers: markLayers, Language: largeLang, Highlight: largeHighlight, HighlightLine: largeHighlightLine,
 	}
 	if largeHighlight != nil {
@@ -641,4 +660,22 @@ func (state *model) paintLargeActionBanner(canvas *gfx.Canvas, bounds gfx.Rect, 
 		}
 	}
 	return gfx.Rect{X: bounds.X, Y: bounds.Y + barH, Width: bounds.Width, Height: max(1, bounds.Height-barH)}
+}
+
+func findLargeViewportSearchSpans(value, query string, options document.SearchOptions) []text.Span {
+	if value == "" || query == "" || len(value) > 512<<10 {
+		return nil
+	}
+	const maxSpans = 400
+	var out []text.Span
+	pos := 0
+	for pos < len(value) && len(out) < maxSpans {
+		sp, ok := document.FirstMatchInText(value[pos:], query, options)
+		if !ok || sp.End <= sp.Start {
+			break
+		}
+		out = append(out, text.Span{Start: pos + sp.Start, End: pos + sp.End})
+		pos += sp.End
+	}
+	return out
 }

@@ -55,6 +55,21 @@ type mdWrappedLine struct {
 	frags []mdStyledFragment
 }
 
+func (state *model) cachedMarkdownBlocks(doc *document.Document) []markdown.Block {
+	if doc == nil || doc.Editor == nil {
+		return nil
+	}
+	rev := doc.Editor.TrackEdits()
+	s := state.ensureDocSession(doc)
+	if s.hasMarkdownAST && s.markdownAST.revision == rev {
+		return s.markdownAST.blocks
+	}
+	blocks := markdown.Parse(state.cachedDocText(doc))
+	s.markdownAST = markdownASTCache{revision: rev, blocks: blocks}
+	s.hasMarkdownAST = true
+	return blocks
+}
+
 func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, doc *document.Document) {
 	palette := state.palette()
 	surface := state.settingsColors()
@@ -75,7 +90,7 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 	canvas.HitWithOptions(markdownPreviewID, body, state.tr("Markdown preview", "Markdown 预览"), gfx.HitOptions{Role: gfx.RoleGroup})
 
 	state.resetMarkdownSyncAnchors()
-	blocks := markdown.Parse(doc.Editor.String())
+	blocks := state.cachedMarkdownBlocks(doc)
 	if len(blocks) == 0 {
 		smallLabel(canvas, state.tr("Empty Markdown document", "Markdown 文档为空"), body.Inset(gfx.All(16)), palette.muted, 12)
 		state.markdownMaxScroll = 0

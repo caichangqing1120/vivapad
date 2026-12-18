@@ -46,6 +46,10 @@ func (state *model) releaseDocument(doc *document.Document) {
 		state.cancelLogFilterJob()
 		state.logFilter.result = logfilter.Result{}
 	}
+	if state.pipelineUI != nil && state.pipelineUI.lastDoc == doc {
+		state.cancelPipelineJob()
+		state.pipelineUI.lastDoc = nil
+	}
 	if state.largeCopy != nil && state.largeCopy.doc == doc {
 		state.cancelLargeCopy()
 	}

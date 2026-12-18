@@ -162,6 +162,7 @@ func (state *model) handleWake() {
 	state.consumeOpenSearch()
 	state.consumeLargeSearch()
 	state.consumeLogFilter()
+	state.consumePipelineResult()
 	state.consumeTimeSlice()
 	state.consumeLargeExtract()
 	state.consumeArchiveMerge()
@@ -191,6 +192,7 @@ func (state *model) handleClosed() {
 		state.unregisterCrashHook = nil
 	}
 	state.cancelLogFilterJob()
+	state.cancelPipelineJob()
 	state.cancelTimeSliceJob()
 	state.cancelLargeExtract()
 	state.cancelArchiveMerge()
