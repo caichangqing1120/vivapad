@@ -847,7 +847,7 @@ func FirstMatchInText(value, query string, options SearchOptions) (text.Span, bo
 		})
 		return picked, found
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	spans, _, err := MatchesInTextWithLimit(ctx, value, query, options, 1)
 	if err != nil || len(spans) == 0 {

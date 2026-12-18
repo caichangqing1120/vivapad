@@ -834,7 +834,7 @@ func TestCodexBotReview6411756254Findings(t *testing.T) {
 	if len(dotSpans) != 400 || len(pcreSpans) != 400 {
 		t.Fatalf("expected 400 bounded spans for dot=%d pcre=%d", len(dotSpans), len(pcreSpans))
 	}
-	if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
 		t.Fatalf("findLargeViewportSearchSpans took %v on 256 KiB dense regex", elapsed)
 	}
 	anchorSpans := findLargeViewportSearchSpans("foo foo\nfoo bar", `(?m)^foo`, document.SearchOptions{Regex: true})

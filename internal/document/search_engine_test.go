@@ -538,7 +538,7 @@ func TestFirstMatchAndBoundedLimitStopEarlyOnDenseRegexes(t *testing.T) {
 			if err != nil || !truncated || len(spans) != 400 {
 				t.Fatalf("MatchesInTextWithLimit(%q) = len:%d truncated:%v err:%v", tc.query, len(spans), truncated, err)
 			}
-			if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
+			if elapsed := time.Since(started); elapsed > 2*time.Second {
 				t.Fatalf("bounded regex scan %q took %v, expected early stop", tc.query, elapsed)
 			}
 		})

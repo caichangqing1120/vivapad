@@ -60,6 +60,11 @@ type largeView struct {
 	hitHasIdentity                                bool
 	windowFocus                                   largefile.Match
 	selectHit                                     bool
+	searchMarkValid                               bool
+	searchMarkValue                               string
+	searchMarkQuery                               string
+	searchMarkOptions                             document.SearchOptions
+	searchMarkSpans                               []text.Span
 }
 
 type largeEndJob struct {
@@ -465,7 +470,7 @@ func (state *model) paintLargePane(canvas *gfx.Canvas, bounds gfx.Rect, pane int
 		}
 	}
 	if state.searchOpen && doc == state.space.Current() && state.query.String() != "" {
-		if spans := findLargeViewportSearchSpans(view.value, state.query.String(), state.searchOptions); len(spans) > 0 {
+		if spans := view.cachedSearchSpans(state.query.String(), state.searchOptions); len(spans) > 0 {
 			col := palette.findMatch
 			if state.renderTheme == syntax.ClassicLight {
 				col = gfx.RGBA(245, 158, 11, 0.28)
@@ -473,7 +478,7 @@ func (state *model) paintLargePane(canvas *gfx.Canvas, bounds gfx.Rect, pane int
 			markLayers = append(markLayers, components.CodeEditorMarkLayer{Spans: spans, Color: col})
 		}
 	} else if state.incrementOpen && state.incrementHighlight && doc == state.space.Current() && state.incrementQuery.String() != "" {
-		if spans := findLargeViewportSearchSpans(view.value, state.incrementQuery.String(), document.SearchOptions{MatchCase: state.incrementMatchCase}); len(spans) > 0 {
+		if spans := view.cachedSearchSpans(state.incrementQuery.String(), document.SearchOptions{MatchCase: state.incrementMatchCase}); len(spans) > 0 {
 			col := palette.findMatch
 			if state.renderTheme == syntax.ClassicLight {
 				col = gfx.RGBA(245, 158, 11, 0.28)
@@ -700,12 +705,28 @@ func (state *model) paintLargeActionBanner(canvas *gfx.Canvas, bounds gfx.Rect, 
 	return gfx.Rect{X: bounds.X, Y: bounds.Y + barH, Width: bounds.Width, Height: max(1, bounds.Height-barH)}
 }
 
+func (view *largeView) cachedSearchSpans(query string, options document.SearchOptions) []text.Span {
+	if view == nil || view.value == "" || query == "" {
+		return nil
+	}
+	if view.searchMarkValid && view.searchMarkValue == view.value && view.searchMarkQuery == query && view.searchMarkOptions == options {
+		return view.searchMarkSpans
+	}
+	spans := findLargeViewportSearchSpans(view.value, query, options)
+	view.searchMarkValid = true
+	view.searchMarkValue = view.value
+	view.searchMarkQuery = query
+	view.searchMarkOptions = options
+	view.searchMarkSpans = spans
+	return spans
+}
+
 func findLargeViewportSearchSpans(value, query string, options document.SearchOptions) []text.Span {
 	if value == "" || query == "" || len(value) > 512<<10 {
 		return nil
 	}
 	const maxSpans = 400
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	spans, _, err := document.MatchesInTextWithLimit(ctx, value, query, options, maxSpans)
 	if err != nil {
