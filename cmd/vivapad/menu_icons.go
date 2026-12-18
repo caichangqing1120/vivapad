@@ -260,7 +260,7 @@ func menuCommandIcon(command string) (gfx.Icon, bool) {
 		return splitIcon, true
 	case compareMenu, compareClipboardCommand, compareSavedCommand, compareSplitCommand:
 		return diffIcon, true
-	case "Monitoring (tail -f)", markdownPreviewCommand:
+	case "Monitoring (tail -f)", markdownPreviewCommand, markdownPreviewOnlyCommand:
 		return eyeIcon, true
 	case "Always on Top":
 		return pinIcon, true

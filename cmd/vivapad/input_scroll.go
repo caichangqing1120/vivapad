@@ -203,8 +203,8 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.archiveExplorer.visible && state.activeDock() == "archive" && (event.Target == archivePanelID || event.Target.Scope() == archiveRowScope || event.Target.Scope() == archiveCheckScope) {
 		return state.scrollArchivePanel(event)
 	}
-	if state.markdownPreviewOpen && event.Target == markdownPreviewID {
-		return state.scrollMarkdownPreview(event)
+	if state.markdownPreviewOpen && (event.Target == markdownPreviewID || event.Target == markdownPreviewBarID || event.Target.Scope() == markdownLinkScope || event.Target.Scope() == markdownCodeCopyScope) {
+		return state.scrollMarkdownPreviewTo(state.markdownScrollY + event.StepYIn(36, state.markdownBody.Height))
 	}
 	if state.snippetsUI != nil && state.snippetsUI.open {
 		if state.snippetsUI.creating && (event.Target == snippetsBodyID || event.Target == snippetsBodyScrollID || event.Target == snippetsBodyHorizID) {

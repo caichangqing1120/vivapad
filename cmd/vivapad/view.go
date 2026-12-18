@@ -440,6 +440,10 @@ func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.paintTabOverflowPicker(canvas, size)
 	if state.usesNativeMenuBar() {
 		state.closeAllMenus()
+		// Tab clicks and numbered shortcuts can switch documents outside command().
+		if state.application != nil && state.markdownMenuEnabled != state.canShowMarkdownPreview(state.space.Current()) {
+			state.deferActionOnce(canvas, "markdown-preview-menu", state.syncNativeMenuBar)
+		}
 	} else {
 		if !state.fullscreen && !postIt {
 			state.paintOpenMenu(canvas, size)

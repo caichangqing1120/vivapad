@@ -131,6 +131,7 @@ var preferenceChinese = map[string]string{
 	"Fold Level": "按层级折叠", "Unfold Level": "按层级展开", "Document Map": "文档缩略图",
 	"Function List": "函数列表", "Document List": "文档列表",
 	outlinePanelCommand: "结构大纲面板", archiveExplorerCommand: "归档包浏览器", markdownPreviewCommand: "Markdown 实时预览",
+	markdownPreviewOnlyCommand:       "Markdown 仅预览",
 	"Synchronize Vertical Scrolling": "同步垂直滚动", "Synchronize Horizontal Scrolling": "同步水平滚动",
 	stickyScrollCommand:  "粘性吸顶上下文",
 	fontLigaturesCommand: "编程字体连字",

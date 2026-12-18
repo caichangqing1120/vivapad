@@ -395,6 +395,14 @@ func paneForTarget(target gfx.ID) int {
 }
 
 func (state *model) splitKey(event gfx.KeyEvent, width float32) gfx.EventResult {
+	if event.Target == markdownSplitterID {
+		ratio, handled := state.markdownSplitter(nil).FractionForKey(event.Key)
+		if handled && !event.Release {
+			state.markdownSplit.ratio = ratio
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+		return gfx.EventResult{Handled: handled}
+	}
 	if !state.splitEnabled || event.Target != splitterID {
 		return gfx.EventResult{}
 	}

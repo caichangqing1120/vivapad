@@ -13,6 +13,7 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 		if event.Kind == gfx.PointerExit && !event.Captured {
 			state.overviewRulerDragging = false
 		}
+		state.markdownSplit.dragging = false
 	}
 	if state.overlayModal() {
 		return gfx.EventResult{}
@@ -55,6 +56,9 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 	}
 	if event.Kind == gfx.PointerDown {
 		state.pointerCompositionAway(event.Target)
+	}
+	if event.Target == markdownPreviewBarID && state.shouldShowMarkdownPreview(state.space.Current()) {
+		return state.markdownScrollbarPointer(event)
 	}
 	if result, handled := state.handleCSVColResizePointer(event); handled {
 		return result
@@ -168,21 +172,6 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 		state.resultResizing = false
 		state.persistLayoutSizes()
 		return gfx.EventResult{Handled: true, Repaint: true}
-	}
-	if state.markdownSplitDragging {
-		if event.Kind == gfx.PointerMove && state.markdownSplitBounds.Width > 0 {
-			ratio := (event.X - state.markdownSplitBounds.X) / state.markdownSplitBounds.Width
-			state.markdownSplitRatio = min(0.75, max(0.25, ratio))
-			return gfx.EventResult{Handled: true, Repaint: true}
-		}
-		if event.Kind == gfx.PointerUp {
-			state.markdownSplitDragging = false
-			return gfx.EventResult{Handled: true}
-		}
-	}
-	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary && event.Target == markdownSplitterID {
-		state.markdownSplitDragging = true
-		return gfx.EventResult{Handled: true}
 	}
 	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary && event.Target == resultsSplitterID {
 		state.resultResizing = true
@@ -352,6 +341,9 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 				return gfx.EventResult{Handled: true, Repaint: true, Focus: event.Target}
 			}
 		}
+	}
+	if event.Target == markdownSplitterID {
+		return state.markdownSplitPointer(event)
 	}
 	if state.splitEnabled {
 		if event.Kind == gfx.PointerDown && event.Target == splitterID {

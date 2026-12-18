@@ -206,43 +206,45 @@ func (state *model) paintMarkdownHeaderControls(canvas *gfx.Canvas, header gfx.R
 	}
 	canvas.DrawIcon(closeIcon, closeBtn.Inset(gfx.All(3)), palette.muted)
 	if hitButton(canvas, markdownPreviewCloseID, closeBtn, state.tr("Close Markdown preview", "关闭 Markdown 预览")) {
-		state.markdownPreviewOpen = false
-		return header.X
+		canvas.AfterPaint(func() { state.command(markdownPreviewCommand) })
 	}
 
-	exportLabel := state.tr("HTML", "导出 HTML")
-	exportW := max(44, canvas.TextWidthWeight(exportLabel, 10, gfx.WeightMedium)+12)
-	exportBtn := gfx.Rect{X: closeBtn.X - 6 - exportW, Y: header.Y + 4, Width: exportW, Height: 18}
-	if exportBtn.X > header.X+76 {
-		exportBg := surface.segTrack
-		if canvas.Hovered() == markdownExportHTMLID {
-			exportBg = palette.hover
+	// Lay out from the right so the mode switch stays reachable in a narrow pane.
+	right := closeBtn.X - 6
+	button := func(id gfx.ID, label, hint string, active bool) bool {
+		width := max(36, canvas.TextWidthWeight(label, 10, gfx.WeightMedium)+12)
+		if right-width < header.X+6 {
+			return false
 		}
-		canvas.RoundedBorder(exportBtn, 4, 1, palette.border, exportBg)
-		canvas.LabelCenter(exportLabel, exportBtn, gfx.TextStyle{Size: 10, Weight: gfx.WeightMedium, Color: palette.text})
-		if hitButton(canvas, markdownExportHTMLID, exportBtn, state.tr("Export Markdown to HTML", "导出为独立 HTML 文件")) {
-			canvas.AfterPaint(state.exportMarkdownHTML)
+		bounds := gfx.Rect{X: right - width, Y: closeBtn.Y, Width: width, Height: closeBtn.Height}
+		right = bounds.X - 6
+		bg, border, ink := surface.segTrack, palette.border, palette.text
+		if active {
+			bg, border, ink = surface.accentSoft, surface.accentBorder, surface.accent
+		} else if canvas.Hovered() == id {
+			bg = palette.hover
 		}
+		if canvas.FocusVisible() == id {
+			border = palette.accent
+		}
+		canvas.RoundedBorder(bounds, 4, 1, border, bg)
+		canvas.LabelCenter(label, bounds, gfx.TextStyle{Size: 10, Weight: gfx.WeightMedium, Color: ink})
+		return hitButton(canvas, id, bounds, hint)
 	}
 
-	syncLabel := state.tr("Sync", "同步")
-	syncW := max(36, canvas.TextWidthWeight(syncLabel, 10, gfx.WeightMedium)+12)
-	syncBtn := gfx.Rect{X: exportBtn.X - 6 - syncW, Y: header.Y + 4, Width: syncW, Height: 18}
-	if syncBtn.X > header.X+64 {
-		syncEnabled := state.markdownSyncEnabled()
-		syncBg, syncBorder, syncInk := surface.segTrack, palette.border, palette.muted
-		if syncEnabled {
-			syncBg, syncBorder, syncInk = surface.accentSoft, surface.accentBorder, surface.accent
-		} else if canvas.Hovered() == markdownSyncBtnID {
-			syncBg = palette.hover
-		}
-		canvas.RoundedBorder(syncBtn, 4, 1, syncBorder, syncBg)
-		canvas.LabelCenter(syncLabel, syncBtn, gfx.TextStyle{Size: 10, Weight: gfx.WeightMedium, Color: syncInk})
-		if hitButton(canvas, markdownSyncBtnID, syncBtn, state.tr("Toggle scroll sync", "切换编辑与预览同步滚动")) {
-			state.markdownSync.syncDisabled = !state.markdownSync.syncDisabled
-			state.invalidator.Invalidate()
-		}
-		return syncBtn.X - 6
+	mode := state.tr("Preview Only", "仅预览")
+	if state.markdownPreviewOnly {
+		mode = state.tr("Split", "分栏")
 	}
-	return exportBtn.X - 6
+	if button(markdownPreviewOnlyID, mode, mode, false) {
+		canvas.AfterPaint(func() { state.command(markdownPreviewOnlyCommand) })
+	}
+	if button(markdownExportHTMLID, state.tr("HTML", "导出 HTML"), state.tr("Export Markdown to HTML", "导出为独立 HTML 文件"), false) {
+		canvas.AfterPaint(state.exportMarkdownHTML)
+	}
+	if !state.markdownPreviewOnly && button(markdownSyncBtnID, state.tr("Sync", "同步"), state.tr("Toggle scroll sync", "切换编辑与预览同步滚动"), state.markdownSyncEnabled()) {
+		state.markdownSync.syncDisabled = !state.markdownSync.syncDisabled
+		state.invalidator.Invalidate()
+	}
+	return right
 }
