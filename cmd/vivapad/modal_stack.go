@@ -866,8 +866,22 @@ func init() {
 				return s.tr("Finish or cancel Move to Recycle Bin before closing", "请先完成或取消移到回收站确认后再关闭")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape && !event.Release {
+				if event.Key == gfx.KeyTab {
+					return gfx.EventResult{}, true
+				}
+				if event.Release {
+					return gfx.EventResult{Handled: true}, true
+				}
+				switch event.Key {
+				case gfx.KeyEscape:
 					s.dismissTrash()
+					return gfx.EventResult{Handled: true, Repaint: true}, true
+				case gfx.KeyEnter:
+					if event.Target == trashCancelID {
+						s.dismissTrash()
+					} else {
+						s.confirmTrash()
+					}
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				}
 				return gfx.EventResult{Handled: true}, true
@@ -885,8 +899,25 @@ func init() {
 				return s.tr("Finish or cancel Replace in Files before closing", "请先完成或取消多文件替换后再关闭")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape && !event.Release {
+				if event.Key == gfx.KeyTab {
+					return gfx.EventResult{}, true
+				}
+				if event.Release {
+					return gfx.EventResult{Handled: true}, true
+				}
+				switch event.Key {
+				case gfx.KeyEscape:
 					s.cancelReplacePreview()
+					return gfx.EventResult{Handled: true, Repaint: true}, true
+				case gfx.KeyEnter:
+					if s.filesApplying {
+						return gfx.EventResult{Handled: true}, true
+					}
+					if event.Target == replaceCancelID {
+						s.cancelReplacePreview()
+					} else if s.replacePlan != nil && s.selectedReplaceFileCount() > 0 {
+						s.startReplaceApply()
+					}
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				}
 				return gfx.EventResult{Handled: true}, true
@@ -904,8 +935,24 @@ func init() {
 				return s.tr("Finish or cancel large file replacement before closing", "请先完成或取消大文件替换后再关闭")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape && !event.Release {
+				if event.Key == gfx.KeyTab {
+					return gfx.EventResult{}, true
+				}
+				if event.Release {
+					return gfx.EventResult{Handled: true}, true
+				}
+				switch event.Key {
+				case gfx.KeyEscape:
 					s.cancelLargeReplace()
+					return gfx.EventResult{Handled: true, Repaint: true}, true
+				case gfx.KeyEnter:
+					if s.largeReplace != nil && !s.largeReplace.applying {
+						if event.Target == largeReplaceCancelID {
+							s.cancelLargeReplace()
+						} else {
+							s.startLargeReplaceApply()
+						}
+					}
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				}
 				return gfx.EventResult{Handled: true}, true
@@ -923,8 +970,25 @@ func init() {
 				return s.tr("Finish or cancel saving changes before closing", "请先完成或取消保存确认后再关闭")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape && !event.Release {
+				if event.Key == gfx.KeyTab {
+					return gfx.EventResult{}, true
+				}
+				if event.Release {
+					return gfx.EventResult{Handled: true}, true
+				}
+				switch event.Key {
+				case gfx.KeyEscape:
 					s.cancelClose()
+					return gfx.EventResult{Handled: true, Repaint: true}, true
+				case gfx.KeyEnter:
+					switch event.Target {
+					case cancelCloseID:
+						s.cancelClose()
+					case discardID:
+						s.finishClose(true)
+					default:
+						s.finishClose(false)
+					}
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				}
 				return gfx.EventResult{Handled: true}, true
@@ -942,8 +1006,25 @@ func init() {
 				return s.tr("Finish or cancel Reload from Disk before closing", "请先完成或取消从磁盘重新加载后再关闭")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape && !event.Release {
+				if event.Key == gfx.KeyTab {
+					return gfx.EventResult{}, true
+				}
+				if event.Release {
+					return gfx.EventResult{Handled: true}, true
+				}
+				switch event.Key {
+				case gfx.KeyEscape:
 					s.cancelReload()
+					return gfx.EventResult{Handled: true, Repaint: true}, true
+				case gfx.KeyEnter:
+					if event.Target == reloadCancelID {
+						s.cancelReload()
+					} else {
+						index := s.pendingReload
+						s.pendingReload = -1
+						s.reloadDocument(index, true)
+						s.requestEditorCommandFocus()
+					}
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				}
 				return gfx.EventResult{Handled: true}, true

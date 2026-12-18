@@ -241,27 +241,33 @@ func (state *model) consumeLargeReplace() {
 	}
 }
 
+var largeReplaceHeaderCloseID = tree.ID(page, "large-replace-header-close")
+
 func (state *model) paintLargeReplaceConfirm(canvas *gfx.Canvas, size gfx.Size) {
 	request := state.largeReplace
 	if request == nil || !state.largeReplaceConfirmOpen {
 		return
 	}
 	palette := state.palette()
-	canvas.SetEscapeTarget(largeReplaceCancelID)
-	canvas.PushLayer(7)
-	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, gfx.RGBA(0, 0, 0, 0.25))
-	canvas.HitWithOptions(largeReplaceBackdrop, gfx.Rect{Width: size.Width, Height: size.Height},
-		state.tr("Large file replacement confirmation", "大文件替换确认"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
-	canvas.PushLayer(8)
 	width, height := min(float32(510), size.Width-32), float32(308)
-	x, y := (size.Width-width)/2, (size.Height-height)/2
-	state.paintDialogSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: height})
 	verb := state.tr("Replace all in", "全部替换")
 	if request.one {
 		verb = state.tr("Replace match in", "替换一处匹配")
 	}
-	title := canvas.FitLine(fmt.Sprintf("%s %s?", verb, filepath.Base(request.doc.Path)), 15, gfx.WeightRegular, width-40)
-	state.interfaceLabel(canvas, title, gfx.Rect{X: x + 20, Y: y + 18, Width: width - 40, Height: 30}, palette.text, 15)
+	shell, closeShell, closed := state.beginModalShell(canvas, size, modalShellSpec{
+		EscapeID:      largeReplaceCancelID,
+		HeaderCloseID: largeReplaceHeaderCloseID,
+		BackdropLabel: state.tr("Large file replacement confirmation", "大文件替换确认"),
+		Title:         fmt.Sprintf("%s %s?", verb, filepath.Base(request.doc.Path)),
+		Width:         width,
+		Height:        height,
+		OnClose:       state.cancelLargeReplace,
+	})
+	if closed {
+		return
+	}
+	defer closeShell()
+	x, y := shell.X, shell.Y
 	preview := canvas.FitLine(request.query+" -> "+request.replacement, 12, gfx.WeightRegular, width-40)
 	state.interfaceLabel(canvas, preview, gfx.Rect{X: x + 20, Y: y + 53, Width: width - 40, Height: 26}, palette.text, 12)
 	warning := state.tr("Changes are written directly to disk and cannot be undone.", "修改将直接写入磁盘，无法撤销。")
@@ -276,19 +282,18 @@ func (state *model) paintLargeReplaceConfirm(canvas *gfx.Canvas, size gfx.Size) 
 		message := state.tr("Writing replacement...", "正在写入替换结果…")
 		state.interfaceLabel(canvas, message, gfx.Rect{X: x + 20, Y: y + 211, Width: width - 40, Height: 24}, palette.muted, 12)
 	}
-	button := func(id gfx.ID, label string, bounds gfx.Rect) bool {
-		canvas.Border(bounds, 1, palette.border, palette.toolbar)
-		canvas.LabelCenter(label, bounds, gfx.TextStyle{Size: 12, Color: palette.text})
-		return hitButton(canvas, id, bounds, label)
+	cancelLabel := state.tr("Cancel", "取消")
+	replaceLabel := state.tr("Replace", "替换")
+	cancelW := max(float32(84), state.settingsButtonWidth(canvas, cancelLabel))
+	replaceW := max(float32(84), state.settingsButtonWidth(canvas, replaceLabel))
+	replaceX := x + width - 20 - replaceW
+	cancelX := replaceX - 8 - cancelW
+	if state.paintDialogButton(canvas, largeReplaceCancelID, gfx.Rect{X: cancelX, Y: y + height - 48, Width: cancelW, Height: 30}, cancelLabel, false, false) {
+		state.cancelLargeReplace()
 	}
 	if !request.applying {
-		if button(largeReplaceConfirmID, state.tr("Replace", "替换"), gfx.Rect{X: x + width - 204, Y: y + height - 48, Width: 86, Height: 30}) {
+		if state.paintDialogButton(canvas, largeReplaceConfirmID, gfx.Rect{X: replaceX, Y: y + height - 48, Width: replaceW, Height: 30}, replaceLabel, true, false) {
 			state.startLargeReplaceApply()
 		}
 	}
-	if button(largeReplaceCancelID, state.tr("Cancel", "取消"), gfx.Rect{X: x + width - 106, Y: y + height - 48, Width: 86, Height: 30}) {
-		state.cancelLargeReplace()
-	}
-	canvas.PopLayer()
-	canvas.PopLayer()
 }

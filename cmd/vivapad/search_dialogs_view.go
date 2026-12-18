@@ -478,6 +478,19 @@ func (state *model) paintFilesDialog(canvas *gfx.Canvas, size gfx.Size) {
 	canvas.PopLayer()
 }
 
+func (state *model) selectedReplaceFileCount() int {
+	if state.replacePlan == nil {
+		return 0
+	}
+	count := 0
+	for _, ch := range state.replacePlan.Changes {
+		if state.replaceExcluded == nil || !state.replaceExcluded[ch.Path] {
+			count++
+		}
+	}
+	return count
+}
+
 func (state *model) paintReplaceConfirm(canvas *gfx.Canvas, size gfx.Size) {
 	palette := state.palette()
 	plan := state.replacePlan

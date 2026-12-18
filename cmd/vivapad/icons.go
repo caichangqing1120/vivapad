@@ -63,6 +63,11 @@ var (
 	checkIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
 		gfx.MoveTo(4, 12), gfx.LineTo(10, 18), gfx.LineTo(20, 6),
 	}}
+	warningIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(12, 3.5), gfx.LineTo(21, 19.5), gfx.LineTo(3, 19.5), gfx.ClosePath(),
+		gfx.MoveTo(12, 9.5), gfx.LineTo(12, 14),
+		gfx.MoveTo(12, 16.8), gfx.LineTo(12, 17.2),
+	}}
 	plusIcon = gfx.Icon{ViewBox: 24, Stroke: 2, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
 		gfx.MoveTo(12, 5), gfx.LineTo(12, 19),
 		gfx.MoveTo(5, 12), gfx.LineTo(19, 12),

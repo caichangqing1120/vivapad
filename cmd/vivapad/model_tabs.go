@@ -49,6 +49,9 @@ func (state *model) releaseDocument(doc *document.Document) {
 	if state.largeCopy != nil && state.largeCopy.doc == doc {
 		state.cancelLargeCopy()
 	}
+	if state.largeExtract != nil && state.largeExtract.doc == doc {
+		state.cancelLargeExtract()
+	}
 	if err := state.removeOverlayJournal(doc); err != nil {
 		state.notice = err.Error()
 	}

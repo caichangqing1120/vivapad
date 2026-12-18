@@ -6,25 +6,144 @@ import (
 	"strings"
 
 	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/text"
 	"vivapad/internal/document"
 	"vivapad/internal/session"
 	"vivapad/internal/syntax"
 )
 
 type foldCache struct {
-	value   string
-	mode    string
-	regions []syntax.FoldRegion
+	value      string
+	mode       string
+	editor     *text.Editor
+	lineCursor uint64
+	regions    []syntax.FoldRegion
+}
+
+func migrateFoldedHeaders(folded map[int]bool, oldRegions []syntax.FoldRegion, edits []text.LineEdit, complete bool, prevLen int) map[int]bool {
+	if len(folded) == 0 || !complete {
+		return nil
+	}
+	if len(edits) == 0 {
+		out := make(map[int]bool, len(folded))
+		for h, on := range folded {
+			if on {
+				out[h] = true
+			}
+		}
+		return out
+	}
+	lastByHeader := make(map[int]int, len(oldRegions))
+	for _, r := range oldRegions {
+		lastByHeader[r.Header] = r.LastLine
+	}
+	type trackedFold struct {
+		header   int
+		lastLine int
+	}
+	active := make([]trackedFold, 0, len(folded))
+	for h, on := range folded {
+		if !on {
+			continue
+		}
+		last, ok := lastByHeader[h]
+		if !ok || last < h {
+			last = h
+		}
+		active = append(active, trackedFold{header: h, lastLine: last})
+	}
+	length := prevLen
+	for _, edit := range edits {
+		if edit.Removed > 0 && edit.Start == 0 && edit.Removed == length {
+			return nil
+		}
+		editFirst := edit.Line
+		editLast := edit.Line + edit.RemovedLines
+		delta := edit.InsertedLines - edit.RemovedLines
+		next := active[:0]
+		for _, f := range active {
+			switch {
+			case editLast < f.header || (editFirst == f.header && edit.AtLineStart && edit.Removed == 0 && edit.InsertedLines > 0):
+				f.header += delta
+				f.lastLine += delta
+				if f.header >= 0 && f.lastLine >= f.header {
+					next = append(next, f)
+				}
+			case editFirst > f.lastLine || (editFirst == f.lastLine && !edit.AtLineStart && edit.Removed == 0 && edit.InsertedLines > 0):
+				next = append(next, f)
+			default:
+				// Edit touched the fold header, body, or closing boundary; unfold this block safely.
+			}
+		}
+		active = next
+		length += edit.Inserted - edit.Removed
+		if len(active) == 0 {
+			return nil
+		}
+	}
+	out := make(map[int]bool, len(active))
+	for _, f := range active {
+		out[f.header] = true
+	}
+	return out
+}
+
+func intersectFoldedWithRegions(folded map[int]bool, regions []syntax.FoldRegion) map[int]bool {
+	if len(folded) == 0 || len(regions) == 0 {
+		return nil
+	}
+	valid := make(map[int]bool, len(regions))
+	for _, r := range regions {
+		if folded[r.Header] {
+			valid[r.Header] = true
+		}
+	}
+	if len(valid) == 0 {
+		return nil
+	}
+	return valid
 }
 
 func (state *model) foldRegions(doc *document.Document) []syntax.FoldRegion {
 	value, mode := state.cachedDocText(doc), state.languageFor(doc)
-	if cached, ok := state.foldCache[doc]; ok && cached.value == value && cached.mode == mode {
+	cached, ok := state.foldCache[doc]
+	if ok && cached.value == value && cached.mode == mode {
 		return cached.regions
 	}
-	delete(state.folded, doc)
 	regions := syntax.FoldRegions(mode, value)
-	state.foldCache[doc] = foldCache{value: value, mode: mode, regions: regions}
+	var lineCursor uint64
+	if doc != nil && doc.Editor != nil {
+		if ok && cached.mode == mode && cached.editor == doc.Editor && len(state.folded[doc]) > 0 {
+			edits, next, complete := doc.Editor.LineEditsSince(cached.lineCursor, nil)
+			lineCursor = next
+			migrated := migrateFoldedHeaders(state.folded[doc], cached.regions, edits, complete, len(cached.value))
+			migrated = intersectFoldedWithRegions(migrated, regions)
+			if len(migrated) == 0 {
+				delete(state.folded, doc)
+			} else {
+				state.folded[doc] = migrated
+			}
+		} else {
+			if ok && cached.mode != mode {
+				delete(state.folded, doc)
+			} else if len(state.folded[doc]) > 0 {
+				kept := intersectFoldedWithRegions(state.folded[doc], regions)
+				if len(kept) == 0 {
+					delete(state.folded, doc)
+				} else {
+					state.folded[doc] = kept
+				}
+			}
+			lineCursor = doc.Editor.TrackLineEdits()
+		}
+	} else {
+		delete(state.folded, doc)
+	}
+	var ed *text.Editor
+	if doc != nil {
+		ed = doc.Editor
+	}
+	state.foldCache[doc] = foldCache{value: value, mode: mode, editor: ed, lineCursor: lineCursor, regions: regions}
 	return regions
 }
 
@@ -32,25 +151,13 @@ func (state *model) foldRanges(doc *document.Document) []components.CodeEditorFo
 	if len(state.folded[doc]) == 0 {
 		return nil
 	}
-	value, mode := state.cachedDocText(doc), state.languageFor(doc)
-	if cached, ok := state.foldCache[doc]; ok {
-		if cached.value != value || cached.mode != mode {
-			delete(state.folded, doc)
-			return nil
-		}
-		var ranges []components.CodeEditorFoldRange
-		lastEnd := -1
-		for _, region := range cached.regions {
-			if state.folded[doc][region.Header] && region.Header > lastEnd {
-				ranges = append(ranges, components.CodeEditorFoldRange{Header: region.Header, LastLine: region.LastLine})
-				lastEnd = region.LastLine
-			}
-		}
-		return ranges
+	regions := state.foldRegions(doc)
+	if len(state.folded[doc]) == 0 {
+		return nil
 	}
 	var ranges []components.CodeEditorFoldRange
 	lastEnd := -1
-	for _, region := range state.foldRegions(doc) {
+	for _, region := range regions {
 		if state.folded[doc][region.Header] && region.Header > lastEnd {
 			ranges = append(ranges, components.CodeEditorFoldRange{Header: region.Header, LastLine: region.LastLine})
 			lastEnd = region.LastLine
@@ -63,22 +170,12 @@ func (state *model) foldHeaders(doc *document.Document) []int {
 	if len(state.folded[doc]) == 0 {
 		return nil
 	}
-	value, mode := state.cachedDocText(doc), state.languageFor(doc)
-	if cached, ok := state.foldCache[doc]; ok {
-		if cached.value != value || cached.mode != mode {
-			delete(state.folded, doc)
-			return nil
-		}
-		var headers []int
-		for _, region := range cached.regions {
-			if state.folded[doc][region.Header] {
-				headers = append(headers, region.Header)
-			}
-		}
-		return headers
+	regions := state.foldRegions(doc)
+	if len(state.folded[doc]) == 0 {
+		return nil
 	}
 	var headers []int
-	for _, region := range state.foldRegions(doc) {
+	for _, region := range regions {
 		if state.folded[doc][region.Header] {
 			headers = append(headers, region.Header)
 		}

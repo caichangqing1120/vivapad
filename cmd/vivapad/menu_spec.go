@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 
 	"vivapad/internal/shortcuts"
 )
@@ -372,11 +373,37 @@ func (state *model) buildUnifiedMenuSpec(target menuTarget) menuBarSpec {
 		foldItems = append(foldItems, prefItem("Unfold Level "+strconv.Itoa(level)))
 	}
 
-	// Theme submenu
-	themeItems := make([]menuSpecItem, 0, len(themeOptions))
+	// Theme submenu (unified across macOS native menu and in-window menu)
+	portableThemes := state.allPortableThemes()
+	themeItems := make([]menuSpecItem, 0, len(themeOptions)+len(portableThemes)+3)
 	for _, option := range themeOptions {
-		themeItems = append(themeItems, action(option.command(), state.preferenceText(option.label), state.themeChoice.Normalized() == option.choice))
+		checked := state.activeCustomTheme == nil && state.themeChoice.Normalized() == option.choice
+		themeItems = append(themeItems, action(option.command(), state.preferenceText(option.label), checked))
 	}
+	if len(portableThemes) > 0 {
+		themeItems = append(themeItems, sep())
+		for _, th := range portableThemes {
+			name := th.Name
+			checked := state.activeCustomTheme != nil && strings.EqualFold(state.activeCustomTheme.Name, name)
+			themeItems = append(themeItems, menuSpecItem{
+				Kind:    menuItemAction,
+				Command: "Theme: " + name,
+				Label:   name,
+				Checked: checked,
+				OnSelect: func() {
+					state.applyPortableThemeByName(name)
+				},
+			})
+		}
+	}
+	themeItems = append(themeItems, sep(), menuSpecItem{
+		Kind:    menuItemAction,
+		Command: importVSCodeThemeCommand,
+		Label:   state.preferenceText(importVSCodeThemeCommand),
+		OnSelect: func() {
+			state.requestImportVSCodeTheme()
+		},
+	})
 
 	// Language submenu
 	langs := state.availableLanguageCommands()

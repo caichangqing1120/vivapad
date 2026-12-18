@@ -448,47 +448,58 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 	state.paintSmartOverlays(canvas, bounds, pane, doc, value)
 }
 
+var closeHeaderCloseID = tree.ID(page, "close-header-close")
+
 func (state *model) paintCloseDialog(canvas *gfx.Canvas, size gfx.Size) {
 	palette := state.palette()
 	if state.pendingClose >= len(state.space.Documents) {
 		state.pendingClose = -1
 		return
 	}
-	canvas.PushLayer(3)
-	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, gfx.RGBA(0, 0, 0, 0.25))
-	canvas.HitWithOptions(dialogBackdropID, gfx.Rect{Width: size.Width, Height: size.Height}, state.preferenceText("Save changes dialog"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
-	canvas.PushLayer(4)
-	width := float32(388)
-	x, y := (size.Width-width)/2, (size.Height-158)/2
-	state.paintDialogSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: 158})
-	closeTitle := fmt.Sprintf(state.tr("Save changes to %s?", "保存对 %s 的修改？"), state.localizedUntitledName(state.space.Documents[state.pendingClose]))
-	closeTitle = canvas.FitLine(closeTitle, state.interfaceSize(15), gfx.WeightRegular, width-40)
-	state.interfaceLabel(canvas, closeTitle, gfx.Rect{X: x + 20, Y: y + 18, Width: width - 40, Height: 30}, palette.text, 15)
-	state.interfaceLabel(canvas, state.tr("Your changes will be lost if you discard them.", "放弃后，未保存的修改将丢失。"), gfx.Rect{X: x + 20, Y: y + 56, Width: width - 40, Height: 25}, palette.muted, 12)
-	buttons := []struct {
-		id    gfx.ID
-		label string
-		x     float32
-	}{
-		{saveCloseID, state.tr("Save", "保存"), x + 75}, {discardID, state.tr("Discard", "放弃"), x + 159}, {cancelCloseID, state.tr("Cancel", "取消"), x + 270},
+	doc := state.space.Documents[state.pendingClose]
+	width := min(float32(430), size.Width-32)
+	height := float32(168)
+	closeTitle := fmt.Sprintf(state.tr("Save changes to %s?", "保存对 %s 的修改？"), state.localizedUntitledName(doc))
+	shell, closeShell, closed := state.beginModalShell(canvas, size, modalShellSpec{
+		EscapeID:      cancelCloseID,
+		HeaderCloseID: closeHeaderCloseID,
+		BackdropLabel: state.preferenceText("Save changes dialog"),
+		Title:         closeTitle,
+		Width:         width,
+		Height:        height,
+		OnClose:       state.cancelClose,
+	})
+	if closed {
+		return
 	}
-	for _, button := range buttons {
-		bounds := gfx.Rect{X: button.x, Y: y + 105, Width: 80, Height: 30}
-		canvas.Border(bounds, 1, palette.border, palette.toolbar)
-		canvas.LabelCenter(button.label, bounds, gfx.TextStyle{Size: 12, Color: palette.text})
-		if hitButton(canvas, button.id, bounds, button.label) {
-			switch button.id {
-			case saveCloseID:
-				canvas.AfterPaint(func() { state.finishClose(false) })
-			case discardID:
-				state.finishClose(true)
-			case cancelCloseID:
-				state.cancelClose()
-			}
-		}
+	defer closeShell()
+	x, y := shell.X, shell.Y
+	bodyText := state.tr("Your unsaved changes to this file will be lost if you discard them.", "放弃后，对该文件未保存的修改将丢失。")
+	if doc.Path == "" {
+		bodyText = state.tr("Discarding moves this draft to Closed Drafts Trash (kept for 7 days).", "放弃后，该草稿将移入已关闭草稿箱（保留 7 天，可随时恢复）。")
 	}
-	canvas.PopLayer()
-	canvas.PopLayer()
+	for i, line := range canvas.WrapLines(nil, bodyText, state.interfaceSize(12), gfx.WeightRegular, width-40, 2) {
+		state.interfaceLabel(canvas, line, gfx.Rect{X: x + 20, Y: y + 54 + float32(i)*19, Width: width - 40, Height: 20}, palette.muted, 12)
+	}
+	btnY := y + height - 46
+	cancelLabel := state.tr("Cancel", "取消")
+	discardLabel := state.tr("Discard", "放弃")
+	saveLabel := state.tr("Save", "保存")
+	cancelW := max(float32(76), state.settingsButtonWidth(canvas, cancelLabel))
+	discardW := max(float32(76), state.settingsButtonWidth(canvas, discardLabel))
+	saveW := max(float32(76), state.settingsButtonWidth(canvas, saveLabel))
+	saveX := x + width - 20 - saveW
+	discardX := saveX - 8 - discardW
+	cancelX := discardX - 8 - cancelW
+	if state.paintDialogButton(canvas, cancelCloseID, gfx.Rect{X: cancelX, Y: btnY, Width: cancelW, Height: 30}, cancelLabel, false, false) {
+		state.cancelClose()
+	}
+	if state.paintDialogButton(canvas, discardID, gfx.Rect{X: discardX, Y: btnY, Width: discardW, Height: 30}, discardLabel, false, false) {
+		state.finishClose(true)
+	}
+	if state.paintDialogButton(canvas, saveCloseID, gfx.Rect{X: saveX, Y: btnY, Width: saveW, Height: 30}, saveLabel, true, false) {
+		canvas.AfterPaint(func() { state.finishClose(false) })
+	}
 }
 
 // provisionalFoldRanges renders the fold geometry a live preedit has not

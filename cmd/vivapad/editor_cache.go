@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	"vivapad/internal/crashguard"
 	"vivapad/internal/document"
 	"vivapad/internal/syntax"
@@ -37,17 +38,22 @@ type docTextCacheEntry struct {
 const asyncFoldDebounce = 120 * time.Millisecond
 
 type asyncFoldEntry struct {
-	mu       sync.Mutex
-	doneRev  uint64
-	doneMode string
-	hasDone  bool
-	wantRev  uint64
-	wantMode string
-	wantText string
-	hasWant  bool
-	running  bool
-	closed   bool
-	regions  []syntax.FoldRegion
+	mu           sync.Mutex
+	doneRev      uint64
+	doneMode     string
+	hasDone      bool
+	wantRev      uint64
+	wantMode     string
+	wantText     string
+	hasWant      bool
+	running      bool
+	closed       bool
+	regions      []syntax.FoldRegion
+	foldEditor   *text.Editor
+	foldCursor   uint64
+	foldPrevLen  int
+	foldPrevMode string
+	foldTracked  bool
 }
 
 // cachedDocText returns doc.Editor.String() cached by doc.Editor.TrackEdits()
@@ -93,12 +99,49 @@ func (state *model) asyncFoldRegions(doc *document.Document, mode, value string)
 		state.asyncFoldCache[doc] = entry
 	}
 	entry.mu.Lock()
+	existing := entry.regions
+	if doc != nil && doc.Editor != nil {
+		if entry.foldTracked && entry.foldEditor == doc.Editor && entry.foldPrevMode == mode {
+			if len(state.folded[doc]) > 0 {
+				edits, next, complete := doc.Editor.LineEditsSince(entry.foldCursor, nil)
+				entry.foldCursor = next
+				if len(edits) > 0 || !complete {
+					migrated := migrateFoldedHeaders(state.folded[doc], existing, edits, complete, entry.foldPrevLen)
+					if len(migrated) == 0 {
+						delete(state.folded, doc)
+					} else {
+						state.folded[doc] = migrated
+					}
+				}
+				entry.foldPrevLen = len(value)
+			} else {
+				entry.foldCursor = doc.Editor.TrackLineEdits()
+				entry.foldPrevLen = len(value)
+			}
+		} else {
+			if entry.foldTracked && entry.foldPrevMode != mode {
+				delete(state.folded, doc)
+			}
+			entry.foldEditor = doc.Editor
+			entry.foldCursor = doc.Editor.TrackLineEdits()
+			entry.foldPrevLen = len(value)
+			entry.foldPrevMode = mode
+			entry.foldTracked = true
+		}
+	}
 	if entry.hasDone && entry.doneRev == rev && entry.doneMode == mode {
 		regions := entry.regions
+		if len(state.folded[doc]) > 0 {
+			kept := intersectFoldedWithRegions(state.folded[doc], regions)
+			if len(kept) == 0 {
+				delete(state.folded, doc)
+			} else {
+				state.folded[doc] = kept
+			}
+		}
 		entry.mu.Unlock()
 		return regions
 	}
-	existing := entry.regions
 	if !entry.hasWant || entry.wantRev != rev || entry.wantMode != mode {
 		entry.wantRev = rev
 		entry.wantMode = mode

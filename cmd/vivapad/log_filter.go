@@ -29,8 +29,10 @@ var (
 	logFilterCloseID     = tree.ID(page, "log-filter-close")
 	logJSONCopyID        = tree.ID(page, "log-jsonl-copy")
 	logJSONTabID         = tree.ID(page, "log-jsonl-tab")
-	logFilterPresetScope = tree.Sub(page, tree.Name("log-filter-presets"))
-	logFilterRowScope    = tree.Sub(page, tree.Name("log-filter-rows"))
+	logFilterPresetScope      = tree.Sub(page, tree.Name("log-filter-presets"))
+	logFilterRowScope         = tree.Sub(page, tree.Name("log-filter-rows"))
+	logFilterRuleSetBtnID     = tree.ID(page, "log-filter-ruleset-btn")
+	logFilterRuleSetDismissID = tree.ID(page, "log-filter-ruleset-dismiss")
 )
 
 var logFilterPresets = [...]struct {
@@ -71,11 +73,12 @@ type logFilterState struct {
 	errText   string
 	result    logfilter.Result
 	source    documentSnapshot
-	offset    int
-	selected  int
-	visible   int
-	focusPend bool
-	job       *logFilterJob
+	offset          int
+	selected        int
+	visible         int
+	focusPend       bool
+	ruleSetMenuOpen bool
+	job             *logFilterJob
 }
 
 func (state *model) ensureLogFilter() *logFilterState {
@@ -140,6 +143,7 @@ func (state *model) closeLogFilter() {
 	state.cancelLogFilterJob()
 	state.logFilter.open = false
 	state.logFilter.focusPend = false
+	state.logFilter.ruleSetMenuOpen = false
 	state.requestEditorCommandFocus()
 	state.invalidator.Invalidate()
 }
@@ -521,7 +525,50 @@ func (state *model) paintLogFilterPanel(canvas *gfx.Canvas, width, y, height flo
 			statusText += state.tr(" (capped at 5000)", "（已达 5000 行上限）")
 		}
 	}
-	smallLabel(canvas, canvas.FitLine(statusText, 11, gfx.WeightRegular, width-20), gfx.Rect{X: 10, Y: statusY, Width: width - 20, Height: 20}, statusColor, 11)
+	ruleRight := width - 8
+	var ruleSetBtnBounds gfx.Rect
+	if width >= 460 {
+		rsLabel := state.tr("Rule Sets ▾", "规则集 ▾")
+		rsW := max(float32(72), canvas.TextWidth(rsLabel, 10.5)+16)
+		ruleSetBtnBounds = gfx.Rect{X: ruleRight - rsW, Y: statusY + 1, Width: rsW, Height: 19}
+		ruleRight = ruleSetBtnBounds.X - 6
+		rsBg, rsBorder, rsInk := palette.toolbar, palette.border, palette.text
+		if lf.ruleSetMenuOpen {
+			rsBg, rsBorder, rsInk = palette.selectedRow, palette.accent, palette.accent
+		} else if canvas.Hovered() == logFilterRuleSetBtnID {
+			rsBg = palette.hover
+		}
+		canvas.RoundedBorder(ruleSetBtnBounds, 4, 1, rsBorder, rsBg)
+		canvas.LabelCenter(canvas.FitLine(rsLabel, 10.5, gfx.WeightMedium, ruleSetBtnBounds.Width-6), ruleSetBtnBounds, gfx.TextStyle{Size: 10.5, Weight: gfx.WeightMedium, Color: rsInk})
+		canvas.HitWithOptions(logFilterRuleSetBtnID, ruleSetBtnBounds, state.tr("Apply or manage log filter rule sets", "选择、导入或导出日志过滤规则集"), gfx.HitOptions{Role: gfx.RoleButton, Expanded: lf.ruleSetMenuOpen, SkipFocus: true})
+		if canvas.Clicked(logFilterRuleSetBtnID) {
+			lf.ruleSetMenuOpen = !lf.ruleSetMenuOpen
+		}
+
+		canSaveRule := strings.TrimSpace(lf.query.String()) != ""
+		saveLabel := state.tr("Save Rule", "存为规则")
+		saveW := max(float32(62), canvas.TextWidth(saveLabel, 10.5)+14)
+		saveBounds := gfx.Rect{X: ruleRight - saveW, Y: statusY + 1, Width: saveW, Height: 19}
+		ruleRight = saveBounds.X - 8
+		svBg, svBorder, svInk := palette.toolbar, palette.border, palette.muted
+		if canSaveRule {
+			svInk = palette.text
+			if canvas.Hovered() == ruleSetSaveID {
+				svBg, svBorder = palette.hover, palette.accent
+			}
+		}
+		canvas.RoundedBorder(saveBounds, 4, 1, svBorder, svBg)
+		canvas.LabelCenter(canvas.FitLine(saveLabel, 10.5, gfx.WeightRegular, saveBounds.Width-6), saveBounds, gfx.TextStyle{Size: 10.5, Color: svInk})
+		canvas.HitWithOptions(ruleSetSaveID, saveBounds, state.tr("Save current filter as rule set", "保存当前过滤条件为规则集"), gfx.HitOptions{Role: gfx.RoleButton, Disabled: !canSaveRule, SkipFocus: true})
+		if canSaveRule && canvas.Clicked(ruleSetSaveID) {
+			state.saveCurrentLogRuleSet("")
+		}
+	}
+	statusW := max(40, ruleRight-10)
+	smallLabel(canvas, canvas.FitLine(statusText, 11, gfx.WeightRegular, statusW), gfx.Rect{X: 10, Y: statusY, Width: statusW, Height: 20}, statusColor, 11)
+	if lf.ruleSetMenuOpen && ruleSetBtnBounds.Width > 0 {
+		state.paintLogRuleSetPopup(canvas, width, ruleSetBtnBounds)
+	}
 
 	listY := y + 58
 	listH := max(22, height-62)

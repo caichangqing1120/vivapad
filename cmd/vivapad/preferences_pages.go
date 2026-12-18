@@ -144,10 +144,14 @@ func (state *model) paintLiveEditorPreview(canvas *gfx.Canvas, bounds gfx.Rect) 
 	smallLabel(canvas, "main.go", gfx.Rect{X: tabRect.X + 17, Y: tabRect.Y, Width: 72, Height: tabRect.Height}, palette.text, 10.5)
 
 	activeThemeLabel := state.preferenceText("Classic Light")
-	for _, option := range themeOptions {
-		if state.themeChoice.Normalized() == option.choice {
-			activeThemeLabel = state.preferenceText(option.label)
-			break
+	if state.activeCustomTheme != nil {
+		activeThemeLabel = state.activeCustomTheme.Name
+	} else {
+		for _, option := range themeOptions {
+			if state.themeChoice.Normalized() == option.choice {
+				activeThemeLabel = state.preferenceText(option.label)
+				break
+			}
 		}
 	}
 	badgeW := canvas.TextWidthWeight(activeThemeLabel, 10, gfx.WeightMedium) + 16
@@ -340,7 +344,7 @@ func (state *model) paintViewPreferences(canvas *gfx.Canvas, body gfx.Rect, heig
 	for index, option := range themeOptions {
 		labels[index] = state.preferenceText(option.label)
 		hits[index] = state.tr(option.command(), labels[index])
-		if state.themeChoice.Normalized() == option.choice {
+		if state.activeCustomTheme == nil && state.themeChoice.Normalized() == option.choice {
 			selected = index
 		}
 	}

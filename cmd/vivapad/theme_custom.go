@@ -7,6 +7,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
+	"vivapad/internal/preferences"
 	"vivapad/internal/syntax"
 	"vivapad/internal/themeimport"
 )
@@ -43,23 +44,102 @@ func (state *model) allPortableThemes() []themeimport.Theme {
 }
 
 func (state *model) applyPortableThemeByName(name string) bool {
+	return state.applyPortableThemeByNameOpts(name, true, true)
+}
+
+func (state *model) applyPortableThemeByNameOpts(name string, persist, showNotice bool) bool {
 	for _, th := range state.allPortableThemes() {
 		if strings.EqualFold(th.Name, name) {
 			cp := th
 			state.activeCustomTheme = &cp
+			resolved := syntax.ClassicLight
 			if th.IsDark() {
-				state.renderTheme = syntax.ModernDark
+				resolved = syntax.ModernDark
+				state.preferredDarkTheme = th.Name
 			} else {
-				state.renderTheme = syntax.ClassicLight
+				state.preferredLightTheme = th.Name
+			}
+			if resolved != state.renderTheme {
+				state.renderTheme = resolved
+				clear(state.changeView)
 			}
 			state.activeCustomPalette = buildPaletteFromPortable(th)
 			state.editorStyle = nil
-			state.showToast(fmt.Sprintf(state.tr("Theme switched to %s", "已切换主题：%s"), th.Name))
+			if persist && state.preferencesPath != "" {
+				_ = state.savePreferences()
+			}
+			if showNotice {
+				state.showToast(fmt.Sprintf(state.tr("Theme switched to %s", "已切换主题：%s"), th.Name))
+			}
 			state.invalidator.Invalidate()
 			return true
 		}
 	}
 	return false
+}
+
+func (state *model) isCurrentlyDarkTheme() bool {
+	if state.activeCustomTheme != nil {
+		return state.activeCustomTheme.IsDark()
+	}
+	switch state.themeChoice.Normalized() {
+	case preferences.ModernDark, preferences.Monokai:
+		return true
+	case preferences.FollowSystem:
+		return app.SystemAppearance() == app.AppearanceDark
+	default:
+		return false
+	}
+}
+
+func (state *model) nextToggleThemeLabel() string {
+	if state.isCurrentlyDarkTheme() {
+		target := strings.TrimSpace(state.preferredLightTheme)
+		if target != "" && target != string(preferences.ClassicLight) {
+			for _, th := range state.allPortableThemes() {
+				if !th.IsDark() && strings.EqualFold(th.Name, target) {
+					return state.tr("Switch to "+th.Name, "切换至 "+th.Name)
+				}
+			}
+		}
+		return state.tr("Switch to Classic Light", "切换至经典浅色")
+	}
+	target := strings.TrimSpace(state.preferredDarkTheme)
+	if target == string(preferences.Monokai) {
+		return state.tr("Switch to Monokai", "切换至 Monokai")
+	}
+	if target != "" && target != string(preferences.ModernDark) {
+		for _, th := range state.allPortableThemes() {
+			if th.IsDark() && strings.EqualFold(th.Name, target) {
+				return state.tr("Switch to "+th.Name, "切换至 "+th.Name)
+			}
+		}
+	}
+	return state.tr("Switch to Modern Dark", "切换至现代深色")
+}
+
+func (state *model) toggleLightDarkTheme() {
+	if state.isCurrentlyDarkTheme() {
+		target := strings.TrimSpace(state.preferredLightTheme)
+		if target != "" && target != string(preferences.ClassicLight) {
+			if state.applyPortableThemeByName(target) {
+				return
+			}
+		}
+		state.command("Theme: Classic Light")
+		return
+	}
+	target := strings.TrimSpace(state.preferredDarkTheme)
+	if target == string(preferences.Monokai) {
+		state.command("Theme: Monokai")
+		return
+	}
+	if target != "" && target != string(preferences.ModernDark) {
+		if state.applyPortableThemeByName(target) {
+			return
+		}
+	}
+	state.command("Theme: Modern Dark")
 }
 
 func (state *model) clearPortableTheme() {

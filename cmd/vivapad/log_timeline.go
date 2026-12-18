@@ -644,3 +644,79 @@ func (state *model) requestExportLogRuleSet() {
 	}
 	state.showToast(state.tr("Rule set exported — share directly in chat!", "规则集已导出，可直接发群里共享"))
 }
+
+func (state *model) paintLogRuleSetPopup(canvas *gfx.Canvas, viewportW float32, anchor gfx.Rect) {
+	lf := state.logFilter
+	if lf == nil || !lf.ruleSetMenuOpen {
+		return
+	}
+	sets := state.allLogRuleSets()
+	palette := state.palette()
+	const rowH = float32(25)
+	const maxVisible = 10
+	shown := min(len(sets), maxVisible)
+	panelW := min(float32(256), max(float32(180), viewportW-16))
+	panelH := float32(shown)*rowH + 1 + 2*rowH + 10
+	x := min(max(8, anchor.X+anchor.Width-panelW), max(8, viewportW-panelW-8))
+	y := max(float32(12), anchor.Y-panelH-4)
+	panel := gfx.Rect{X: x, Y: y, Width: panelW, Height: panelH}
+
+	canvas.SetEscapeTarget(logFilterRuleSetDismissID)
+	canvas.PushLayer(7)
+	canvas.HitWithOptions(logFilterRuleSetDismissID, gfx.Rect{Width: viewportW, Height: max(anchor.Y+anchor.Height+200, 1200)},
+		state.tr("Close rule sets menu", "关闭规则集菜单"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
+	canvas.PushLayer(8)
+	state.paintElevatedSurface(canvas, panel, 8)
+	curY := panel.Y + 4
+	chosen := -1
+	for i := range shown {
+		rs := sets[i]
+		row := gfx.Rect{X: panel.X + 4, Y: curY, Width: panel.Width - 8, Height: rowH}
+		id := ruleSetPillScope.At(i)
+		if canvas.Hovered() == id {
+			canvas.Rounded(row, 5, palette.hover)
+		}
+		smallLabel(canvas, canvas.FitLine(rs.Name, 11, gfx.WeightMedium, row.Width-16), gfx.Rect{X: row.X + 8, Y: row.Y, Width: row.Width - 16, Height: row.Height}, palette.text, 11)
+		canvas.HitWithOptions(id, row, rs.Name, gfx.HitOptions{Role: gfx.RoleMenuItem, SkipFocus: true, Hint: rs.Include})
+		if canvas.Clicked(id) {
+			chosen = i
+		}
+		curY += rowH
+	}
+	canvas.Fill(gfx.Rect{X: panel.X + 10, Y: curY + 1, Width: panel.Width - 20, Height: 1}, palette.chromeLine)
+	curY += 3
+
+	impRow := gfx.Rect{X: panel.X + 4, Y: curY, Width: panel.Width - 8, Height: rowH}
+	if canvas.Hovered() == ruleSetImportID {
+		canvas.Rounded(impRow, 5, palette.hover)
+	}
+	impLabel := state.tr("Import Rule Set (.json)…", "导入规则集（.json）…")
+	smallLabel(canvas, canvas.FitLine(impLabel, 11, gfx.WeightRegular, impRow.Width-16), gfx.Rect{X: impRow.X + 8, Y: impRow.Y, Width: impRow.Width - 16, Height: impRow.Height}, palette.accent, 11)
+	clickedImport := hitButton(canvas, ruleSetImportID, impRow, impLabel)
+	curY += rowH
+
+	expRow := gfx.Rect{X: panel.X + 4, Y: curY, Width: panel.Width - 8, Height: rowH}
+	if canvas.Hovered() == ruleSetExportID {
+		canvas.Rounded(expRow, 5, palette.hover)
+	}
+	expLabel := state.tr("Export Current Rule Set (.json)…", "导出当前规则集（.json）…")
+	smallLabel(canvas, canvas.FitLine(expLabel, 11, gfx.WeightRegular, expRow.Width-16), gfx.Rect{X: expRow.X + 8, Y: expRow.Y, Width: expRow.Width - 16, Height: expRow.Height}, palette.text, 11)
+	clickedExport := hitButton(canvas, ruleSetExportID, expRow, expLabel)
+
+	canvas.PopLayer()
+	canvas.PopLayer()
+
+	switch {
+	case chosen >= 0:
+		lf.ruleSetMenuOpen = false
+		state.applyLogRuleSet(sets[chosen])
+	case clickedImport:
+		lf.ruleSetMenuOpen = false
+		canvas.AfterPaint(state.requestImportLogRuleSet)
+	case clickedExport:
+		lf.ruleSetMenuOpen = false
+		canvas.AfterPaint(state.requestExportLogRuleSet)
+	case canvas.Clicked(logFilterRuleSetDismissID):
+		lf.ruleSetMenuOpen = false
+	}
+}

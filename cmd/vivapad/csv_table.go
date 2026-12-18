@@ -65,6 +65,7 @@ type csvTableState struct {
 	sourceRevision  uint64
 	sourceDelimiter rune
 	sourceNDJSON    bool
+	parsedAsNDJSON  bool
 	sourceLight     bool
 	largeSource     io.ReaderAt
 	largeRev        uint64
@@ -207,6 +208,7 @@ func (state *model) syncCSVTable(doc *document.Document, st *csvTableState, lang
 				st.virtual, st.parseErr = csvtable.NewVirtualTable(largeTableLineSource(doc, source), delim, forceNDJSON)
 				st.largeSource, st.largeRev, st.largeLines = source, prog.Revision, prog.Lines
 				st.sourceDelimiter, st.sourceNDJSON = delim, forceNDJSON
+				st.parsedAsNDJSON = forceNDJSON || (st.virtual != nil && st.virtual.IsNDJSON)
 				st.lastFilter = "\x00"
 			} else if st.virtual != nil {
 				st.virtual.RefreshTotal()
@@ -216,6 +218,7 @@ func (state *model) syncCSVTable(doc *document.Document, st *csvTableState, lang
 			st.virtual, st.parseErr = csvtable.NewVirtualTable(csvtable.NewStringLineSource(src), delim, forceNDJSON)
 			st.sourceEditor, st.sourceRevision = doc.Editor, doc.Editor.TrackEdits()
 			st.sourceDelimiter, st.sourceNDJSON, st.sourceLight = delim, forceNDJSON, true
+			st.parsedAsNDJSON = forceNDJSON || (st.virtual != nil && st.virtual.IsNDJSON)
 			st.largeSource = nil
 			st.lastFilter = "\x00"
 		}
@@ -238,10 +241,12 @@ func (state *model) syncCSVTable(doc *document.Document, st *csvTableState, lang
 	}
 	if !st.matchesEditor(doc) || st.sourceLight || st.sourceDelimiter != delim || st.sourceNDJSON != forceNDJSON {
 		src := state.cachedDocText(doc)
+		st.parsedAsNDJSON = false
 		if forceNDJSON || csvtable.LooksLikeNDJSON(src) {
 			tbl, _ := csvtable.ParseNDJSON(src, 50_000)
 			if tbl != nil {
 				st.table, st.parseErr = tbl, nil
+				st.parsedAsNDJSON = true
 			} else {
 				st.table, st.parseErr = csvtable.Parse(src, 0)
 			}
@@ -551,15 +556,18 @@ func (state *model) paintCSVTable(canvas *gfx.Canvas, bounds gfx.Rect, pane int,
 	canvas.Fill(gfx.Rect{X: formulaRect.X, Y: formulaRect.Y + formulaH - 1, Width: formulaRect.Width, Height: 1}, surface.border)
 
 	isVirt := st.isVirtual()
-	canEditCell := !isVirt && st.table != nil && !state.isReadOnly(doc) &&
+	canEditCell := !isVirt && !st.parsedAsNDJSON && st.table != nil && !state.isReadOnly(doc) &&
 		st.editRow >= 0 && st.editRow < len(st.table.Rows) && st.editCol >= 0 && st.editCol < len(cols)
-	hasSelectedCell := canEditCell || (isVirt && st.selectedRow >= 0 && st.selectedRow < st.activeRowCount() && st.selectedCol >= 0 && st.selectedCol < len(cols))
+	hasSelectedCell := canEditCell || ((isVirt || st.parsedAsNDJSON) && st.selectedRow >= 0 && st.selectedRow < st.activeRowCount() && st.selectedCol >= 0 && st.selectedCol < len(cols))
 
 	coordLabel := "fx"
 	if canEditCell {
 		coordLabel = fmt.Sprintf("R%d C%d", st.editRow+1, st.editCol+1)
-	} else if isVirt && hasSelectedCell {
+	} else if (isVirt || st.parsedAsNDJSON) && hasSelectedCell {
 		coordLabel = fmt.Sprintf("R%d C%d", st.selectedRow+1, st.selectedCol+1)
+	}
+	if st.parsedAsNDJSON && !isVirt {
+		coordLabel += " · RO"
 	}
 	coordW := max(float32(38), canvas.TextWidthWeight(coordLabel, 10.5, gfx.WeightSemibold)+16)
 	coordBox := gfx.Rect{X: formulaRect.X + 10, Y: formulaRect.Y + 5, Width: coordW, Height: 24}
@@ -576,6 +584,8 @@ func (state *model) paintCSVTable(canvas *gfx.Canvas, bounds gfx.Rect, pane int,
 	placeholder := state.tr("Click any cell to inspect or edit…", "点击下方任意单元格即可查看或就地修改…")
 	if isVirt {
 		placeholder = state.tr("Streaming Virtual Table: click any cell to inspect or copy…", "流式虚拟表格模式：点击任意单元格查看详情或复制…")
+	} else if st.parsedAsNDJSON {
+		placeholder = state.tr("NDJSON Table (Read-Only): click any cell to inspect or copy…", "NDJSON 表格（只读检视）：点击任意单元格查看详情或复制…")
 	}
 	cellInW := max(60, applyRect.X-(coordBox.X+coordBox.Width+8)-8)
 	cellInRect := gfx.Rect{X: coordBox.X + coordBox.Width + 8, Y: formulaRect.Y + 4, Width: cellInW, Height: 26}

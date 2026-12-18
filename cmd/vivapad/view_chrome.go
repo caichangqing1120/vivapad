@@ -6,7 +6,6 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"vivapad/internal/shortcuts"
-	"vivapad/internal/syntax"
 )
 
 var (
@@ -82,12 +81,13 @@ func (state *model) paintCommandCenterPill(canvas *gfx.Canvas, pill gfx.Rect) {
 func (state *model) paintThemeAndSettingsButtons(canvas *gfx.Canvas, startX, btnY, buttonWidth, stride, viewportWidth float32) {
 	palette := state.palette()
 	bounds := gfx.Rect{X: startX, Y: btnY, Width: buttonWidth, Height: buttonWidth}
-	icon, label, command := moonIcon, state.tr("Switch to Modern Dark", "切换至现代深色"), "Theme: Modern Dark"
-	if state.renderTheme != syntax.ClassicLight {
-		icon, label, command = sunIcon, state.tr("Switch to Classic Light", "切换至经典浅色"), "Theme: Classic Light"
+	icon := moonIcon
+	if state.isCurrentlyDarkTheme() {
+		icon = sunIcon
 	}
+	label := state.nextToggleThemeLabel()
 	if palette.toolbarButton(canvas, toolbarThemeID, bounds, icon, label, palette.toolbarInk, true, false) {
-		state.command(command)
+		state.toggleLightDarkTheme()
 	}
 	if canvas.Hovered() == toolbarThemeID {
 		state.paintToolbarTooltip(canvas, bounds, label, viewportWidth)

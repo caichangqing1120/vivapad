@@ -76,6 +76,7 @@ type modelLargeFileState struct {
 	compressedArchives        map[*document.Document]*compressedDocMeta
 	largeTypingRuns           map[*document.Document]*largeTypingTracker
 	groupLargeTypingUndo      bool
+	largeExtract              *largeExtractJob
 }
 
 // modelSyntaxThemeState belongs to the Syntax Highlighting, UDL & Theme Controller
@@ -99,13 +100,16 @@ type modelSyntaxThemeState struct {
 	languageOffset     int
 	languageVisible    int
 	styleMenuMode      string
-	themeChoice        preferences.Theme
-	nativeThemeChoice  preferences.Theme
-	renderTheme        syntax.Theme
-	themeMenuOpen      bool
-	systemLanguages    func() []string
-	customThemes       []themeimport.Theme
-	activeCustomTheme  *themeimport.Theme
+	themeChoice          preferences.Theme
+	nativeThemeChoice    preferences.Theme
+	nativeAppearanceMode string
+	preferredLightTheme  string
+	preferredDarkTheme   string
+	renderTheme          syntax.Theme
+	themeMenuOpen        bool
+	systemLanguages      func() []string
+	customThemes         []themeimport.Theme
+	activeCustomTheme    *themeimport.Theme
 }
 
 // modelSearchReplaceState belongs to the Search, Replace, Results, Log Filter,

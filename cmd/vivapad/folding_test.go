@@ -253,7 +253,7 @@ func TestFoldStateFollowsDocumentAcrossSplitViews(t *testing.T) {
 	}
 }
 
-func TestEditingInvalidatesFoldStateAndReadOnlyCanStillFold(t *testing.T) {
+func TestEditingPreservesUnaffectedFoldsAndReadOnlyCanStillFold(t *testing.T) {
 	state, driver := startDriver(t)
 	doc := state.space.Current()
 	doc.Editor.Insert("{\ninside\n}\nend")
@@ -265,10 +265,23 @@ func TestEditingInvalidatesFoldStateAndReadOnlyCanStillFold(t *testing.T) {
 		t.Fatal("read-only blocked presentation-only folding")
 	}
 	state.readOnly[doc] = false
+	// Editing below the folded block preserves the collapsed fold.
 	doc.Editor.MoveTo(doc.Editor.RuneCount(), false)
 	doc.Editor.Insert("\nchanged")
-	if len(state.foldRanges(doc)) != 0 || len(state.folded[doc]) != 0 {
-		t.Fatalf("edit left stale collapsed headers: %+v", state.folded[doc])
+	if got := state.foldRanges(doc); len(got) != 1 || got[0].Header != 0 || got[0].LastLine != 2 {
+		t.Fatalf("edit below fold should preserve fold 0..2, got %+v (folded=%+v)", got, state.folded[doc])
+	}
+	// Inserting lines above shifts the folded header down cleanly.
+	doc.Editor.MoveTo(0, false)
+	doc.Editor.Insert("\n\n")
+	if got := state.foldRanges(doc); len(got) != 1 || got[0].Header != 2 || got[0].LastLine != 4 {
+		t.Fatalf("insert above fold should shift fold to 2..4, got %+v (folded=%+v)", got, state.folded[doc])
+	}
+	// Editing the fold header line itself safely unfolds only that block.
+	doc.Editor.MoveTo(doc.Editor.RuneIndex(2), false)
+	doc.Editor.Insert(" ")
+	if got := state.foldRanges(doc); len(got) != 0 || len(state.folded[doc]) != 0 {
+		t.Fatalf("editing fold header line should unfold block, got %+v (folded=%+v)", got, state.folded[doc])
 	}
 	state.invalidator.Invalidate()
 	if err := driver.Pump(); err != nil {

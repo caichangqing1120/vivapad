@@ -163,6 +163,8 @@ func (state *model) handleWake() {
 	state.consumeLargeSearch()
 	state.consumeLogFilter()
 	state.consumeTimeSlice()
+	state.consumeLargeExtract()
+	state.consumeArchiveMerge()
 	state.consumeExtensionResult()
 	state.consumeLargeEnd()
 	state.consumeLargeCopy()
@@ -190,6 +192,8 @@ func (state *model) handleClosed() {
 	}
 	state.cancelLogFilterJob()
 	state.cancelTimeSliceJob()
+	state.cancelLargeExtract()
+	state.cancelArchiveMerge()
 	state.closeExtensionsRuntime()
 	state.shutdownOverlayJournals()
 	closingSave := state.largeSave
@@ -225,6 +229,7 @@ func (state *model) handleClosed() {
 	state.cleanupMergedLogTemps()
 	state.unwatchAppearance()
 	state.nativeThemeChoice = ""
+	state.nativeAppearanceMode = ""
 	state.cancelFileSearch()
 	state.cancelLargeSearch()
 	state.cancelLargeEnd()

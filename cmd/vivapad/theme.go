@@ -103,24 +103,41 @@ var (
 
 func (state *model) beginThemeFrame() {
 	choice := state.themeChoice.Normalized()
-	if choice != state.nativeThemeChoice {
-		state.nativeThemeChoice = choice
-		state.unwatchAppearance()
+	desiredAppearance := "light"
+	if state.activeCustomTheme != nil {
+		if state.activeCustomTheme.IsDark() {
+			desiredAppearance = "dark"
+		}
+	} else {
 		switch choice {
 		case preferences.FollowSystem:
+			desiredAppearance = "system"
+		case preferences.ModernDark, preferences.Monokai:
+			desiredAppearance = "dark"
+		}
+	}
+	if desiredAppearance != state.nativeAppearanceMode {
+		state.nativeAppearanceMode = desiredAppearance
+		state.nativeThemeChoice = choice
+		state.unwatchAppearance()
+		switch desiredAppearance {
+		case "system":
 			app.SetNativeAppearance(app.AppearanceUnknown)
 			state.stopAppearanceWatch = app.WatchSystemAppearance(state.invalidator.Invalidate)
-		case preferences.ModernDark, preferences.Monokai:
+		case "dark":
 			app.SetNativeAppearance(app.AppearanceDark)
 		default:
 			app.SetNativeAppearance(app.AppearanceLight)
 		}
 	}
 	if state.activeCustomTheme != nil {
+		resolved := syntax.ClassicLight
 		if state.activeCustomTheme.IsDark() {
-			state.renderTheme = syntax.ModernDark
-		} else {
-			state.renderTheme = syntax.ClassicLight
+			resolved = syntax.ModernDark
+		}
+		if resolved != state.renderTheme {
+			state.renderTheme = resolved
+			clear(state.changeView)
 		}
 		return
 	}
@@ -229,13 +246,35 @@ func (state *model) themeCommand(command string) bool {
 		if command != option.command() {
 			continue
 		}
+		wasCustom := state.activeCustomTheme != nil
 		state.closeAllMenus()
 		state.clearPortableTheme()
 		if !state.preferencesOpen {
 			state.requestEditorCommandFocus()
 		}
-		if state.themeChoice.Normalized() != option.choice {
+		switch option.choice {
+		case preferences.ClassicLight:
+			state.preferredLightTheme = string(preferences.ClassicLight)
+		case preferences.ModernDark, preferences.Monokai:
+			state.preferredDarkTheme = string(option.choice)
+		}
+		if wasCustom || state.themeChoice.Normalized() != option.choice {
 			state.themeChoice = option.choice
+			switch option.choice {
+			case preferences.ModernDark:
+				state.renderTheme = syntax.ModernDark
+			case preferences.Monokai:
+				state.renderTheme = syntax.Monokai
+			case preferences.FollowSystem:
+				if app.SystemAppearance() == app.AppearanceDark {
+					state.renderTheme = syntax.ModernDark
+				} else {
+					state.renderTheme = syntax.ClassicLight
+				}
+			default:
+				state.renderTheme = syntax.ClassicLight
+			}
+			clear(state.changeView)
 			_ = state.savePreferences()
 		}
 		state.invalidator.Invalidate()

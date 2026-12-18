@@ -92,6 +92,13 @@ func (state *model) applyCSVCellEdit(doc *document.Document, st *csvTableState) 
 	if doc == nil || st == nil || st.table == nil || st.isVirtual() || doc.LargeFile() != nil || state.isReadOnly(doc) {
 		return
 	}
+	if st.parsedAsNDJSON {
+		msg := state.tr("NDJSON table is read-only to preserve JSON lines", "NDJSON 表格当前为只读检视，禁止以 CSV 写回")
+		state.notice = msg
+		state.showToastKind(msg, toastWarning)
+		state.invalidator.Invalidate()
+		return
+	}
 	if !st.matchesEditor(doc) {
 		msg := state.tr("The source changed. Select the cell again.", "源码已修改，请重新选择单元格。")
 		state.notice = msg
