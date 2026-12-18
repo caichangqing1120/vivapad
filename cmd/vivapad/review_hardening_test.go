@@ -702,3 +702,76 @@ func TestFirstEditDoesNotShiftEditorGutterLayout(t *testing.T) {
 		t.Fatalf("first edit shifted text origin unexpectedly: before.X=%.2f after.X=%.2f delta=%.2f (expected single-char advance without MarkerGutter jump)", beforeCaret.X, afterCaret.X, deltaX)
 	}
 }
+
+func TestCodexBotRound2P2Findings(t *testing.T) {
+	// 1. In selection must fail closed when no usable range exists (normal & large files).
+	state, driver := startDriver(t)
+	doc := state.space.Current()
+	doc.Editor.Insert("alpha beta alpha")
+	doc.Editor.MoveTo(0, false)
+	state.query.SetSelection(text.Range{Start: 0, End: state.query.RuneCount()})
+	state.query.Insert("beta")
+	state.setSearchInSelection(true)
+	state.find(false)
+	if sel := doc.Editor.Selection(); sel.Start != sel.End {
+		t.Fatalf("In-selection find with empty selection should fail closed, selected %+v", sel)
+	}
+	if state.notice == "" {
+		t.Fatal("expected notice when In-selection find has no active range")
+	}
+	state.replacement.Insert("BETA")
+	state.replaceCurrentAndFindNext()
+	if got := doc.Editor.String(); got != "alpha beta alpha" {
+		t.Fatalf("In-selection replace with empty selection modified document: %q", got)
+	}
+
+	// Large file with In selection enabled must also fail closed instead of dispatching whole-file search.
+	dir := t.TempDir()
+	bigPath := filepath.Join(dir, "big.log")
+	if err := os.WriteFile(bigPath, []byte("hello beta world\nsecond line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origThr := document.LargeFileThreshold
+	document.LargeFileThreshold = 1
+	t.Cleanup(func() { document.LargeFileThreshold = origThr })
+	if err := state.space.Open(bigPath); err != nil {
+		t.Fatal(err)
+	}
+	bigDoc := state.space.Current()
+	state.paneDocs[0] = bigDoc
+	state.find(false)
+	if state.largeSearch != nil {
+		t.Fatal("In-selection find on large file should fail closed without starting whole-file search")
+	}
+	document.LargeFileThreshold = origThr
+
+	// 2. Virtual TSV table export must preserve tab delimiter and .tsv extension.
+	tsvPath := filepath.Join(dir, "data.tsv")
+	if err := os.WriteFile(tsvPath, []byte("col1\tcol2\nval1\tval2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origLight := document.LightweightThreshold
+	document.LightweightThreshold = 1
+	t.Cleanup(func() { document.LightweightThreshold = origLight })
+	if err := state.space.Open(tsvPath); err != nil {
+		t.Fatal(err)
+	}
+	tsvDoc := state.space.Current()
+	state.paneDocs[0] = tsvDoc
+	state.command(csvTableCommand)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	st := state.csvTables[tsvDoc]
+	if st == nil || st.virtual == nil || st.table != nil {
+		t.Fatalf("expected virtual table for lightweight TSV, got %+v", st)
+	}
+	clickID(t, driver, csvExportCSVID)
+	exported := state.space.Current()
+	if exported == tsvDoc {
+		t.Fatal("expected virtual TSV export to open a new tab")
+	}
+	if !strings.HasSuffix(exported.Name, ".tsv") || !strings.Contains(exported.Editor.String(), "col1\tcol2") {
+		t.Fatalf("virtual TSV export lost TSV format: name=%q content=%q", exported.Name, exported.Editor.String())
+	}
+}

@@ -439,8 +439,14 @@ func (state *model) paintCSVTable(canvas *gfx.Canvas, bounds gfx.Rect, pane int,
 	jsonRect := gfx.Rect{X: rx - jsonW, Y: bar.Y + 5, Width: jsonW, Height: 26}
 	rx = jsonRect.X - 4
 
+	activeDelim := ','
+	if st.table != nil && st.table.Delimiter != 0 {
+		activeDelim = st.table.Delimiter
+	} else if st.virtual != nil && st.virtual.Delimiter != 0 {
+		activeDelim = st.virtual.Delimiter
+	}
 	csvExpLabel := "CSV"
-	if st.table != nil && st.table.Delimiter == '\t' {
+	if activeDelim == '\t' {
 		csvExpLabel = "TSV"
 	}
 	var csvExpRect gfx.Rect
@@ -581,7 +587,7 @@ func (state *model) paintCSVTable(canvas *gfx.Canvas, bounds gfx.Rect, pane int,
 	if csvExpRect.Width > 0 && state.settingsButton(canvas, csvExportCSVID, csvExpRect, csvExpLabel, false) && len(cols) > 0 {
 		ext := ".csv"
 		delim := ','
-		if st.table != nil && st.table.Delimiter == '\t' {
+		if activeDelim == '\t' {
 			ext = ".tsv"
 			delim = '\t'
 		}

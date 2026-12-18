@@ -59,13 +59,40 @@ func loadRootGitignorePatterns(root string) []string {
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "!") {
 			continue
 		}
+		anchored := strings.HasPrefix(line, "/")
 		line = strings.TrimPrefix(line, "/")
 		line = strings.TrimSuffix(line, "/")
 		if line != "" {
-			out = append(out, filepath.ToSlash(line))
+			norm := filepath.ToSlash(line)
+			if anchored {
+				norm = "/" + norm
+			}
+			out = append(out, norm)
 		}
 	}
 	return out
+}
+
+type gitignoreLayer struct {
+	baseDir  string
+	patterns []string
+}
+
+func matchesGitignoreLayers(relSlash, baseName string, layers []gitignoreLayer) bool {
+	for _, layer := range layers {
+		localRel := relSlash
+		if layer.baseDir != "" {
+			prefix := layer.baseDir + "/"
+			if !strings.HasPrefix(relSlash, prefix) {
+				continue
+			}
+			localRel = relSlash[len(prefix):]
+		}
+		if matchesAnyExclude(localRel, baseName, layer.patterns) {
+			return true
+		}
+	}
+	return false
 }
 
 func matchesAnyExclude(relSlash, baseName string, excludes []string) bool {
@@ -74,6 +101,28 @@ func matchesAnyExclude(relSlash, baseName string, excludes []string) bool {
 	}
 	for _, pat := range excludes {
 		if pat == "" {
+			continue
+		}
+		if strings.HasPrefix(pat, "/") {
+			anchored := strings.TrimPrefix(pat, "/")
+			if anchored == "" {
+				continue
+			}
+			if relSlash == anchored || strings.HasPrefix(relSlash, anchored+"/") {
+				return true
+			}
+			if ok, _ := filepath.Match(anchored, relSlash); ok {
+				return true
+			}
+			continue
+		}
+		if strings.Contains(pat, "/") {
+			if relSlash == pat || strings.HasPrefix(relSlash, pat+"/") {
+				return true
+			}
+			if ok, _ := filepath.Match(pat, relSlash); ok {
+				return true
+			}
 			continue
 		}
 		if baseName == pat || relSlash == pat {
@@ -221,9 +270,12 @@ func find(ctx context.Context, root, query string, search document.SearchOptions
 		return Result{}, fmt.Errorf("search root is not a directory: %s", absolute)
 	}
 	excludes := parseExcludePatterns(options.Exclude)
+	var gitLayers []gitignoreLayer
 	if options.RespectGitignore {
 		excludes = append(excludes, ".git")
-		excludes = append(excludes, loadRootGitignorePatterns(absolute)...)
+		if rootPats := loadRootGitignorePatterns(absolute); len(rootPats) > 0 {
+			gitLayers = append(gitLayers, gitignoreLayer{baseDir: "", patterns: rootPats})
+		}
 	}
 	type walkItem struct {
 		path        string
@@ -248,18 +300,32 @@ func find(ctx context.Context, root, query string, search document.SearchOptions
 				relSlash = filepath.ToSlash(rel)
 			}
 		}
+		if options.RespectGitignore {
+			for len(gitLayers) > 0 {
+				top := gitLayers[len(gitLayers)-1].baseDir
+				if top == "" || relSlash == top || strings.HasPrefix(relSlash, top+"/") {
+					break
+				}
+				gitLayers = gitLayers[:len(gitLayers)-1]
+			}
+		}
 		if entry.IsDir() {
 			if path != absolute {
 				if !options.Recursive {
 					return filepath.SkipDir
 				}
-				if matchesAnyExclude(relSlash, entry.Name(), excludes) {
+				if matchesAnyExclude(relSlash, entry.Name(), excludes) || matchesGitignoreLayers(relSlash, entry.Name(), gitLayers) {
 					return filepath.SkipDir
+				}
+				if options.RespectGitignore {
+					if nested := loadRootGitignorePatterns(path); len(nested) > 0 {
+						gitLayers = append(gitLayers, gitignoreLayer{baseDir: relSlash, patterns: nested})
+					}
 				}
 			}
 			return nil
 		}
-		if matchesAnyExclude(relSlash, entry.Name(), excludes) {
+		if matchesAnyExclude(relSlash, entry.Name(), excludes) || matchesGitignoreLayers(relSlash, entry.Name(), gitLayers) {
 			return nil
 		}
 		matched := false

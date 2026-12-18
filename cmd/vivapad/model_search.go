@@ -151,6 +151,10 @@ func (state *model) findInSelectionRange(doc *document.Document, query string, b
 
 func (state *model) find(backward bool) {
 	if doc := state.space.Current(); doc.LargeFile() != nil {
+		if state.searchInSelection {
+			state.notice = state.tr("In-selection search is not supported in large files", "大文件暂不支持仅在选区内查找")
+			return
+		}
 		state.startLargeSearch(doc, false, backward)
 		return
 	}
@@ -161,7 +165,12 @@ func (state *model) find(backward bool) {
 	}
 	state.recordFindHistory(state.query.String())
 	doc := state.space.Current()
-	if from, to, scoped := state.activeSearchSelectionBounds(doc); scoped {
+	if state.searchInSelection {
+		from, to, scoped := state.activeSearchSelectionBounds(doc)
+		if !scoped {
+			state.notice = state.tr("Select text first to search within selection", "请先选中文本后再在选区内查找")
+			return
+		}
 		found, err := state.findInSelectionRange(doc, state.query.String(), backward, from, to)
 		if err != nil {
 			state.notice = err.Error()
@@ -266,6 +275,22 @@ func (state *model) livePreviewFindMatch() {
 	if len(spans) == 0 {
 		return
 	}
+	if state.searchInSelection {
+		from, to, scoped := state.activeSearchSelectionBounds(doc)
+		if !scoped {
+			return
+		}
+		inRange := make([]text.Span, 0, len(spans))
+		for _, sp := range spans {
+			if sp.Start >= from && sp.End <= to {
+				inRange = append(inRange, sp)
+			}
+		}
+		if len(inRange) == 0 {
+			return
+		}
+		spans = inRange
+	}
 	caretByte := doc.Editor.ByteOffset(doc.Editor.Selection().Start)
 	chosen := spans[0]
 	for _, sp := range spans {
@@ -294,6 +319,10 @@ func (state *model) replaceCurrentAndFindNext() {
 	state.recordReplaceHistory(state.replacement.String())
 	doc := state.space.Current()
 	if doc.LargeFile() != nil {
+		if state.searchInSelection {
+			state.notice = "Selection replacement is not supported in large files"
+			return
+		}
 		state.prepareLargeReplace(true)
 		return
 	}
@@ -301,7 +330,14 @@ func (state *model) replaceCurrentAndFindNext() {
 		state.notice = "Read-only document"
 		return
 	}
-	fromScope, toScope, scoped := state.activeSearchSelectionBounds(doc)
+	fromScope, toScope, scoped := 0, 0, false
+	if state.searchInSelection {
+		fromScope, toScope, scoped = state.activeSearchSelectionBounds(doc)
+		if !scoped {
+			state.notice = state.tr("Select text first to replace within selection", "请先选中文本后再在选区内替换")
+			return
+		}
+	}
 	if scoped {
 		sel := doc.Editor.Selection()
 		r0, r1 := min(sel.Start, sel.End), max(sel.Start, sel.End)

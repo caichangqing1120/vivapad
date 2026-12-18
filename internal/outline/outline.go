@@ -114,6 +114,23 @@ func Parse(mode, src string) ([]Node, error) {
 	return nil, nil
 }
 
+func parseMarkdownFence(trimmed string) (ch byte, n int, rest string, ok bool) {
+	if len(trimmed) < 3 {
+		return 0, 0, "", false
+	}
+	ch = trimmed[0]
+	if ch != '`' && ch != '~' {
+		return 0, 0, "", false
+	}
+	for n < len(trimmed) && trimmed[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return 0, 0, "", false
+	}
+	return ch, n, strings.TrimSpace(trimmed[n:]), true
+}
+
 func parseMarkdownOutline(src string) []Node {
 	var roots []Node
 	type stackItem struct {
@@ -128,7 +145,19 @@ func parseMarkdownOutline(src string) []Node {
 		}
 		return cur
 	}
+	getNode := func(path []int) *Node {
+		cur := &roots
+		var node *Node
+		for _, idx := range path {
+			node = &(*cur)[idx]
+			cur = &node.Children
+		}
+		return node
+	}
 	inFence := false
+	var fenceChar byte
+	fenceLen := 0
+	nodeCount := 0
 	offset := 0
 	lineNo := 0
 	for offset <= len(src) {
@@ -143,8 +172,18 @@ func parseMarkdownOutline(src string) []Node {
 			raw = src[offset:]
 		}
 		trimmed := strings.TrimSpace(strings.TrimRight(raw, "\r"))
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
-			inFence = !inFence
+		if ch, n, rest, ok := parseMarkdownFence(trimmed); ok {
+			if !inFence {
+				if ch == '~' || !strings.ContainsRune(rest, '`') {
+					inFence = true
+					fenceChar = ch
+					fenceLen = n
+				}
+			} else if ch == fenceChar && n >= fenceLen && rest == "" {
+				inFence = false
+				fenceChar = 0
+				fenceLen = 0
+			}
 		} else if !inFence && strings.HasPrefix(trimmed, "#") {
 			level := 0
 			for level < len(trimmed) && level < 6 && trimmed[level] == '#' {
@@ -154,7 +193,14 @@ func parseMarkdownOutline(src string) []Node {
 				title := strings.TrimSpace(strings.TrimRight(trimmed[level:], "# \t"))
 				if title != "" {
 					for len(stack) > 0 && stack[len(stack)-1].level >= level {
+						closed := stack[len(stack)-1]
 						stack = stack[:len(stack)-1]
+						if n := getNode(closed.path); n != nil {
+							n.EndOffset = offset
+						}
+					}
+					if nodeCount >= maxOutlineNodes {
+						break
 					}
 					var parentPath []int
 					if len(stack) > 0 {
@@ -169,9 +215,10 @@ func parseMarkdownOutline(src string) []Node {
 						Path:      nodePath,
 						Line:      lineNo,
 						Offset:    offset,
-						EndOffset: offset + len(raw),
+						EndOffset: len(src),
 						Depth:     len(parentPath),
 					})
+					nodeCount++
 					newPath := append(append([]int(nil), parentPath...), idx)
 					stack = append(stack, stackItem{level: level, path: newPath})
 				}

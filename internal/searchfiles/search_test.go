@@ -407,3 +407,45 @@ func TestDirectorySearchCanCancelWithinOneFileWithoutAcceptedMatches(t *testing.
 		})
 	}
 }
+
+func TestFindRespectsRootAnchoredAndNestedGitignore(t *testing.T) {
+	root := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	writeTestFile(t, filepath.Join(root, ".gitignore"), []byte("/build\n"))
+	writeTestFile(t, filepath.Join(root, "build", "ignored.txt"), []byte("needle"))
+	writeTestFile(t, filepath.Join(root, "src", "build", "kept.txt"), []byte("needle"))
+	writeTestFile(t, filepath.Join(root, "src", ".gitignore"), []byte("generated/\n"))
+	writeTestFile(t, filepath.Join(root, "src", "generated", "skip.txt"), []byte("needle"))
+	writeTestFile(t, filepath.Join(root, "other", "generated", "keep.txt"), []byte("needle"))
+
+	res, err := Find(context.Background(), root, "needle", document.SearchOptions{}, Options{
+		Pattern:          "*.txt",
+		Recursive:        true,
+		RespectGitignore: true,
+	})
+	if err != nil {
+		t.Fatalf("Find failed: %v", err)
+	}
+	got := make(map[string]bool, len(res.Matches))
+	for _, m := range res.Matches {
+		rel, err := filepath.Rel(root, m.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got[filepath.ToSlash(rel)] = true
+	}
+	if got["build/ignored.txt"] {
+		t.Fatalf("root-anchored /build should have excluded build/ignored.txt, matches=%v", got)
+	}
+	if !got["src/build/kept.txt"] {
+		t.Fatalf("root-anchored /build must not exclude nested src/build/kept.txt, matches=%v", got)
+	}
+	if got["src/generated/skip.txt"] {
+		t.Fatalf("nested src/.gitignore should have excluded src/generated/skip.txt, matches=%v", got)
+	}
+	if !got["other/generated/keep.txt"] {
+		t.Fatalf("nested src/.gitignore must not exclude sibling other/generated/keep.txt, matches=%v", got)
+	}
+}
