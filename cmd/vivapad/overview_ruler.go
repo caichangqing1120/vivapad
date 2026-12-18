@@ -80,10 +80,15 @@ func (state *model) paintOverviewRuler(
 	canvas.Fill(bounds, palette.gutter)
 	canvas.Fill(gfx.Rect{X: bounds.X, Y: bounds.Y, Width: 1, Height: bounds.Height}, palette.border)
 
-	// 1. Change history ticks (cached via changeDecorations; kept separate from compare bars).
+	// 1. Change history ticks (reuse snapshot decorations in margin/both modes to avoid redundant lookups).
 	var changeLines []components.CodeEditorGutterBar
 	if state.changeHistoryView != "off" {
-		changeLines = state.changeMarginLines(doc)
+		if dec, ok := snapshot.Decorations.(*components.CodeEditorDecorations); ok && dec != nil &&
+			(state.changeHistoryView == "margin" || state.changeHistoryView == "both") {
+			changeLines = dec.GutterBars
+		} else {
+			changeLines = state.changeMarginLines(doc)
+		}
 	}
 	var compareBars []components.CodeEditorGutterBar
 	if view := state.activeComparison(); view != nil && view.docs[pane] == doc {

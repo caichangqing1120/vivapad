@@ -94,7 +94,11 @@ func (state *model) isCurrentlyDarkTheme() bool {
 }
 
 func (state *model) nextToggleThemeLabel() string {
-	if state.isCurrentlyDarkTheme() {
+	return state.nextToggleThemeLabelFor(state.isCurrentlyDarkTheme())
+}
+
+func (state *model) nextToggleThemeLabelFor(isDark bool) string {
+	if isDark {
 		target := strings.TrimSpace(state.preferredLightTheme)
 		if target != "" && target != string(preferences.ClassicLight) {
 			for _, th := range state.allPortableThemes() {

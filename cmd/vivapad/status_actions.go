@@ -54,6 +54,11 @@ var quickIndentChoices = []string{
 }
 
 func (state *model) statusIndentLabel(doc *document.Document) string {
+	label, _ := state.statusIndentDisplay(doc)
+	return label
+}
+
+func (state *model) statusIndentDisplay(doc *document.Document) (string, float32) {
 	useTabs := state.indentMode == "tabs"
 	width := state.tabWidth
 	if doc != nil && doc.Editor != nil {
@@ -71,9 +76,47 @@ func (state *model) statusIndentLabel(doc *document.Document) string {
 		width = 4
 	}
 	if useTabs {
-		return state.tr("Tabs: ", "制表符: ") + strconv.Itoa(width)
+		if state.chineseUI {
+			switch width {
+			case 2:
+				return "制表符: 2", 76
+			case 4:
+				return "制表符: 4", 76
+			case 8:
+				return "制表符: 8", 76
+			}
+			return "制表符: " + strconv.Itoa(width), 0
+		}
+		switch width {
+		case 2:
+			return "Tabs: 2", 68
+		case 4:
+			return "Tabs: 4", 68
+		case 8:
+			return "Tabs: 8", 68
+		}
+		return "Tabs: " + strconv.Itoa(width), 0
 	}
-	return state.tr("Spaces: ", "空格: ") + strconv.Itoa(width)
+	if state.chineseUI {
+		switch width {
+		case 2:
+			return "空格: 2", 68
+		case 4:
+			return "空格: 4", 68
+		case 8:
+			return "空格: 8", 68
+		}
+		return "空格: " + strconv.Itoa(width), 0
+	}
+	switch width {
+	case 2:
+		return "Spaces: 2", 76
+	case 4:
+		return "Spaces: 4", 76
+	case 8:
+		return "Spaces: 8", 76
+	}
+	return "Spaces: " + strconv.Itoa(width), 0
 }
 
 var quickLanguages = func() []string {

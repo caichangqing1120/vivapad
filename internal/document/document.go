@@ -62,7 +62,9 @@ type Document struct {
 	lineCountValid  bool
 	lineCountEditor *text.Editor
 	lineCountRev    uint64
+	lineCountCursor uint64
 	lineCountVal    int
+	lineCountBuf    []text.LineEdit
 
 	posCacheValid  bool
 	posCacheEditor *text.Editor
@@ -104,12 +106,18 @@ func New(name string) *Document {
 // bindChangeHistory once the editor can no longer be replaced.
 func newDocument(name string, editor *text.Editor) *Document {
 	doc := &Document{Name: name, Editor: editor, newline: "\n", savedNewline: "\n"}
-	labels := bytes.Repeat([]byte{'L'}, strings.Count(editor.String(), "\n"))
+	lfCount := strings.Count(editor.String(), "\n")
+	labels := bytes.Repeat([]byte{'L'}, lfCount)
 	if editor.TrackLFLabels(labels, 'L', mapLFLineEndings) {
 		doc.eolEditor = editor
 	}
 	editor.SetSavePoint()
-	editor.TrackLineEdits()
+	cursor := editor.TrackLineEdits()
+	doc.lineCountValid = true
+	doc.lineCountEditor = editor
+	doc.lineCountRev = cursor
+	doc.lineCountCursor = cursor
+	doc.lineCountVal = lfCount + 1
 	return doc
 }
 
@@ -760,13 +768,30 @@ func (doc *Document) LineCount() int {
 		return doc.LargeLineCount()
 	}
 	rev := doc.Editor.TrackEdits()
-	if doc.lineCountValid && doc.lineCountEditor == doc.Editor && doc.lineCountRev == rev {
-		return doc.lineCountVal
+	if doc.lineCountValid && doc.lineCountEditor == doc.Editor {
+		if doc.lineCountRev == rev {
+			return doc.lineCountVal
+		}
+		edits, next, complete := doc.Editor.LineEditsSince(doc.lineCountCursor, doc.lineCountBuf[:0])
+		doc.lineCountBuf = edits[:0]
+		if complete {
+			for _, edit := range edits {
+				doc.lineCountVal += edit.InsertedLines - edit.RemovedLines
+			}
+			if doc.lineCountVal < 1 {
+				doc.lineCountVal = 1
+			}
+			doc.lineCountCursor = next
+			doc.lineCountRev = rev
+			return doc.lineCountVal
+		}
 	}
+	cursor := doc.Editor.TrackLineEdits()
 	count := strings.Count(doc.Editor.String(), "\n") + 1
 	doc.lineCountValid = true
 	doc.lineCountEditor = doc.Editor
 	doc.lineCountRev = rev
+	doc.lineCountCursor = cursor
 	doc.lineCountVal = count
 	return count
 }

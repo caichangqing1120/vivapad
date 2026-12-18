@@ -155,8 +155,10 @@ func (state *model) paintStatus(canvas *gfx.Canvas, width, y float32) {
 		shown = append(shown, statusCell{statusLargeModeID, state.tr("Large Mode", "大文件模式"), 86})
 	}
 	if !large && width >= 780 {
-		indentLabel := state.statusIndentLabel(doc)
-		indentW := max(float32(66), canvas.TextWidth(indentLabel, 11)+18)
+		indentLabel, indentW := state.statusIndentDisplay(doc)
+		if indentW == 0 {
+			indentW = max(float32(66), canvas.TextWidth(indentLabel, 11)+18)
+		}
 		shown = append(shown, statusCell{statusIndentID, indentLabel, indentW})
 	}
 	if fontSize := state.paneFontSize(state.activePane); fontSize != 13 && width >= 720 {
