@@ -479,4 +479,39 @@ func TestFindRespectsRootAnchoredAndNestedGitignore(t *testing.T) {
 	if got2["sub/out/drop.txt"] {
 		t.Fatalf("directory-only out/ should have excluded sub/out/drop.txt, matches=%v", got2)
 	}
+
+	// Negated .gitignore rules (!keep.log) must re-include files excluded by earlier rules,
+	// including across nested .gitignore layers.
+	negRoot := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(negRoot); err == nil {
+		negRoot = resolved
+	}
+	writeTestFile(t, filepath.Join(negRoot, ".gitignore"), []byte("*.log\n!keep.log\n"))
+	writeTestFile(t, filepath.Join(negRoot, "drop.log"), []byte("needle"))
+	writeTestFile(t, filepath.Join(negRoot, "keep.log"), []byte("needle"))
+	writeTestFile(t, filepath.Join(negRoot, "sub", ".gitignore"), []byte("!nested.log\n"))
+	writeTestFile(t, filepath.Join(negRoot, "sub", "nested.log"), []byte("needle"))
+	writeTestFile(t, filepath.Join(negRoot, "sub", "skip.log"), []byte("needle"))
+	res3, err := Find(context.Background(), negRoot, "needle", document.SearchOptions{}, Options{
+		Pattern:          "*",
+		Recursive:        true,
+		RespectGitignore: true,
+	})
+	if err != nil {
+		t.Fatalf("Find negated .gitignore failed: %v", err)
+	}
+	got3 := make(map[string]bool, len(res3.Matches))
+	for _, m := range res3.Matches {
+		rel, err := filepath.Rel(negRoot, m.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got3[filepath.ToSlash(rel)] = true
+	}
+	if got3["drop.log"] || got3["sub/skip.log"] {
+		t.Fatalf("*.log should still exclude drop.log and sub/skip.log, matches=%v", got3)
+	}
+	if !got3["keep.log"] || !got3["sub/nested.log"] {
+		t.Fatalf("negated .gitignore rules should re-include keep.log and sub/nested.log, matches=%v", got3)
+	}
 }

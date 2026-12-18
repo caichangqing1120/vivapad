@@ -50,3 +50,32 @@ func TestParseNDJSONAndStreamColumnStatsHLL(t *testing.T) {
 		t.Fatalf("unexpected markdown:\n%s", md)
 	}
 }
+
+func TestUpdateNDJSONLineKeepsLargeJSONNumbersNumeric(t *testing.T) {
+	src := `{"id":1,"val":42,"nullField":null}` + "\n"
+	out, err := UpdateNDJSONLine(src, 0, "val", "1e400")
+	if err != nil {
+		t.Fatalf("UpdateNDJSONLine(1e400): %v", err)
+	}
+	if out != `{"id":1,"val":1e400,"nullField":null}`+"\n" {
+		t.Fatalf("1e400 became non-numeric: %s", out)
+	}
+	out2, err := UpdateNDJSONLine(src, 0, "nullField", "-999999999999999999999999999999.5e500")
+	if err != nil {
+		t.Fatalf("UpdateNDJSONLine(big decimal): %v", err)
+	}
+	if out2 != `{"id":1,"val":42,"nullField":-999999999999999999999999999999.5e500}`+"\n" {
+		t.Fatalf("large decimal became non-numeric: %s", out2)
+	}
+	// Invalid JSON number syntax (leading zero, +prefix, NaN) must remain safely string-encoded.
+	for _, invalid := range []string{"01", "+5", "1.", ".5", "NaN", "1e"} {
+		got, err := UpdateNDJSONLine(src, 0, "val", invalid)
+		if err != nil {
+			t.Fatalf("UpdateNDJSONLine(%q): %v", invalid, err)
+		}
+		want := fmt.Sprintf(`{"id":1,"val":%q,"nullField":null}`+"\n", invalid)
+		if got != want {
+			t.Fatalf("invalid number %q: got %s, want %s", invalid, got, want)
+		}
+	}
+}

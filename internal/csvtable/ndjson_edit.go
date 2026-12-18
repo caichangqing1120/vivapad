@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 )
 
@@ -121,7 +120,7 @@ func encodeReplacementJSONValue(origKind byte, newValue string) string {
 		if trimmed == "null" {
 			return "null"
 		}
-		if _, err := strconv.ParseFloat(trimmed, 64); err == nil && json.Valid([]byte(trimmed)) {
+		if isValidJSONNumber(trimmed) {
 			return trimmed
 		}
 		b, _ := json.Marshal(newValue)
@@ -145,7 +144,7 @@ func encodeReplacementJSONValue(origKind byte, newValue string) string {
 		if trimmed == "true" || trimmed == "false" {
 			return trimmed
 		}
-		if _, err := strconv.ParseFloat(trimmed, 64); err == nil && json.Valid([]byte(trimmed)) {
+		if isValidJSONNumber(trimmed) {
 			return trimmed
 		}
 		b, _ := json.Marshal(newValue)
@@ -154,14 +153,61 @@ func encodeReplacementJSONValue(origKind byte, newValue string) string {
 		if trimmed == "null" || trimmed == "true" || trimmed == "false" {
 			return trimmed
 		}
-		if trimmed != "" {
-			if _, err := strconv.ParseFloat(trimmed, 64); err == nil && json.Valid([]byte(trimmed)) {
-				return trimmed
-			}
+		if isValidJSONNumber(trimmed) {
+			return trimmed
 		}
 		b, _ := json.Marshal(newValue)
 		return string(b)
 	}
+}
+
+// isValidJSONNumber validates RFC 8259 JSON number grammar without requiring
+// the magnitude to fit in float64 (so values like 1e400 stay numeric).
+func isValidJSONNumber(s string) bool {
+	if s == "" {
+		return false
+	}
+	i := 0
+	if s[i] == '-' {
+		i++
+		if i >= len(s) {
+			return false
+		}
+	}
+	if s[i] == '0' {
+		i++
+	} else if s[i] >= '1' && s[i] <= '9' {
+		i++
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+	} else {
+		return false
+	}
+	if i < len(s) && s[i] == '.' {
+		i++
+		start := i
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i == start {
+			return false
+		}
+	}
+	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+		i++
+		if i < len(s) && (s[i] == '+' || s[i] == '-') {
+			i++
+		}
+		start := i
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i == start {
+			return false
+		}
+	}
+	return i == len(s)
 }
 
 func scanTopLevelObjectProps(s string, openIdx, closeIdx int) ([]jsonObjectProp, error) {

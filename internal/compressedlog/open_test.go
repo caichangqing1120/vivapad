@@ -149,4 +149,13 @@ func TestOpenToTempZipAndTarGzMultiEntry(t *testing.T) {
 	if got := FormatEntrySize(2048); got != "2.0K" {
 		t.Fatalf("FormatEntrySize(2048) = %q, want 2.0K", got)
 	}
+
+	// Aggregate extraction budget must reject batches whose combined bytes exceed the limit,
+	// even when each individual entry fits under the limit.
+	if _, _, err := ExtractEntriesToTemp(tgzPath, []string{"pods/api-server.log", "meta/config.yaml"}, 45); !errors.Is(err, ErrArchiveTooLarge) {
+		t.Fatalf("expected ErrArchiveTooLarge for aggregate tar.gz batch budget, got %v", err)
+	}
+	if _, _, err := ExtractEntriesToTemp(zipPath, []string{"logs/gateway.jsonl", "readme.txt"}, 45); !errors.Is(err, ErrArchiveTooLarge) {
+		t.Fatalf("expected ErrArchiveTooLarge for aggregate zip batch budget, got %v", err)
+	}
 }

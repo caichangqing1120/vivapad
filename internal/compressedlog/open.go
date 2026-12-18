@@ -368,21 +368,22 @@ func streamIntoTempFile(absArchive, display, inner, entryPath string, entries []
 }
 
 // ExtractEntriesToTemp extracts multiple selected entries from a .zip or .tar.gz/.tgz archive
-// in a single pass into one private 0700 temp directory, returning the extracted items in the
-// caller's requested order along with a combined cleanup function.
-func ExtractEntriesToTemp(archivePath string, entryPaths []string, maxBytesEach int64) ([]*Extracted, func() error, error) {
-	return ExtractEntriesToTempContext(context.Background(), archivePath, entryPaths, maxBytesEach)
+// in a single pass into one private 0700 temp directory, enforcing maxTotalBytes across the
+// entire batch and returning the extracted items in the caller's requested order along with
+// a combined cleanup function.
+func ExtractEntriesToTemp(archivePath string, entryPaths []string, maxTotalBytes int64) ([]*Extracted, func() error, error) {
+	return ExtractEntriesToTempContext(context.Background(), archivePath, entryPaths, maxTotalBytes)
 }
 
-func ExtractEntriesToTempContext(ctx context.Context, archivePath string, entryPaths []string, maxBytesEach int64) ([]*Extracted, func() error, error) {
+func ExtractEntriesToTempContext(ctx context.Context, archivePath string, entryPaths []string, maxTotalBytes int64) ([]*Extracted, func() error, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
-	if maxBytesEach <= 0 {
-		maxBytesEach = MaxDecompressedBytes
+	if maxTotalBytes <= 0 {
+		maxTotalBytes = MaxDecompressedBytes
 	}
 	var ordered []string
 	wanted := make(map[string]int, len(entryPaths))
@@ -414,6 +415,7 @@ func ExtractEntriesToTempContext(ctx context.Context, archivePath string, entryP
 	_ = os.Chmod(tmpDir, 0o700)
 	cleanup := func() error { return os.RemoveAll(tmpDir) }
 
+	var totalWritten int64
 	writeOne := func(idx int, entryPath string, r io.Reader) (*Extracted, error) {
 		inner := sanitizeFileName(filepath.Base(entryPath))
 		tempPath := filepath.Join(tmpDir, fmt.Sprintf("%03d-%s", idx, inner))
@@ -443,7 +445,8 @@ func ExtractEntriesToTempContext(ctx context.Context, archivePath string, entryP
 					}
 				}
 				written += int64(n)
-				if written > maxBytesEach {
+				totalWritten += int64(n)
+				if totalWritten > maxTotalBytes {
 					_ = out.Close()
 					return nil, ErrArchiveTooLarge
 				}
@@ -496,7 +499,7 @@ func ExtractEntriesToTempContext(ctx context.Context, archivePath string, entryP
 			if !ok || results[idx] != nil {
 				continue
 			}
-			if int64(entry.UncompressedSize64) > maxBytesEach {
+			if entry.UncompressedSize64 > uint64(maxTotalBytes-totalWritten) {
 				_ = cleanup()
 				return nil, nil, ErrArchiveTooLarge
 			}
@@ -545,7 +548,7 @@ func ExtractEntriesToTempContext(ctx context.Context, archivePath string, entryP
 			if !ok || results[idx] != nil {
 				continue
 			}
-			if hdr.Size > maxBytesEach {
+			if hdr.Size > maxTotalBytes-totalWritten {
 				_ = cleanup()
 				return nil, nil, ErrArchiveTooLarge
 			}

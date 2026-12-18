@@ -64,8 +64,12 @@ func loadRootGitignorePatterns(root string) []string {
 	var out []string
 	for _, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "!") {
+		if line == "" || strings.HasPrefix(line, "#") {
 			continue
+		}
+		negated := strings.HasPrefix(line, "!")
+		if negated {
+			line = strings.TrimPrefix(line, "!")
 		}
 		anchored := strings.HasPrefix(line, "/")
 		dirOnly := strings.HasSuffix(line, "/")
@@ -79,6 +83,9 @@ func loadRootGitignorePatterns(root string) []string {
 			if dirOnly {
 				norm += "/"
 			}
+			if negated {
+				norm = "!" + norm
+			}
 			out = append(out, norm)
 		}
 	}
@@ -91,6 +98,7 @@ type gitignoreLayer struct {
 }
 
 func matchesGitignoreLayers(relSlash, baseName string, layers []gitignoreLayer, isDir bool) bool {
+	ignored := false
 	for _, layer := range layers {
 		localRel := relSlash
 		if layer.baseDir != "" {
@@ -100,82 +108,99 @@ func matchesGitignoreLayers(relSlash, baseName string, layers []gitignoreLayer, 
 			}
 			localRel = relSlash[len(prefix):]
 		}
-		if matchesAnyExcludeEntry(localRel, baseName, layer.patterns, isDir) {
-			return true
-		}
+		ignored = evalExcludePatterns(localRel, baseName, layer.patterns, isDir, ignored)
 	}
-	return false
+	return ignored
 }
 
 func matchesAnyExcludeEntry(relSlash, baseName string, excludes []string, isDir bool) bool {
 	if len(excludes) == 0 {
 		return false
 	}
-	for _, pat := range excludes {
+	return evalExcludePatterns(relSlash, baseName, excludes, isDir, false)
+}
+
+func evalExcludePatterns(relSlash, baseName string, excludes []string, isDir, ignored bool) bool {
+	for _, raw := range excludes {
+		if raw == "" {
+			continue
+		}
+		negated := strings.HasPrefix(raw, "!")
+		pat := raw
+		if negated {
+			pat = strings.TrimPrefix(raw, "!")
+		}
+		if matchesExcludePattern(relSlash, baseName, pat, isDir, negated) {
+			ignored = !negated
+		}
+	}
+	return ignored
+}
+
+func matchesExcludePattern(relSlash, baseName, pat string, isDir, negated bool) bool {
+	if pat == "" {
+		return false
+	}
+	dirOnly := strings.HasSuffix(pat, "/")
+	if dirOnly {
+		pat = strings.TrimSuffix(pat, "/")
 		if pat == "" {
-			continue
+			return false
 		}
-		dirOnly := strings.HasSuffix(pat, "/")
-		if dirOnly {
-			pat = strings.TrimSuffix(pat, "/")
-			if pat == "" {
-				continue
-			}
+	}
+	if strings.HasPrefix(pat, "/") {
+		anchored := strings.TrimPrefix(pat, "/")
+		if anchored == "" {
+			return false
 		}
-		if strings.HasPrefix(pat, "/") {
-			anchored := strings.TrimPrefix(pat, "/")
-			if anchored == "" {
-				continue
-			}
-			if strings.HasPrefix(relSlash, anchored+"/") {
-				return true
-			}
-			if dirOnly && !isDir {
-				continue
-			}
-			if relSlash == anchored {
-				return true
-			}
-			if ok, _ := filepath.Match(anchored, relSlash); ok {
-				return true
-			}
-			continue
-		}
-		if strings.Contains(pat, "/") {
-			if strings.HasPrefix(relSlash, pat+"/") {
-				return true
-			}
-			if dirOnly && !isDir {
-				continue
-			}
-			if relSlash == pat {
-				return true
-			}
-			if ok, _ := filepath.Match(pat, relSlash); ok {
-				return true
-			}
-			continue
-		}
-		if strings.HasPrefix(relSlash, pat+"/") || strings.Contains(relSlash, "/"+pat+"/") {
+		if !negated && strings.HasPrefix(relSlash, anchored+"/") {
 			return true
 		}
 		if dirOnly && !isDir {
-			continue
+			return false
 		}
-		if baseName == pat || relSlash == pat {
+		if relSlash == anchored {
 			return true
 		}
-		if ok, _ := filepath.Match(pat, baseName); ok {
+		if ok, _ := filepath.Match(anchored, relSlash); ok {
+			return true
+		}
+		return false
+	}
+	if strings.Contains(pat, "/") {
+		if !negated && strings.HasPrefix(relSlash, pat+"/") {
+			return true
+		}
+		if dirOnly && !isDir {
+			return false
+		}
+		if relSlash == pat {
 			return true
 		}
 		if ok, _ := filepath.Match(pat, relSlash); ok {
 			return true
 		}
+		return false
+	}
+	if !negated && (strings.HasPrefix(relSlash, pat+"/") || strings.Contains(relSlash, "/"+pat+"/")) {
+		return true
+	}
+	if dirOnly && !isDir {
+		return false
+	}
+	if baseName == pat || relSlash == pat {
+		return true
+	}
+	if ok, _ := filepath.Match(pat, baseName); ok {
+		return true
+	}
+	if ok, _ := filepath.Match(pat, relSlash); ok {
+		return true
 	}
 	return false
 }
 
-// LoadRootGitignorePatterns loads simple non-negated patterns from root/.gitignore.
+// LoadRootGitignorePatterns loads patterns (including negated !rules) from root/.gitignore.
 func LoadRootGitignorePatterns(root string) []string {
 	return loadRootGitignorePatterns(root)
 }
