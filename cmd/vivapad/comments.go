@@ -134,19 +134,6 @@ func (state *model) commentMultiSelection(pane int, doc *document.Document, step
 	}
 	slices.Sort(lineStarts)
 	prefix := step.LinePrefix
-	allCommented := true
-	for _, ls := range lineStarts {
-		end := len(before)
-		if nl := strings.IndexByte(before[ls:], '\n'); nl >= 0 {
-			end = ls + nl
-		}
-		trimmed := strings.TrimLeft(before[ls:end], " \t")
-		if trimmed == "" || !strings.HasPrefix(trimmed, prefix) {
-			allCommented = false
-			break
-		}
-	}
-	remove := step.Comment == "line-remove" || (step.Comment == "line-toggle" && allCommented)
 	var changes []text.Replacement
 	for _, ls := range lineStarts {
 		end := len(before)
@@ -157,11 +144,13 @@ func (state *model) commentMultiSelection(pane int, doc *document.Document, step
 		for ls+indentBytes < end && (before[ls+indentBytes] == ' ' || before[ls+indentBytes] == '\t') {
 			indentBytes++
 		}
-		if remove {
-			rest := before[ls+indentBytes : end]
-			if !strings.HasPrefix(rest, prefix) {
-				continue
-			}
+		if ls+indentBytes >= end {
+			continue
+		}
+		rest := before[ls+indentBytes : end]
+		commented := strings.HasPrefix(rest, prefix)
+		switch {
+		case step.Comment != "line-add" && commented:
 			delBytes := len(prefix)
 			if len(rest) > delBytes && rest[delBytes] == ' ' {
 				delBytes++
@@ -169,7 +158,7 @@ func (state *model) commentMultiSelection(pane int, doc *document.Document, step
 			rStart := doc.Editor.RuneIndex(ls + indentBytes)
 			rEnd := doc.Editor.RuneIndex(ls + indentBytes + delBytes)
 			changes = append(changes, text.Replacement{Range: text.Range{Start: rStart, End: rEnd}, Text: ""})
-		} else {
+		case step.Comment != "line-remove":
 			rStart := doc.Editor.RuneIndex(ls + indentBytes)
 			changes = append(changes, text.Replacement{Range: text.Range{Start: rStart, End: rStart}, Text: prefix + " "})
 		}

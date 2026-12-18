@@ -216,7 +216,10 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 						if state.paneDocs[pane] == doc {
 							state.paneDocs[pane] = nextSource
 						}
-					} else if state.comparison == nil {
+					} else {
+						if state.comparison != nil {
+							state.clearComparison()
+						}
 						state.resetPaneOwnership()
 						state.toggleSplit()
 					}

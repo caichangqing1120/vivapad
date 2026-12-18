@@ -170,6 +170,13 @@ func (r *Regexp) NumSubexp() int {
 // to each block; patterns that may consume newlines, absolute anchors, and
 // inline flag changes use the entire input, still subject to the 16 MiB limit.
 func (r *Regexp) FindAll(ctx context.Context, text string) ([][]int, error) {
+	return r.FindLimit(ctx, text, 0, nil)
+}
+
+// FindLimit returns up to limit nonoverlapping UTF-8 byte submatch indices
+// (all matches when limit <= 0). When accept is non-nil, only matches for
+// which accept(start, end) returns true are collected and counted toward limit.
+func (r *Regexp) FindLimit(ctx context.Context, text string, limit int, accept func(start, end int) bool) ([][]int, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -211,10 +218,28 @@ func (r *Regexp) FindAll(ctx context.Context, text string) ([][]int, error) {
 			return
 		}
 		if r.engine == EngineRE2 {
-			done <- result{matches: r.re2.FindAllStringSubmatchIndex(text, -1)}
+			if accept == nil {
+				n := -1
+				if limit > 0 {
+					n = limit
+				}
+				done <- result{matches: r.re2.FindAllStringSubmatchIndex(text, n)}
+				return
+			}
+			all := r.re2.FindAllStringSubmatchIndex(text, -1)
+			filtered := all[:0]
+			for _, m := range all {
+				if accept(m[0], m[1]) {
+					filtered = append(filtered, m)
+					if limit > 0 && len(filtered) >= limit {
+						break
+					}
+				}
+			}
+			done <- result{matches: filtered}
 			return
 		}
-		matches, err := r.findPCRE(workCtx, text)
+		matches, err := r.findPCRELimit(workCtx, text, limit, accept)
 		done <- result{matches, err}
 	}()
 	select {
@@ -229,6 +254,10 @@ func (r *Regexp) FindAll(ctx context.Context, text string) ([][]int, error) {
 }
 
 func (r *Regexp) findPCRE(ctx context.Context, text string) ([][]int, error) {
+	return r.findPCRELimit(ctx, text, 0, nil)
+}
+
+func (r *Regexp) findPCRELimit(ctx context.Context, text string, limit int, accept func(start, end int) bool) ([][]int, error) {
 	var matches [][]int
 	previousEnd := -1
 	for start := 0; ; {
@@ -269,18 +298,23 @@ func (r *Regexp) findPCRE(ctx context.Context, text string) ([][]int, error) {
 			// following a match, just like regexp.FindAllStringSubmatchIndex.
 			artificialEOF := lo == hi && hi == end && end < len(text)
 			if !(lo == hi && lo == previousEnd || artificialEOF) {
-				indices := make([]int, 2*(r.NumSubexp()+1))
-				for i := range indices {
-					indices[i] = -1
-				}
-				for _, number := range r.groups {
-					g := m.GroupByNumber(number)
-					if g != nil && len(g.Captures) > 0 {
-						indices[2*number] = offsets[g.RuneIndex]
-						indices[2*number+1] = offsets[g.RuneIndex+g.RuneLength]
+				if accept == nil || accept(lo, hi) {
+					indices := make([]int, 2*(r.NumSubexp()+1))
+					for i := range indices {
+						indices[i] = -1
+					}
+					for _, number := range r.groups {
+						g := m.GroupByNumber(number)
+						if g != nil && len(g.Captures) > 0 {
+							indices[2*number] = offsets[g.RuneIndex]
+							indices[2*number+1] = offsets[g.RuneIndex+g.RuneLength]
+						}
+					}
+					matches = append(matches, indices)
+					if limit > 0 && len(matches) >= limit {
+						return matches, nil
 					}
 				}
-				matches = append(matches, indices)
 			}
 			if !artificialEOF {
 				previousEnd = hi

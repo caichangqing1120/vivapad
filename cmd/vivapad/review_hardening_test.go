@@ -824,3 +824,62 @@ func TestCodexBotRound2P2Findings(t *testing.T) {
 		t.Fatalf("large-file logical selection pipelineSource failed: ok=%v scope=%v len=%d", ok, scope, len(src))
 	}
 }
+
+func TestCodexBotReview6411756254Findings(t *testing.T) {
+	// 1. Large-file viewport search marks must use a single bounded regex scan and preserve line anchors.
+	dense := strings.Repeat("a", 256<<10)
+	started := time.Now()
+	dotSpans := findLargeViewportSearchSpans(dense, ".", document.SearchOptions{Regex: true})
+	pcreSpans := findLargeViewportSearchSpans(dense, `(?=a)a`, document.SearchOptions{Regex: true})
+	if len(dotSpans) != 400 || len(pcreSpans) != 400 {
+		t.Fatalf("expected 400 bounded spans for dot=%d pcre=%d", len(dotSpans), len(pcreSpans))
+	}
+	if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
+		t.Fatalf("findLargeViewportSearchSpans took %v on 256 KiB dense regex", elapsed)
+	}
+	anchorSpans := findLargeViewportSearchSpans("foo foo\nfoo bar", `(?m)^foo`, document.SearchOptions{Regex: true})
+	if len(anchorSpans) != 2 || anchorSpans[0] != (text.Span{Start: 0, End: 3}) || anchorSpans[1] != (text.Span{Start: 8, End: 11}) {
+		t.Fatalf("anchor spans corrupted by suffix slicing: %+v", anchorSpans)
+	}
+
+	// 2. Dragging the sole tab out of a split pane in compare mode must clear comparison and collapse the empty pane.
+	state, _ := startDriver(t)
+	dLeft := state.space.Current()
+	dLeft.Editor.Insert("left line\n")
+	dRight := state.space.NewDocument()
+	dRight.Editor.Insert("right line\n")
+	state.splitEnabled = true
+	state.paneOwner = map[*document.Document]int{dLeft: 0, dRight: 1}
+	state.paneDocs = [2]*document.Document{dLeft, dRight}
+	state.activePane = 0
+	state.compareCommand(compareSplitCommand)
+	if state.comparison == nil || !state.splitEnabled {
+		t.Fatal("expected active split comparison before drag")
+	}
+	state.paneTabBounds[1] = gfx.Rect{X: 300, Y: 0, Width: 300, Height: 32}
+	state.tabDragDoc = dLeft
+	state.tabDragPane = 0
+	state.tabDragging = true
+	state.handlePointer(gfx.PointerEvent{Kind: gfx.PointerUp, X: 350, Y: 10})
+	if state.splitEnabled || state.comparison != nil || state.paneDocs[1] != nil {
+		t.Fatalf("dragging sole tab in compare mode left stale split/comparison: split=%v cmp=%v paneDocs=%v",
+			state.splitEnabled, state.comparison != nil, state.paneDocs)
+	}
+
+	// 3. Multi-cursor line-toggle must toggle each non-blank line independently without double-commenting.
+	state2, _ := startDriver(t)
+	doc := state2.space.Current()
+	doc.Name = "mixed.go"
+	doc.Editor.Insert("  // alpha\n  beta\n\n\t// gamma\nlast")
+	state2.paneDocs[0] = doc
+	doc.Editor.SetSelection(text.Range{Start: 0, End: doc.Editor.RuneIndex(len("  // alpha\n  beta\n\n\t// gamma"))})
+	state2.addCursorsToLineEnds()
+	if !state2.multiSelections[0].active || len(state2.multiSelections[0].ranges) != 4 {
+		t.Fatalf("expected 4 line-end cursors, got active=%v ranges=%+v", state2.multiSelections[0].active, state2.multiSelections[0].ranges)
+	}
+	state2.applyCommentCommand(doc, "Toggle Single Line Comment")
+	want := "  alpha\n  // beta\n\n\tgamma\nlast"
+	if got := doc.Editor.String(); got != want {
+		t.Fatalf("multi-cursor mixed line-toggle = %q, want %q", got, want)
+	}
+}

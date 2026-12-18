@@ -518,3 +518,29 @@ func TestDocumentIncrementalInvalidUTF8Query(t *testing.T) {
 		t.Fatalf("invalid query matched: %v", spans)
 	}
 }
+
+func TestFirstMatchAndBoundedLimitStopEarlyOnDenseRegexes(t *testing.T) {
+	big := strings.Repeat("a", 256<<10)
+	for _, tc := range []struct {
+		name  string
+		query string
+	}{
+		{"RE2 dot", "."},
+		{"PCRE lookahead", `(?=a)a`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			started := time.Now()
+			sp, ok := FirstMatchInText(big, tc.query, SearchOptions{Regex: true})
+			if !ok || sp != (text.Span{Start: 0, End: 1}) {
+				t.Fatalf("FirstMatchInText(%q) = %+v, %v", tc.query, sp, ok)
+			}
+			spans, truncated, err := MatchesInTextWithLimit(t.Context(), big, tc.query, SearchOptions{Regex: true}, 400)
+			if err != nil || !truncated || len(spans) != 400 {
+				t.Fatalf("MatchesInTextWithLimit(%q) = len:%d truncated:%v err:%v", tc.query, len(spans), truncated, err)
+			}
+			if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
+				t.Fatalf("bounded regex scan %q took %v, expected early stop", tc.query, elapsed)
+			}
+		})
+	}
+}

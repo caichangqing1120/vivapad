@@ -7,6 +7,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 	"vivapad/internal/crashguard"
 
@@ -704,15 +705,11 @@ func findLargeViewportSearchSpans(value, query string, options document.SearchOp
 		return nil
 	}
 	const maxSpans = 400
-	var out []text.Span
-	pos := 0
-	for pos < len(value) && len(out) < maxSpans {
-		sp, ok := document.FirstMatchInText(value[pos:], query, options)
-		if !ok || sp.End <= sp.Start {
-			break
-		}
-		out = append(out, text.Span{Start: pos + sp.Start, End: pos + sp.End})
-		pos += sp.End
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	spans, _, err := document.MatchesInTextWithLimit(ctx, value, query, options, maxSpans)
+	if err != nil {
+		return nil
 	}
-	return out
+	return spans
 }
