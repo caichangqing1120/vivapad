@@ -218,11 +218,15 @@ func (state *model) command(command string) {
 			return
 		}
 	}
-	if state.isReadOnly(doc) && state.commandRequiresWritable(dispatchCmd, spec, hasSpec) {
+	previewOnly := state.markdownPreviewOnlyActive()
+	if (previewOnly || state.isReadOnly(doc)) && state.commandRequiresWritable(dispatchCmd, spec, hasSpec) {
 		if hasSpec {
 			state.recordWorkbenchDispatch(spec.ID, workbench.GateReadOnly, state.newCommandContext().ActiveDocument())
 		}
 		state.notice = "Read-only document"
+		if previewOnly {
+			state.notice = state.tr("Switch to split view to edit Markdown", "切回分栏后即可编辑 Markdown")
+		}
 		return
 	}
 	if tool.transform != nil {
@@ -375,10 +379,17 @@ func (state *model) command(command string) {
 		state.toggleArchiveExplorer()
 	case markdownPreviewCommand:
 		state.markdownPreviewOpen = !state.markdownPreviewOpen
+		state.markdownPreviewOnly = false
 		if state.markdownPreviewOpen && state.splitEnabled {
 			state.toggleSplit()
 		}
 		state.invalidator.Invalidate()
+	case markdownPreviewOnlyCommand:
+		if state.canShowMarkdownPreview(doc) {
+			state.markdownPreviewOpen = true
+			state.markdownPreviewOnly = !state.markdownPreviewOnly
+			state.invalidator.Invalidate()
+		}
 	case exportMarkdownHTMLCommand:
 		state.exportMarkdownHTML()
 	case "Document Map":

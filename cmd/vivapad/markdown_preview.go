@@ -13,11 +13,16 @@ import (
 	"vivapad/internal/syntax"
 )
 
-const markdownPreviewCommand = "Markdown Preview"
+const (
+	markdownPreviewCommand     = "Markdown Preview"
+	markdownPreviewOnlyCommand = "Markdown Preview Only"
+)
 
 var (
-	markdownLinkScope  = tree.Sub(page, tree.Name("markdown-preview-links"))
-	markdownSplitterID = tree.ID(page, "markdown-preview-splitter")
+	markdownLinkScope     = tree.Sub(page, tree.Name("markdown-preview-links"))
+	markdownSplitterID    = tree.ID(page, "markdown-preview-splitter")
+	markdownPreviewOnlyID = tree.ID(page, "markdown-preview-only")
+	markdownPreviewBarID  = tree.ID(page, "markdown-preview-scrollbar")
 )
 
 type markdownSplitState struct {
@@ -28,12 +33,32 @@ type markdownSplitState struct {
 	dragging   bool
 }
 
-func (state *model) shouldShowMarkdownPreview(doc *document.Document) bool {
-	if !state.markdownPreviewOpen || doc == nil || doc.Lightweight() || doc.LargeFile() != nil {
+type markdownPreviewState struct {
+	markdownPreviewOpen bool
+	markdownPreviewOnly bool
+	markdownMenuEnabled bool
+	markdownScrollY     float32
+	markdownMaxScroll   float32
+	markdownBody        gfx.Rect
+	markdownBarGrabY    float32
+	markdownSplit       markdownSplitState
+	markdownSync        markdownPreviewSyncState
+}
+
+func (state *model) canShowMarkdownPreview(doc *document.Document) bool {
+	if state.splitEnabled || state.distractionFree || state.comparison != nil || doc == nil || doc.Lightweight() || doc.LargeFile() != nil {
 		return false
 	}
 	lang := state.languageFor(doc)
 	return lang == ".md" || lang == ".markdown"
+}
+
+func (state *model) shouldShowMarkdownPreview(doc *document.Document) bool {
+	return state.markdownPreviewOpen && state.canShowMarkdownPreview(doc)
+}
+
+func (state *model) markdownPreviewOnlyActive() bool {
+	return state.markdownPreviewOnly && state.shouldShowMarkdownPreview(state.space.Current())
 }
 
 func (state *model) markdownSplitter(canvas *gfx.Canvas) components.Resizable {
@@ -73,11 +98,35 @@ func (state *model) markdownSplitPointer(event gfx.PointerEvent) gfx.EventResult
 	return gfx.EventResult{Handled: true}
 }
 
-func (state *model) scrollMarkdownPreview(event gfx.ScrollEvent) gfx.EventResult {
-	delta := event.StepY(36)
-	state.markdownScrollY = min(max(0, state.markdownScrollY+delta), state.markdownMaxScroll)
-	state.syncEditorFromPreview(state.codeEditorForPane(0), state.space.Current())
+func (state *model) markdownScrollArea(canvas *gfx.Canvas) components.ScrollArea {
+	body := state.markdownBody
+	content := gfx.Size{Width: body.Width, Height: body.Height + state.markdownMaxScroll}
+	theme := state.uiTheme()
+	theme.Border = state.palette().muted
+	return components.BeginScrollArea(canvas, theme, body, content).Offset(0, state.markdownScrollY)
+}
+
+func (state *model) scrollMarkdownPreviewTo(y float32) gfx.EventResult {
+	state.markdownScrollY = min(max(0, y), state.markdownMaxScroll)
+	if !state.markdownPreviewOnly {
+		state.syncEditorFromPreview(state.codeEditorForPane(0), state.space.Current())
+	}
 	return gfx.EventResult{Handled: true, Repaint: true}
+}
+
+func (state *model) markdownScrollbarPointer(event gfx.PointerEvent) gfx.EventResult {
+	geometry := state.markdownScrollArea(nil).Geometry()
+	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary {
+		thumb := geometry.VerticalThumb
+		state.markdownBarGrabY = event.Y - thumb.Y
+		if state.markdownBarGrabY >= 0 && state.markdownBarGrabY <= thumb.Height {
+			return gfx.EventResult{Handled: true}
+		}
+		state.markdownBarGrabY = thumb.Height / 2
+	} else if event.Kind != gfx.PointerMove || !event.Captured {
+		return gfx.EventResult{}
+	}
+	return state.scrollMarkdownPreviewTo(geometry.VerticalOffsetForThumb(event.Y - state.markdownBarGrabY))
 }
 
 type mdStyledFragment struct {
@@ -99,14 +148,28 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 	canvas.Fill(gfx.Rect{X: header.X, Y: header.Y + header.Height - 1, Width: header.Width, Height: 1}, palette.border)
 
 	titleRight := state.paintMarkdownHeaderControls(canvas, header)
-	if !state.markdownPreviewOpen {
-		return
+	if titleW := titleRight - (header.X + 10); titleW >= 24 {
+		title := canvas.FitLine(state.tr("Markdown Preview", "Markdown 实时预览"), 11, gfx.WeightRegular, titleW)
+		smallLabel(canvas, title, gfx.Rect{X: header.X + 10, Y: header.Y, Width: titleW, Height: header.Height}, palette.text, 11)
 	}
-	titleW := max(16, titleRight-(header.X+10))
-	title := canvas.FitLine(state.tr("Markdown Preview", "Markdown 实时预览"), 11, gfx.WeightRegular, titleW)
-	smallLabel(canvas, title, gfx.Rect{X: header.X + 10, Y: header.Y, Width: titleW, Height: header.Height}, palette.text, 11)
 
 	body := gfx.Rect{X: bounds.X, Y: bounds.Y + header.Height, Width: bounds.Width, Height: max(0, bounds.Height-header.Height)}
+	// One source line can wrap across many screens. Keep the position within
+	// its block before the new width replaces the preview's layout anchors.
+	reflow := body.Width != state.markdownBody.Width && state.markdownScrollY > 0
+	atEnd := reflow && state.markdownScrollY == state.markdownMaxScroll
+	blockIndex := -1
+	var blockFraction float32
+	if reflow && !atEnd {
+		for i, anchor := range state.markdownSync.anchors {
+			if state.markdownScrollY < anchor.bottomY {
+				blockIndex = i
+				blockFraction = (state.markdownScrollY - anchor.topY) / max(1, anchor.bottomY-anchor.topY)
+				break
+			}
+		}
+	}
+	state.markdownBody = body
 	canvas.Fill(body, palette.editorBackground)
 	canvas.HitWithOptions(markdownPreviewID, body, state.tr("Markdown preview", "Markdown 预览"), gfx.HitOptions{Role: gfx.RoleGroup})
 
@@ -114,7 +177,7 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 	blocks := markdown.Parse(doc.Editor.String())
 	if len(blocks) == 0 {
 		smallLabel(canvas, state.tr("Empty Markdown document", "Markdown 文档为空"), body.Inset(gfx.All(16)), palette.muted, 12)
-		state.markdownMaxScroll = 0
+		state.markdownScrollY, state.markdownMaxScroll = 0, 0
 		return
 	}
 
@@ -138,7 +201,7 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 		}
 		lines := wrapRichMarkdownSpans(canvas, spans, baseSize, baseWeight, monoCellW, availW)
 		for _, ln := range lines {
-			if curY+lineH >= 4 && curY+6 <= body.Height {
+			if middle := curY + lineH/2; middle >= 0 && middle <= body.Height {
 				x := startX
 				for _, f := range ln.frags {
 					if f.text == "" {
@@ -331,7 +394,19 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 	}
 	totalH += padY
 	state.markdownMaxScroll = max(0, totalH-body.Height)
-	state.markdownScrollY = min(state.markdownScrollY, state.markdownMaxScroll)
+	nextY := min(state.markdownScrollY, state.markdownMaxScroll)
+	if atEnd {
+		nextY = state.markdownMaxScroll
+	} else if blockIndex >= 0 && blockIndex < len(state.markdownSync.anchors) {
+		anchor := state.markdownSync.anchors[blockIndex]
+		nextY = min(state.markdownMaxScroll, anchor.topY+blockFraction*(anchor.bottomY-anchor.topY))
+	}
+	if state.markdownScrollY != nextY {
+		state.markdownScrollY = nextY
+		state.invalidator.Invalidate()
+	}
+	area := state.markdownScrollArea(canvas).VerticalScrollbar(markdownPreviewBarID, state.tr("Markdown preview scrollbar", "Markdown 预览滚动条"), "")
+	area.EndContent()
 }
 
 func paintHighlightedPreviewCodeLine(canvas *gfx.Canvas, line string, runs []components.CodeEditorRun, bounds gfx.Rect, monoFace gfx.MonoFace, cellW float32, defaultInk gfx.Color) {

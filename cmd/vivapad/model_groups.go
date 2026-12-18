@@ -114,21 +114,17 @@ type modelSyntaxThemeState struct {
 // Migration note: new search/filter sub-panels should attach to dedicated sub-structs
 // (like logFilter, timeSliceUI, pipelineUI, searchAssist) rather than flat fields.
 type modelSearchReplaceState struct {
+	markdownPreviewState
 	resultCustomHeight            float32
 	resultResizing                bool
 	resultResizeStartY            float32
 	resultResizeStartH            float32
 	outlineFilter                 *text.Editor
 	outlineFilterFocus            bool
-	markdownScrollY               float32
-	markdownMaxScroll             float32
 	pipelineUI                    *pipelineUIState
 	replaceExcluded               map[string]bool
 	liveSearchDoc                 *document.Document
 	liveSearchMark                text.Span
-	markdownPreviewOpen           bool
-	markdownSplit                 markdownSplitState
-	markdownSync                  markdownPreviewSyncState
 	incrementOpen                 bool
 	incrementMatchCase            bool
 	incrementStatus               string

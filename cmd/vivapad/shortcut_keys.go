@@ -148,7 +148,7 @@ func (state *model) dispatchShortcut(event gfx.KeyEvent) gfx.EventResult {
 		}
 		return gfx.EventResult{}
 	}
-	if command == original {
+	if command == original && !state.markdownPreviewOnlyActive() {
 		var code components.CodeEditorCommand
 		switch command {
 		case "Indent Lines":

@@ -85,10 +85,11 @@ func (state *model) paintViewMenu(canvas *gfx.Canvas, size gfx.Size, origin floa
 			canvas.Rounded(item, 5, palette.hover)
 		}
 		checked := state.menuSelected(command)
+		disabled := state.isMenuCommandDisabled(menuIndexView, command)
 		if checked {
 			canvas.DrawIcon(checkIcon, gfx.Rect{X: item.X + 6, Y: item.Y + (rowHeight-14)/2, Width: 14, Height: 14}, palette.accent)
 		} else if icon, ok := menuCommandIcon(command); ok {
-			canvas.DrawIcon(icon, gfx.Rect{X: item.X + 6, Y: item.Y + (rowHeight-14)/2, Width: 14, Height: 14}, menuIconColor(palette, command, menuHot == id, false))
+			canvas.DrawIcon(icon, gfx.Rect{X: item.X + 6, Y: item.Y + (rowHeight-14)/2, Width: 14, Height: 14}, menuIconColor(palette, command, menuHot == id, disabled))
 		}
 		switch command {
 		case "Show Symbol", "Tab", "Fold Level", "Unfold Level", namedBrowserMenuCommand, themeMenuCommand, compareMenu, languageSubmenuCommand, windowSubmenuCommand:
@@ -116,9 +117,13 @@ func (state *model) paintViewMenu(canvas *gfx.Canvas, size gfx.Size, origin floa
 		}
 		display := state.preferenceText(command)
 		label := canvas.FitLine(display, 11, gfx.WeightRegular, max(20, item.Width-35-shortcutWidth))
-		smallLabel(canvas, label, gfx.Rect{X: item.X + 27, Y: item.Y, Width: max(20, item.Width-34-shortcutWidth), Height: item.Height}, palette.text, 11)
-		canvas.HitWithOptions(id, item, command, gfx.HitOptions{Role: gfx.RoleMenuItem, Checked: checked, Hint: display})
-		if canvas.Clicked(id) {
+		color := palette.text
+		if disabled {
+			color = palette.muted
+		}
+		smallLabel(canvas, label, gfx.Rect{X: item.X + 27, Y: item.Y, Width: max(20, item.Width-34-shortcutWidth), Height: item.Height}, color, 11)
+		canvas.HitWithOptions(id, item, command, gfx.HitOptions{Role: gfx.RoleMenuItem, Checked: checked, Hint: display, Disabled: disabled})
+		if !disabled && canvas.Clicked(id) {
 			chosen = command
 		}
 	}

@@ -122,6 +122,7 @@ func TestUnifiedMenuSpecSyncAcrossPlatforms(t *testing.T) {
 		outlinePanelCommand,
 		archiveExplorerCommand,
 		markdownPreviewCommand,
+		markdownPreviewOnlyCommand,
 		"Column Editor...",
 		"Begin/End Select",
 		"Begin/End Select in Column Mode",

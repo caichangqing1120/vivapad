@@ -301,6 +301,7 @@ func (state *model) syncNativeMenuBar() {
 	menus, appMenu := state.buildNativeMenus()
 	state.nativeMenuBar = state.application.SetMenuBar(menus) == nil
 	if state.nativeMenuBar {
+		state.markdownMenuEnabled = state.canShowMarkdownPreview(state.space.Current())
 		state.installDarwinAppMenu(appMenu)
 	}
 }

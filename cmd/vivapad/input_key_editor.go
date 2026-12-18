@@ -334,6 +334,11 @@ func (state *model) handleEditorAndDialogBodyKey(event gfx.KeyEvent) gfx.EventRe
 	if result := state.dispatchShortcut(event); result.Handled {
 		return result
 	}
+	if event.Target == markdownPreviewID && event.Modifiers == 0 {
+		if _, y, ok := state.markdownScrollArea(nil).ScrollForKey(0, state.markdownScrollY, event.Key, 36); ok {
+			return state.scrollMarkdownPreviewTo(y)
+		}
+	}
 	if state.resultsOpen && (event.Target == resultsPaneID || event.Target.Scope() == resultScope) {
 		index := state.resultSelected
 		handled := true

@@ -182,8 +182,8 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.archiveExplorer.visible && state.activeDock() == "archive" && (event.Target == archivePanelID || event.Target.Scope() == archiveRowScope || event.Target.Scope() == archiveCheckScope) {
 		return state.scrollArchivePanel(event)
 	}
-	if state.markdownPreviewOpen && event.Target == markdownPreviewID {
-		return state.scrollMarkdownPreview(event)
+	if state.markdownPreviewOpen && (event.Target == markdownPreviewID || event.Target == markdownPreviewBarID || event.Target.Scope() == markdownLinkScope) {
+		return state.scrollMarkdownPreviewTo(state.markdownScrollY + event.StepYIn(36, state.markdownBody.Height))
 	}
 	if state.snippetsUI != nil && state.snippetsUI.open && (event.Target == snippetsListID || event.Target.Scope() == snippetsRowScope) {
 		return scrollBoundedOffset(&state.snippetsUI.offset, len(state.snippetsUI.filtered), max(1, state.snippetsUI.visible), 1, 44, event)

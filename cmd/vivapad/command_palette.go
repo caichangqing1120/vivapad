@@ -164,6 +164,7 @@ var paletteCommands = [...]struct{ command, english, chinese string }{
 	{outlinePanelCommand, "View: Toggle Outline Panel", "视图：切换结构大纲面板"},
 	{archiveExplorerCommand, "View: Toggle Archive Explorer", "视图：切换归档包浏览器"},
 	{markdownPreviewCommand, "View: Toggle Markdown Preview", "视图：切换 Markdown 实时预览"},
+	{markdownPreviewOnlyCommand, "View: Toggle Markdown Preview Only", "视图：切换 Markdown 仅预览"},
 	{"Document Map", "View: Toggle Document Map", "视图：切换文档缩略图"},
 	{projectPanelCommand, "View: Toggle Projects Panel", "视图：切换项目面板"},
 	{"Monitoring (tail -f)", "View: Toggle Tail Monitoring", "视图：切换实时日志跟踪"},
@@ -250,6 +251,9 @@ func (state *model) openCommandPalette(mode string, returnFocus gfx.ID) {
 	}
 	state.commandPalette = palette
 	for _, command := range paletteCommands {
+		if command.command == markdownPreviewOnlyCommand && !state.canShowMarkdownPreview(palette.activeDoc) {
+			continue
+		}
 		if command.command == enableLargeEditCommand && !state.canEnableOverlay(state.space.Current()) {
 			continue
 		}

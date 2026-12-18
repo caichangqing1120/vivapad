@@ -42,7 +42,8 @@ func (state *model) restoreEditorCommandFocus(command string) {
 		"Read-Only on Current Document", "Read-Only for All Documents", "Clear Read-Only for All Documents",
 		"Monitoring (tail -f)",
 		"Show Line Numbers", "Word Wrap", "Zoom In", "Zoom Out", "Restore Default Zoom", "Toggle Full Screen Mode", distractionFreeCommand,
-		"Split View", "Move to Other View", "Clone to Other View", "Focus on Another View",
+		"Split View", splitHorizontallyCommand, "Move to Other View", "Clone to Other View", "Focus on Another View",
+		markdownPreviewCommand, markdownPreviewOnlyCommand,
 		"Fold All", "Unfold All", "Fold Current Level", "Unfold Current Level", "Hide Lines",
 		highlightTokenAutoCommand, extractStyledLinesCommand,
 		"Synchronize Vertical Scrolling", "Synchronize Horizontal Scrolling", "Synchronize Zoom Across Views":
@@ -172,6 +173,9 @@ func (state *model) focusEditorOnTabClick(canvas *gfx.Canvas) {
 }
 
 func (state *model) commandEditorFocusID() gfx.ID {
+	if state.markdownPreviewOnlyActive() {
+		return markdownPreviewID
+	}
 	if state.splitEnabled && state.activePane == 1 {
 		return rightEditorID
 	}

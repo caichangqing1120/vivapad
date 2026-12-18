@@ -26,12 +26,15 @@ func (state *model) paintEditor(canvas *gfx.Canvas, bounds gfx.Rect) {
 		state.notice = "Compare is unavailable for large documents"
 	}
 	if !state.splitEnabled {
-		if state.shouldShowMarkdownPreview(state.space.Current()) {
-			state.paintMarkdownSplit(canvas, bounds, state.space.Current())
-			state.paintTabDragSplitOverlay(canvas, bounds)
-			return
+		doc := state.space.Current()
+		switch {
+		case !state.shouldShowMarkdownPreview(doc):
+			state.paintPane(canvas, bounds, 0, doc)
+		case state.markdownPreviewOnly:
+			state.paintMarkdownPreview(canvas, bounds, doc)
+		default:
+			state.paintMarkdownSplit(canvas, bounds, doc)
 		}
-		state.paintPane(canvas, bounds, 0, state.space.Current())
 		state.paintTabDragSplitOverlay(canvas, bounds)
 		return
 	}

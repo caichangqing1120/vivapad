@@ -433,6 +433,7 @@ func (state *model) menuCommandForItemID(id gfx.ID) (string, bool) {
 
 func (state *model) isMenuCommandDisabled(menu int, command string) bool {
 	return menu == menuIndexWindow && command == "Recent Window" ||
+		command == markdownPreviewOnlyCommand && !state.canShowMarkdownPreview(state.space.Current()) ||
 		command == enableLargeEditCommand && !state.canEnableOverlay(state.space.Current()) ||
 		command == postItCommand && (state.requestDecoration == nil || state.requestAlwaysOnTop == nil || state.postIt.pending)
 }
@@ -1575,6 +1576,8 @@ func (state *model) menuSelected(command string) bool {
 		return state.archiveExplorer.visible
 	case markdownPreviewCommand:
 		return state.markdownPreviewOpen
+	case markdownPreviewOnlyCommand:
+		return state.markdownPreviewOnlyActive()
 	case stickyScrollCommand:
 		return state.stickyScroll
 	case fontLigaturesCommand:

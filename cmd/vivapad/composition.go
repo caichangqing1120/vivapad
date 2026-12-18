@@ -42,7 +42,7 @@ type provisionalComposition struct {
 // documentTextInput resolves one of VivaPad's two document editor surfaces. It
 // requests tentative composition for this document; other fields remain legacy.
 func (state *model) documentTextInput(pane int) *app.TextInput {
-	if pane < 0 || pane > 1 {
+	if pane < 0 || pane > 1 || state.markdownPreviewOnlyActive() {
 		return nil
 	}
 	doc := state.paneDocument(pane)
