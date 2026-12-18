@@ -43,6 +43,7 @@ type State struct {
 
 type ViewState struct {
 	Split      bool     `json:"split"`
+	Horizontal bool     `json:"horizontal,omitempty"`
 	Left       string   `json:"left"`
 	Right      string   `json:"right"`
 	RightPaths []string `json:"right_paths"`

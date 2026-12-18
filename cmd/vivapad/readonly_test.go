@@ -90,8 +90,9 @@ func TestToolbarReadOnlyFollowsActivePaneAndPreservesHistory(t *testing.T) {
 	checkButtons := func(stage string, readOnly bool) {
 		t.Helper()
 		want := map[gfx.ID]bool{
-			undoID: readOnly, redoID: readOnly, cutID: readOnly, pasteID: readOnly,
-			copyID: false, searchID: false, saveID: false, newID: false, openID: false,
+			undoID: readOnly, redoID: readOnly,
+			searchID: false, toolbarCompareID: false, toolbarPipelineID: false,
+			saveID: false, newID: false, openID: false,
 		}
 		for _, hit := range driver.Snapshot().Hits {
 			if disabled, ok := want[hit.ID]; ok {

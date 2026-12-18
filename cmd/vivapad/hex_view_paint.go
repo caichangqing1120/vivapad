@@ -155,12 +155,16 @@ func (state *model) paintHexView(canvas *gfx.Canvas, size gfx.Size) {
 	padRight := right - 8
 	y := inner.Y + 6
 
-	// Row 1: Title + File path + Open + Close
+	// Row 1: Title + File path + Browse + Open + Close
 	titleW := min(float32(110), max(72, inner.Width*0.16))
 	state.interfaceLabel(canvas, state.preferenceText(hexViewCommand), gfx.Rect{X: padX, Y: y, Width: titleW, Height: 25}, p.text, 13)
 	pathX := padX + titleW + 6
-	pathW := max(80, padRight-138-pathX)
+	browseW := float32(62)
+	pathW := max(80, padRight-138-browseW-6-pathX)
 	field(gfx.Rect{X: pathX, Y: y, Width: pathW, Height: 25}, hexPathID, state.tr("File path", "文件路径"), state.tr("Paste or type a file path", "粘贴或输入文件路径"), d.path.String(), d.confirmClose)
+	if button(hexBrowseOpenID, padRight-132-browseW-6, y, browseW, state.tr("Browse…", "浏览…"), d.confirmClose, false) {
+		canvas.AfterPaint(state.browseHexOpenFile)
+	}
 	if button(hexOpenID, padRight-132, y, 62, state.tr("Open", "打开"), d.confirmClose, false) {
 		state.loadHexPath()
 		canvas.RequestFocus(hexGridID)
@@ -257,7 +261,11 @@ func (state *model) paintHexView(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	if d.saveAs {
 		y += 30
-		field(gfx.Rect{X: padX, Y: y, Width: max(80, padRight-92-padX), Height: 25}, hexSavePathID, state.tr("Save As path", "另存为路径"), state.tr("Enter a different destination path, then press Enter", "输入其他目标路径并按 Enter"), d.savePath.String(), false)
+		browseSaveW := float32(62)
+		field(gfx.Rect{X: padX, Y: y, Width: max(80, padRight-92-browseSaveW-6-padX), Height: 25}, hexSavePathID, state.tr("Save As path", "另存为路径"), state.tr("Enter a different destination path, then press Enter", "输入其他目标路径并按 Enter"), d.savePath.String(), false)
+		if button(hexBrowseSaveID, padRight-86-browseSaveW-6, y, browseSaveW, state.tr("Browse…", "浏览…"), false, false) {
+			canvas.AfterPaint(state.browseHexSaveAsFile)
+		}
 		if button(hexSaveAsApplyID, padRight-86, y, 86, state.tr("Save As", "另存为"), false, false) {
 			state.saveHexView(true)
 		}

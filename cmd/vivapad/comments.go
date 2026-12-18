@@ -1,11 +1,14 @@
 package main
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	"vivapad/internal/document"
 	"vivapad/internal/macro"
+	"vivapad/internal/syntax"
 )
 
 var commentCommands = [...]string{
@@ -14,23 +17,37 @@ var commentCommands = [...]string{
 }
 
 func lineCommentForLanguage(language string) string {
-	switch strings.ToLower(language) {
-	case ".go", ".c", ".cpp", ".h", ".js", ".ts", ".java", ".rs":
+	lang := strings.ToLower(strings.TrimSpace(language))
+	if spec, ok := syntax.LanguageByMode(lang); ok && spec.LineComment != "" {
+		return spec.LineComment
+	}
+	switch lang {
+	case ".go", ".c", ".cpp", ".cc", ".cxx", ".h", ".hpp", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".tsx",
+		".java", ".rs", ".cs", ".kt", ".kts", ".swift", ".dart", ".scala", ".php", ".jsonc", ".json5", ".scss", ".less", ".proto", ".groovy":
 		return "//"
-	case ".py", ".sh", ".yaml", ".yml", ".toml":
+	case ".py", ".sh", ".bash", ".zsh", ".yaml", ".yml", ".toml", ".rb", ".pl", ".r", ".ps1", ".dockerfile", ".makefile", ".mk", ".tf", ".hcl", ".nginx", ".conf", ".cfg", ".env":
 		return "#"
-	case ".sql":
+	case ".sql", ".lua", ".hs", ".elm", ".vhd", ".vhdl":
 		return "--"
+	case ".ini", ".asm", ".lisp", ".clj", ".scm":
+		return ";"
+	case ".tex", ".erl", ".m":
+		return "%"
 	}
 	return ""
 }
 
 func blockCommentForLanguage(language string) (string, string) {
-	switch strings.ToLower(language) {
-	case ".go", ".c", ".cpp", ".h", ".js", ".ts", ".java", ".rs", ".css", ".sql":
+	switch strings.ToLower(strings.TrimSpace(language)) {
+	case ".go", ".c", ".cpp", ".cc", ".cxx", ".h", ".hpp", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".tsx",
+		".java", ".rs", ".cs", ".kt", ".kts", ".swift", ".dart", ".scala", ".php", ".css", ".scss", ".less", ".sql", ".jsonc", ".json5", ".proto":
 		return "/*", "*/"
-	case ".html":
+	case ".html", ".htm", ".xml", ".xhtml", ".svg", ".md", ".markdown", ".vue":
 		return "<!--", "-->"
+	case ".lua":
+		return "--[[", "]]"
+	case ".hs":
+		return "{-", "-}"
 	}
 	return "", ""
 }
@@ -69,13 +86,91 @@ func (state *model) applyCommentCommand(doc *document.Document, command string) 
 		return
 	}
 	changed := false
-	state.editWithBookmarkAnchor(doc, func() { changed = macro.ApplyComment(doc, step) })
+	state.syncMultiSelection(state.activePane, doc)
+	if (step.Comment == "line-toggle" || step.Comment == "line-add" || step.Comment == "line-remove") &&
+		step.LinePrefix != "" && state.multiSelections[state.activePane].active && state.multiSelections[state.activePane].doc == doc {
+		state.editWithBookmarkAnchor(doc, func() { changed = state.commentMultiSelection(state.activePane, doc, step) })
+	} else {
+		state.editWithBookmarkAnchor(doc, func() { changed = macro.ApplyComment(doc, step) })
+	}
 	if changed {
 		state.notice = command
 		state.recordMacro(doc, step)
 	} else {
 		state.notice = "No comment changes"
 	}
+}
+
+func (state *model) commentMultiSelection(pane int, doc *document.Document, step macro.Step) bool {
+	state.syncMultiSelection(pane, doc)
+	selected := state.multiSelections[pane]
+	if !selected.active || selected.doc != doc || doc == nil || doc.Editor == nil || step.LinePrefix == "" {
+		return false
+	}
+	before := doc.Editor.String()
+	seen := make(map[int]bool, len(selected.ranges))
+	var lineStarts []int
+	for _, sel := range selected.ranges {
+		r0, r1 := min(sel.Start, sel.End), max(sel.Start, sel.End)
+		b0, b1 := doc.Editor.ByteOffset(r0), doc.Editor.ByteOffset(r1)
+		if b1 > b0 && b1 <= len(before) && before[b1-1] == '\n' {
+			b1--
+		}
+		pos := strings.LastIndexByte(before[:b0], '\n') + 1
+		for {
+			if !seen[pos] {
+				seen[pos] = true
+				lineStarts = append(lineStarts, pos)
+			}
+			nl := strings.IndexByte(before[pos:], '\n')
+			if nl < 0 || pos+nl >= b1 {
+				break
+			}
+			pos += nl + 1
+		}
+	}
+	if len(lineStarts) == 0 {
+		return false
+	}
+	slices.Sort(lineStarts)
+	prefix := step.LinePrefix
+	var changes []text.Replacement
+	for _, ls := range lineStarts {
+		end := len(before)
+		if nl := strings.IndexByte(before[ls:], '\n'); nl >= 0 {
+			end = ls + nl
+		}
+		indentBytes := 0
+		for ls+indentBytes < end && (before[ls+indentBytes] == ' ' || before[ls+indentBytes] == '\t') {
+			indentBytes++
+		}
+		if ls+indentBytes >= end {
+			continue
+		}
+		rest := before[ls+indentBytes : end]
+		commented := strings.HasPrefix(rest, prefix)
+		switch {
+		case step.Comment != "line-add" && commented:
+			delBytes := len(prefix)
+			if len(rest) > delBytes && rest[delBytes] == ' ' {
+				delBytes++
+			}
+			rStart := doc.Editor.RuneIndex(ls + indentBytes)
+			rEnd := doc.Editor.RuneIndex(ls + indentBytes + delBytes)
+			changes = append(changes, text.Replacement{Range: text.Range{Start: rStart, End: rEnd}, Text: ""})
+		case step.Comment != "line-remove":
+			rStart := doc.Editor.RuneIndex(ls + indentBytes)
+			changes = append(changes, text.Replacement{Range: text.Range{Start: rStart, End: rStart}, Text: prefix + " "})
+		}
+	}
+	if len(changes) == 0 {
+		return false
+	}
+	if err := doc.Editor.ReplaceRangesWith(changes, text.ReplaceRangesOptions{}); err != nil {
+		return false
+	}
+	state.multiSelections[pane] = multiSelectionState{}
+	return true
 }
 
 func (state *model) paintCommentMenu(canvas *gfx.Canvas, size gfx.Size, parentRight float32) {

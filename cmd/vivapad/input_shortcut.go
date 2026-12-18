@@ -22,7 +22,7 @@ func (state *model) handleShortcut(event gfx.KeyEvent) gfx.EventResult {
 	if result, handled := state.dispatchModalShortcut(event, modalPrioritySystem); handled {
 		return result
 	}
-	if state.editorContext.state.IsOpen() || state.tabContext.state.IsOpen() {
+	if state.editorContext.state.IsOpen() || state.tabContext.state.IsOpen() || state.folderContext.state.IsOpen() {
 		return gfx.EventResult{Handled: true}
 	}
 	if result := state.dispatchPaletteShortcut(event); result.Handled {

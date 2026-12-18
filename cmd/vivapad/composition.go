@@ -224,6 +224,15 @@ func (state *model) resolveTextInput(context app.TextInputContext) *app.TextInpu
 		}
 		return nil
 	}
+	if state.draftTrashUI != nil && state.draftTrashUI.open {
+		if context.ID == draftTrashFilterID {
+			if state.draftTrashUI.filter == nil {
+				state.draftTrashUI.filter = text.NewEditor("")
+			}
+			return &app.TextInput{Editor: state.draftTrashUI.filter}
+		}
+		return nil
+	}
 	if state.clipboardRingUI != nil && state.clipboardRingUI.open {
 		if context.ID == clipboardRingFilterID {
 			return &app.TextInput{Editor: state.ensureClipboardRingUI().filter}
@@ -355,8 +364,12 @@ func (state *model) resolveTextInput(context app.TextInputContext) *app.TextInpu
 		return &app.TextInput{Editor: state.filesRoot}
 	case filesPatternID:
 		return &app.TextInput{Editor: state.filesPattern}
+	case filesExcludeID:
+		return &app.TextInput{Editor: state.filesExclude}
 	case logFilterQueryID:
 		return &app.TextInput{Editor: state.ensureLogFilter().query}
+	case logFilterExcludeID:
+		return &app.TextInput{Editor: state.ensureLogFilter().excludeQuery}
 	case timeSliceStartID:
 		return &app.TextInput{Editor: state.ensureTimeSliceUI().startField}
 	case timeSliceEndID:

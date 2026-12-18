@@ -3,6 +3,7 @@ package main
 import (
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/vivaui/viva/app"
@@ -14,11 +15,14 @@ import (
 
 var (
 	statusGoToID           = tree.ID(page, "status-go-to")
+	statusIndentID         = tree.ID(page, "status-indent")
+	statusZoomID           = tree.ID(page, "status-zoom")
 	statusEncodingID       = tree.ID(page, "status-encoding")
 	statusEOLID            = tree.ID(page, "status-eol")
 	statusLanguageID       = tree.ID(page, "status-language")
 	statusLanguageFilterID = tree.ID(page, "status-language-filter")
 	statusLargeEditID      = tree.ID(page, "status-large-edit")
+	statusLiveTailID       = tree.ID(page, "status-live-tail")
 	statusDismissID        = tree.ID(page, "status-dismiss")
 	statusMenuID           = tree.ID(page, "status-menu")
 	statusPreviousID       = tree.ID(page, "status-previous")
@@ -38,6 +42,83 @@ type statusPopup struct {
 
 var quickEncodings = []string{"UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE", "GB18030", "Windows-1252"}
 
+var quickIndentChoices = []string{
+	"Indent: Spaces",
+	"Indent: Tabs",
+	"Indent: Language Default",
+	"Tab Width: 2",
+	"Tab Width: 4",
+	"Tab Width: 8",
+	"TAB to Space",
+	"Space to TAB (Leading)",
+}
+
+func (state *model) statusIndentLabel(doc *document.Document) string {
+	label, _ := state.statusIndentDisplay(doc)
+	return label
+}
+
+func (state *model) statusIndentDisplay(doc *document.Document) (string, float32) {
+	useTabs := state.indentMode == "tabs"
+	width := state.tabWidth
+	if doc != nil && doc.Editor != nil {
+		if opts, ok := doc.Editor.Code(); ok {
+			useTabs = opts.HardTabs
+			if opts.TabWidth > 0 {
+				width = opts.TabWidth
+			}
+		} else if state.indentMode == "language" {
+			lang := state.languageFor(doc)
+			useTabs = lang == ".go" || lang == ".makefile" || strings.EqualFold(doc.Name, "Makefile")
+		}
+	}
+	if width <= 0 {
+		width = 4
+	}
+	if useTabs {
+		if state.chineseUI {
+			switch width {
+			case 2:
+				return "制表符: 2", 76
+			case 4:
+				return "制表符: 4", 76
+			case 8:
+				return "制表符: 8", 76
+			}
+			return "制表符: " + strconv.Itoa(width), 0
+		}
+		switch width {
+		case 2:
+			return "Tabs: 2", 68
+		case 4:
+			return "Tabs: 4", 68
+		case 8:
+			return "Tabs: 8", 68
+		}
+		return "Tabs: " + strconv.Itoa(width), 0
+	}
+	if state.chineseUI {
+		switch width {
+		case 2:
+			return "空格: 2", 68
+		case 4:
+			return "空格: 4", 68
+		case 8:
+			return "空格: 8", 68
+		}
+		return "空格: " + strconv.Itoa(width), 0
+	}
+	switch width {
+	case 2:
+		return "Spaces: 2", 76
+	case 4:
+		return "Spaces: 4", 76
+	case 8:
+		return "Spaces: 8", 76
+	}
+	return "Spaces: " + strconv.Itoa(width), 0
+}
+
 var quickLanguages = func() []string {
 	commands := slices.Clone(menuCommands[5])
 	for _, language := range languageCommands {
@@ -52,6 +133,8 @@ func (popup statusPopup) choices() ([]string, string) {
 	switch popup.kind {
 	case statusEOLID:
 		return eolCommands[:], "Line endings"
+	case statusIndentID:
+		return quickIndentChoices, "Indentation"
 	case statusEncodingID:
 		return quickEncodings, "Encodings"
 	case statusLanguageID:
@@ -212,6 +295,10 @@ func (state *model) paintStatusAction(canvas *gfx.Canvas, id gfx.ID, bounds gfx.
 		switch id {
 		case statusGoToID:
 			hint = state.preferenceText("Go to Line")
+		case statusIndentID:
+			hint = state.tr("Change indentation & tab width", "切换缩进方式与宽度")
+		case statusZoomID:
+			hint = state.tr("Click to reset zoom (100%)", "点击恢复默认缩放 (100%)")
 		case statusEOLID:
 			hint = state.preferenceText("Change line endings")
 		case statusEncodingID:
@@ -222,10 +309,19 @@ func (state *model) paintStatusAction(canvas *gfx.Canvas, id gfx.ID, bounds gfx.
 			hint = state.tr("Compare with Git HEAD", "与 Git HEAD 对比")
 		case statusLargeEditID:
 			hint = state.tr("Enable Large File Editing", "启用大文件编辑")
+		case statusLiveTailID:
+			hint = state.tr("Toggle Live Tail Pause / Resume", "切换实时跟随暂停/恢复")
 		}
 		pill := bounds.Inset(gfx.Insets{Top: 3, Right: 3, Bottom: 3, Left: 3})
-		if id == statusLargeEditID {
+		if id == statusLargeEditID || id == statusLiveTailID {
 			pillBg := palette.accent
+			if id == statusLiveTailID {
+				if doc := state.space.Current(); state.monitorPaused[doc] {
+					pillBg = palette.warning
+				} else {
+					pillBg = palette.changeSaved
+				}
+			}
 			pillBg.Alpha = 0.14
 			if canvas.Hovered() == id {
 				pillBg.Alpha = 0.22
@@ -246,14 +342,40 @@ func (state *model) paintStatusAction(canvas *gfx.Canvas, id gfx.ID, bounds gfx.
 	color := palette.text
 	if id == statusLargeEditID {
 		color = palette.accent
+	} else if id == statusLiveTailID {
+		if doc := state.space.Current(); state.monitorPaused[doc] {
+			color = palette.warning
+		} else {
+			color = palette.changeSaved
+		}
 	}
 	state.interfaceLabel(canvas, label, textBounds, color, 11)
 }
 
 func (state *model) useStatusAction(canvas *gfx.Canvas, id gfx.ID, bounds gfx.Rect) {
+	if id == statusLiveTailID {
+		state.statusPopup = statusPopup{}
+		if doc := state.space.Current(); doc != nil && state.monitors[doc] != nil {
+			if state.monitorPaused[doc] {
+				state.resumeMonitoringFollow(doc)
+			} else {
+				if state.monitorPaused == nil {
+					state.monitorPaused = make(map[*document.Document]bool)
+				}
+				state.monitorPaused[doc] = true
+				state.invalidator.Invalidate()
+			}
+		}
+		return
+	}
 	if id == statusLargeEditID {
 		state.statusPopup = statusPopup{}
 		state.command(enableLargeEditCommand)
+		return
+	}
+	if id == statusZoomID {
+		state.statusPopup = statusPopup{}
+		state.command("Restore Default Zoom")
 		return
 	}
 	if id == statusGoToID {

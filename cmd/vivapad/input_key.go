@@ -24,6 +24,13 @@ func (state *model) handleKey(event gfx.KeyEvent) gfx.EventResult {
 		}
 		return gfx.EventResult{Handled: true}
 	}
+	if state.folderContext.state.IsOpen() {
+		if event.Key == gfx.KeyEscape && !event.Release {
+			state.folderContext.state = state.folderContext.state.Escape()
+			return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}
+		}
+		return gfx.EventResult{Handled: true}
+	}
 	if result := state.dispatchPaletteShortcut(event); result.Handled {
 		return result
 	}

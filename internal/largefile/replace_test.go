@@ -486,6 +486,38 @@ func TestReplaceAllFindsMatchPast64MiBWithoutLoadingWholeLine(t *testing.T) {
 	}
 }
 
+func TestReplaceAllPreserveCaseMatchesCamelAndPascalStyle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "camel.txt")
+	if err := os.WriteFile(path, []byte("camelCase PascalCase UPPERCASE Titlecase lowercase\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if n, err := file.ReplaceAll(context.Background(), "camelcase", "NEWValue", SearchOptions{PreserveCase: true}); err != nil || n != 1 {
+		t.Fatalf("camelCase replace: n=%d err=%v", n, err)
+	}
+	file.Close()
+	file2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file2.Close()
+	if n, err := file2.ReplaceAll(context.Background(), "pascalcase", "newValue", SearchOptions{PreserveCase: true}); err != nil || n != 1 {
+		t.Fatalf("PascalCase replace: n=%d err=%v", n, err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "nEWValue NewValue UPPERCASE Titlecase lowercase\n"
+	if string(got) != want {
+		t.Fatalf("PreserveCase camel/pascal = %q, want %q", string(got), want)
+	}
+}
+
 func assertNoReplaceTemp(t *testing.T, directory string) {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(directory, ".vivapad-*"))

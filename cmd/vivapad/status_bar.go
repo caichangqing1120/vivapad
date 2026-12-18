@@ -22,6 +22,11 @@ func (state *model) statusSelectionSummary(doc *document.Document) string {
 	if sel.Start == sel.End {
 		return ""
 	}
+	rev := doc.Editor.TrackEdits()
+	if s := state.docSession(doc); s != nil && s.statusSel.valid && s.statusSel.revision == rev &&
+		s.statusSel.start == sel.Start && s.statusSel.end == sel.End && s.statusSel.chineseUI == state.chineseUI {
+		return s.statusSel.summary
+	}
 	start, end := doc.Editor.ByteOffset(sel.Start), doc.Editor.ByteOffset(sel.End)
 	raw := state.cachedDocText(doc)
 	if start < 0 || start >= end || end > len(raw) {
@@ -30,7 +35,10 @@ func (state *model) statusSelectionSummary(doc *document.Document) string {
 	selected := raw[start:end]
 	chars := utf8.RuneCountInString(selected)
 	lines := strings.Count(selected, "\n") + 1
-	return fmt.Sprintf(state.tr("Sel: %d (%dL)", "选中：%d字 (%d行)"), chars, lines)
+	summary := fmt.Sprintf(state.tr("Sel: %d (%dL)", "选中：%d字 (%d行)"), chars, lines)
+	s := state.ensureDocSession(doc)
+	s.statusSel = statusSelectionCache{revision: rev, start: sel.Start, end: sel.End, chineseUI: state.chineseUI, summary: summary, valid: true}
+	return summary
 }
 
 func (state *model) paintStatus(canvas *gfx.Canvas, width, y float32) {
@@ -89,12 +97,13 @@ func (state *model) paintStatus(canvas *gfx.Canvas, width, y float32) {
 	}
 	encoding := doc.EncodingLabel()
 	mode, modeWidth := "", float32(0)
-	if state.isReadOnly(doc) {
+	readOnly := state.isReadOnlyForPaint(doc)
+	if readOnly {
 		mode, modeWidth = "READ ONLY", 72
 	}
 	if doc.Lightweight() {
 		mode, modeWidth = state.tr("Large Mode", "大文件模式"), 92
-		if state.isReadOnly(doc) {
+		if readOnly {
 			mode, modeWidth = state.tr("Large · Read-Only", "大文件 · 只读"), 116
 		}
 	}
@@ -123,7 +132,7 @@ func (state *model) paintStatus(canvas *gfx.Canvas, width, y float32) {
 	if width < 850 {
 		lnColWidth, encWidth, eolWidth, langWidth = 90, 68, 83, 68
 	}
-	shown := make([]statusCell, 0, 8)
+	shown := make([]statusCell, 0, 12)
 	if !large && width >= 850 {
 		shown = append(shown,
 			statusCell{gfx.ID{}, fmt.Sprintf(state.tr("length: %d", "长度：%d"), doc.Editor.RuneCount()), 91},
@@ -134,8 +143,29 @@ func (state *model) paintStatus(canvas *gfx.Canvas, width, y float32) {
 			shown = append(shown, statusCell{gfx.ID{}, selSummary, selW})
 		}
 	}
+	if state.monitors[doc] != nil {
+		liveLabel := state.tr("● LIVE", "● 实时跟随")
+		if state.monitorPaused[doc] {
+			liveLabel = state.tr("⏸ LIVE · Paused", "⏸ 跟随已暂停")
+		}
+		liveW := max(float32(64), canvas.TextWidth(liveLabel, 11)+18)
+		shown = append(shown, statusCell{statusLiveTailID, liveLabel, liveW})
+	}
 	if large && state.canEnableOverlay(doc) && width >= 920 {
 		shown = append(shown, statusCell{statusLargeModeID, state.tr("Large Mode", "大文件模式"), 86})
+	}
+	if !large && width >= 780 {
+		indentLabel, indentW := state.statusIndentDisplay(doc)
+		if indentW == 0 {
+			indentW = max(float32(66), canvas.TextWidth(indentLabel, 11)+18)
+		}
+		shown = append(shown, statusCell{statusIndentID, indentLabel, indentW})
+	}
+	if fontSize := state.paneFontSize(state.activePane); fontSize != 13 && width >= 720 {
+		pct := (fontSize*100 + 6) / 13
+		zoomLabel := fmt.Sprintf("%d%%", pct)
+		zoomW := max(float32(46), canvas.TextWidth(zoomLabel, 11)+16)
+		shown = append(shown, statusCell{statusZoomID, zoomLabel, zoomW})
 	}
 	shown = append(shown,
 		statusCell{statusGoToID, fmt.Sprintf(state.tr("Ln: %d  Col: %d", "行：%d 列：%d"), line, column), lnColWidth},

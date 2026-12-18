@@ -464,3 +464,52 @@ func sanitizeSQLIdent(s string) string {
 	}
 	return b.String()
 }
+
+// ExportDelimited serializes the selected row indices (or all rows if nil) into CSV/TSV.
+func (t *Table) ExportDelimited(indices []int, delim rune) (string, error) {
+	if t == nil {
+		return "", nil
+	}
+	if delim == 0 {
+		delim = t.Delimiter
+	}
+	if delim == 0 {
+		delim = ','
+	}
+	var b strings.Builder
+	w := csv.NewWriter(&b)
+	w.Comma = delim
+	w.UseCRLF = t.LineEnding == "\r\n"
+	if err := w.Write(t.Headers); err != nil {
+		return "", err
+	}
+	if indices == nil {
+		for _, row := range t.Rows {
+			if err := w.Write(row); err != nil {
+				return "", err
+			}
+			w.Flush()
+			if b.Len() > MaxExportBytes {
+				return "", ErrTableByteLimit
+			}
+		}
+	} else {
+		for _, idx := range indices {
+			if idx < 0 || idx >= len(t.Rows) {
+				continue
+			}
+			if err := w.Write(t.Rows[idx]); err != nil {
+				return "", err
+			}
+			w.Flush()
+			if b.Len() > MaxExportBytes {
+				return "", ErrTableByteLimit
+			}
+		}
+	}
+	w.Flush()
+	if err := w.Error(); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}

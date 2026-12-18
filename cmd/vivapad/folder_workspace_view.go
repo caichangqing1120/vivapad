@@ -139,14 +139,8 @@ func (state *model) paintFolderPanel(canvas *gfx.Canvas, bounds gfx.Rect) {
 			canvas.Rounded(item, 5, palette.hover)
 		}
 		indent := min(float32(row.depth*13), bounds.Width-64)
-		icon := fileIcon
-		if row.directory {
-			icon = rightIcon
-			if state.folderExpanded[row.path] {
-				icon = downIcon
-			}
-		}
-		canvas.DrawIcon(icon, gfx.Rect{X: 7 + indent, Y: item.Y + 4, Width: 14, Height: 14}, palette.muted)
+		icon, iconTint := folderRowFileIconAndTint(row, state.folderExpanded[row.path], palette)
+		canvas.DrawIcon(icon, gfx.Rect{X: 7 + indent, Y: item.Y + 4, Width: 14, Height: 14}, iconTint)
 		textX := 26 + indent
 		state.interfaceLabel(canvas, row.name, gfx.Rect{X: textX, Y: item.Y, Width: max(20, item.Width-textX-4), Height: 22}, palette.text, 11)
 		roleLabel := "Open " + row.name

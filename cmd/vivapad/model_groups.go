@@ -76,6 +76,7 @@ type modelLargeFileState struct {
 	compressedArchives        map[*document.Document]*compressedDocMeta
 	largeTypingRuns           map[*document.Document]*largeTypingTracker
 	groupLargeTypingUndo      bool
+	largeExtract              *largeExtractJob
 }
 
 // modelSyntaxThemeState belongs to the Syntax Highlighting, UDL & Theme Controller
@@ -83,29 +84,32 @@ type modelLargeFileState struct {
 // Document-keyed maps (cleaned on releaseDocument):
 // lineHighlighters, asyncHighlighters, ansiBackgrounds, styledMarks.
 type modelSyntaxThemeState struct {
-	styles             preferences.Styles
-	editorStyle        *editorStyleCache
-	udlPath            string
-	udls               []syntax.UDL
-	languageFilter     *text.Editor
-	showMoreLanguages  bool
-	syntax             syntax.Highlighter
-	lineHighlighters   map[*document.Document]syntax.LineHighlighter
-	asyncHighlighters  map[*document.Document]*syntax.AsyncLineHighlighter
-	ansiBackgrounds    map[*document.Document]*syntax.ANSIBackground
-	incrementHighlight bool
-	styledMarks        map[*document.Document]*styleMarkState
-	nextAutoTokenStyle int
-	languageOffset     int
-	languageVisible    int
-	styleMenuMode      string
-	themeChoice        preferences.Theme
-	nativeThemeChoice  preferences.Theme
-	renderTheme        syntax.Theme
-	themeMenuOpen      bool
-	systemLanguages    func() []string
-	customThemes       []themeimport.Theme
-	activeCustomTheme  *themeimport.Theme
+	styles               preferences.Styles
+	editorStyle          *editorStyleCache
+	udlPath              string
+	udls                 []syntax.UDL
+	languageFilter       *text.Editor
+	showMoreLanguages    bool
+	syntax               syntax.Highlighter
+	lineHighlighters     map[*document.Document]syntax.LineHighlighter
+	asyncHighlighters    map[*document.Document]*syntax.AsyncLineHighlighter
+	ansiBackgrounds      map[*document.Document]*syntax.ANSIBackground
+	incrementHighlight   bool
+	styledMarks          map[*document.Document]*styleMarkState
+	nextAutoTokenStyle   int
+	languageOffset       int
+	languageVisible      int
+	styleMenuMode        string
+	themeChoice          preferences.Theme
+	nativeThemeChoice    preferences.Theme
+	nativeAppearanceMode string
+	preferredLightTheme  string
+	preferredDarkTheme   string
+	renderTheme          syntax.Theme
+	themeMenuOpen        bool
+	systemLanguages      func() []string
+	customThemes         []themeimport.Theme
+	activeCustomTheme    *themeimport.Theme
 }
 
 // modelSearchReplaceState belongs to the Search, Replace, Results, Log Filter,
@@ -125,6 +129,7 @@ type modelSearchReplaceState struct {
 	replaceExcluded               map[string]bool
 	liveSearchDoc                 *document.Document
 	liveSearchMark                text.Span
+	searchSelectionScope          searchSelectionBounds
 	incrementOpen                 bool
 	incrementMatchCase            bool
 	incrementStatus               string
@@ -210,6 +215,7 @@ type modelMenuOverlayState struct {
 	pendingMenuFocus      gfx.ID
 	editorContext         editorContextMenu
 	tabContext            tabContextMenu
+	folderContext         folderContextMenu
 	statusPopup           statusPopup
 	fileMenuOffset        int
 	fileMenuVisible       int
@@ -323,10 +329,14 @@ type modelTabDockState struct {
 	leftDockResizeStartW       float32
 	projectsPath               string
 	outlineExpanded            map[string]bool
+	outlineExpandedGen         uint64
 	outlineSelectedPath        string
 	outlineSelectedLine        int
 	outlineOffset              int
 	outlinePageRows            int
+	outlineQueryScroll         int
+	outlineQueryVisible        int
+	outlineQueryTotal          int
 	outlineCacheDoc            *document.Document
 	outlineCacheLen            int
 	outlineCacheHash           uint64
@@ -335,9 +345,13 @@ type modelTabDockState struct {
 	outlineErr                 error
 	outlineFlat                []outline.FlatNode
 	outlineCopyFn              func(string) error
+	overviewRulerBounds        [2]gfx.Rect
+	overviewRulerDragging      bool
+	overviewRulerDragPane      int
 	paneTabOffset              [2]int
 	paneTabVisible             [2]int
 	paneTabIndex               [2]int
+	paneTabBounds              [2]gfx.Rect
 	paneTabAnchor              [2]*document.Document
 	paneTabScratch             [2][]*document.Document
 	splitEnabled               bool
@@ -396,6 +410,7 @@ type modelTabDockState struct {
 	closingTabSettings         map[*document.Document]sessionTabSettings
 	closingPaneDocs            [2]*document.Document
 	closingSplit               bool
+	closingSplitHorizontal     bool
 	closingActivePane          int
 	openFolderFn               func(string) error
 	activeKeymapPreset         string
@@ -687,4 +702,5 @@ type modelEditorAuxState struct {
 	csvStatsPending  chan string
 	csvStatsTitle    string
 	sharePackUI      sharePackDialogState
+	paintFrame       uint64
 }

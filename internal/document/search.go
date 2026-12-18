@@ -16,9 +16,10 @@ import (
 )
 
 type SearchOptions struct {
-	MatchCase bool
-	WholeWord bool
-	Regex     bool
+	MatchCase    bool
+	WholeWord    bool
+	Regex        bool
+	PreserveCase bool
 }
 
 type ReplacementEdit struct {
@@ -526,7 +527,55 @@ func MatchesInTextWithLimit(ctx context.Context, value, query string, options Se
 	if err := ctx.Err(); err != nil {
 		return nil, false, searchError(err)
 	}
-	expression, err := compileSearch(query, options)
+	if limit < 0 {
+		limit = 0
+	}
+	if !options.Regex {
+		if query == "" {
+			return nil, false, nil
+		}
+		spans := make([]text.Span, 0, min(limit, 64))
+		inspected := 0
+		var canceled error
+		finished := scanLiteralMatches(value, query, options.MatchCase, func(match text.Span) literalMatchDecision {
+			inspected++
+			if inspected%1024 == 0 {
+				if err := ctx.Err(); err != nil {
+					canceled = err
+					return literalStop
+				}
+			}
+			if match.Start == match.End {
+				return literalReject
+			}
+			if options.WholeWord && !searchWholeWord(value, match.Start, match.End) {
+				return literalReject
+			}
+			if len(spans) == limit {
+				return literalStop
+			}
+			spans = append(spans, match)
+			return literalAccept
+		})
+		if canceled == nil {
+			canceled = ctx.Err()
+		}
+		if canceled != nil {
+			return nil, false, searchError(canceled)
+		}
+		return spans, !finished, nil
+	}
+	timeout := time.Duration(0)
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, false, searchError(context.DeadlineExceeded)
+		}
+		if remaining < searchUITimeout {
+			timeout = remaining
+		}
+	}
+	expression, err := compileSearchWithTimeout(query, options, timeout)
 	if err != nil || expression == nil {
 		return nil, false, searchError(err)
 	}
@@ -534,11 +583,22 @@ func MatchesInTextWithLimit(ctx context.Context, value, query string, options Se
 		return nil, false, err
 	}
 	if expression.engine.Engine() == regexengine.EnginePCRE {
-		spans, err := searchSpansContext(ctx, value, expression, options)
+		matches, err := expression.engine.FindLimit(ctx, value, limit+1, func(start, end int) bool {
+			if start == end {
+				return false
+			}
+			return !options.WholeWord || searchWholeWord(value, start, end)
+		})
 		if err != nil {
-			return nil, false, err
+			return nil, false, searchError(err)
 		}
-		return spans[:min(len(spans), limit)], len(spans) > limit, nil
+		truncated := len(matches) > limit
+		count := min(len(matches), limit)
+		spans := make([]text.Span, 0, count)
+		for _, match := range matches[:count] {
+			spans = append(spans, text.Span{Start: match[0], End: match[1]})
+		}
+		return spans, truncated, nil
 	}
 	var resumed *regexp.Regexp
 	if options.Regex {
@@ -766,4 +826,32 @@ func regexCanResumeOnSuffix(expression *regexp.Regexp) bool {
 		return true
 	}
 	return independent(parsed)
+}
+
+// FirstMatchInText returns the first byte span matching query in value using
+// options (including Regex, MatchCase, and WholeWord), bounded for UI previews.
+func FirstMatchInText(value, query string, options SearchOptions) (text.Span, bool) {
+	if value == "" || query == "" {
+		return text.Span{}, false
+	}
+	if !options.Regex {
+		var picked text.Span
+		found := false
+		scanLiteralRegion(value, query, 0, len(value), options, func(match text.Span) literalMatchDecision {
+			if match.End > match.Start {
+				picked = match
+				found = true
+				return literalStop
+			}
+			return literalAccept
+		})
+		return picked, found
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	spans, _, err := MatchesInTextWithLimit(ctx, value, query, options, 1)
+	if err != nil || len(spans) == 0 {
+		return text.Span{}, false
+	}
+	return spans[0], true
 }

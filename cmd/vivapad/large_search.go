@@ -210,6 +210,11 @@ func (state *model) consumeLargeSearch() {
 		if !job.all {
 			if reply.found {
 				state.jumpLarge(job.doc, reply.hit.Line, reply.hit)
+				view := state.largeView(job.doc, state.activePane)
+				view.hitQuery = job.sourceQuery
+				view.hitOptions = job.sourceOptions
+				view.hitOverlayVersion = job.overlayVersion
+				view.hitHasIdentity = true
 				state.setLargeSearchNotice(job.doc, "")
 			} else {
 				state.setLargeSearchNotice(job.doc, "Text not found")

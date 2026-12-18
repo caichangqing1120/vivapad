@@ -7,6 +7,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 	"vivapad/internal/crashguard"
 
@@ -48,12 +49,22 @@ type largeView struct {
 	columnBase                                    int
 	clipped                                       bool
 	targetLine                                    int
+	targetColumn                                  int
 	jump                                          bool
 	preserveTop                                   bool
 	end                                           bool
 	hit                                           largefile.Match
+	hitQuery                                      string
+	hitOptions                                    document.SearchOptions
+	hitOverlayVersion                             uint64
+	hitHasIdentity                                bool
 	windowFocus                                   largefile.Match
 	selectHit                                     bool
+	searchMarkValid                               bool
+	searchMarkValue                               string
+	searchMarkQuery                               string
+	searchMarkOptions                             document.SearchOptions
+	searchMarkSpans                               []text.Span
 }
 
 type largeEndJob struct {
@@ -260,17 +271,38 @@ func (view *largeView) move(top int) {
 	view.contentAnchor = largefile.LineAnchor{}
 	view.selectHit = false
 	view.hit = largefile.Match{}
+	view.hitHasIdentity = false
 	view.windowFocus = largefile.Match{}
 }
 
 func (state *model) jumpLarge(doc *document.Document, line int, hit largefile.Match) {
+	state.jumpLargeCol(doc, line, 1, hit)
+}
+
+func (state *model) jumpLargeCol(doc *document.Document, line, col int, hit largefile.Match) {
 	state.cancelLargeEnd()
 	view := state.largeView(doc, state.activePane)
-	view.targetLine, view.jump, view.end = line, true, false
+	view.targetLine, view.targetColumn, view.jump, view.end = line, max(1, col), true, false
 	view.preserveTop = false
 	view.hit, view.selectHit = hit, hit.Line != 0
+	view.hitHasIdentity = false
 	view.windowFocus = hit
 	state.invalidator.Invalidate()
+}
+
+func (state *model) clearLargeSearchHit(doc *document.Document) {
+	if doc == nil || doc.LargeFile() == nil {
+		return
+	}
+	if views, ok := state.largeViews[doc]; ok {
+		for _, view := range views {
+			if view != nil {
+				view.hit = largefile.Match{}
+				view.hitHasIdentity = false
+				view.selectHit = false
+			}
+		}
+	}
 }
 
 func (state *model) focusLargePosition(doc *document.Document, pane, line int, offset int64, column int) {
@@ -354,9 +386,20 @@ func (state *model) refreshLargeWindow(doc *document.Document, pane int) largefi
 				view.anchor, view.caret = view.starts[index]+offset, view.starts[index]+end
 				view.columnBase = view.windowFocus.Column - utf8.RuneCountInString(line.Text[:offset])
 				code.Reveal(view.caret)
+			} else if view.targetColumn > 1 {
+				line := view.lines[index]
+				targetRune := view.targetColumn - 1
+				offset := 0
+				for rIdx := 0; rIdx < targetRune && offset < len(line.Text); rIdx++ {
+					_, sz := utf8.DecodeRuneInString(line.Text[offset:])
+					offset += sz
+				}
+				view.anchor, view.caret = view.starts[index]+offset, view.starts[index]+offset
+				code.Reveal(view.caret)
 			} else {
 				code.SetScrollX(0)
 			}
+			view.targetColumn = 0
 			view.jump, view.selectHit, view.preserveTop = false, false, false
 		}
 	}
@@ -384,8 +427,12 @@ func (state *model) paintLargePane(canvas *gfx.Canvas, bounds gfx.Rect, pane int
 	if bounds.Height >= 140 && bounds.Width >= 240 && state.hasActiveTokenStyles(doc) {
 		availEditorH -= 28
 	}
+	if state.shouldShowLargeBanner(doc, bounds) {
+		availEditorH -= 32
+	}
 	view.rows = min(396, max(1, int((availEditorH-28)/view.rowHeight)))
 	progress := state.refreshLargeWindow(doc, pane)
+	bounds = state.paintLargeActionBanner(canvas, bounds, doc)
 	bounds = state.paintTokenMarkerBar(canvas, bounds, pane, doc, view.value, view.preedit != nil)
 	lastTop := view.bottom(progress.Lines)
 	code := state.codeEditorForPane(pane)
@@ -422,6 +469,23 @@ func (state *model) paintLargePane(canvas *gfx.Canvas, bounds gfx.Rect, pane int
 			markLayers = append(markLayers, components.CodeEditorMarkLayer{Spans: spans, Color: col})
 		}
 	}
+	if state.searchOpen && doc == state.space.Current() && state.query.String() != "" {
+		if spans := view.cachedSearchSpans(state.query.String(), state.searchOptions); len(spans) > 0 {
+			col := palette.findMatch
+			if state.renderTheme == syntax.ClassicLight {
+				col = gfx.RGBA(245, 158, 11, 0.28)
+			}
+			markLayers = append(markLayers, components.CodeEditorMarkLayer{Spans: spans, Color: col})
+		}
+	} else if state.incrementOpen && state.incrementHighlight && doc == state.space.Current() && state.incrementQuery.String() != "" {
+		if spans := view.cachedSearchSpans(state.incrementQuery.String(), document.SearchOptions{MatchCase: state.incrementMatchCase}); len(spans) > 0 {
+			col := palette.findMatch
+			if state.renderTheme == syntax.ClassicLight {
+				col = gfx.RGBA(245, 158, 11, 0.28)
+			}
+			markLayers = append(markLayers, components.CodeEditorMarkLayer{Spans: spans, Color: col})
+		}
+	}
 	// This pane owns native placement below. Paint without CodeEditor's own hit
 	// so there is exactly one editor target and a stable, clamped caret rectangle.
 	largeLang := state.languageFor(doc)
@@ -451,6 +515,8 @@ func (state *model) paintLargePane(canvas *gfx.Canvas, bounds gfx.Rect, pane int
 		Focused: canvas.Focused() == id, Label: state.largeViewLabel(doc), Value: view.value, ReadOnly: state.isReadOnly(doc),
 		ShowCaret: !view.rangeActive || view.rangeAnchor == view.rangeCaret, Caret: view.caret, SelectionStart: selectionStart, SelectionEnd: selectionEnd,
 		FontSize: font, MonoFace: monoFace, TabWidth: state.tabWidth, Wrap: state.wrap, HorizontalScrollbarID: horizontalID,
+		CurrentLine: true, MatchBrackets: true,
+		ShowIndentGuides: state.showIndentGuides, ShowWhitespace: state.showWhitespace, ShowEOL: state.showEOL, InvisibleColor: palette.invisible,
 		MarkLayers: markLayers, Language: largeLang, Highlight: largeHighlight, HighlightLine: largeHighlightLine,
 	}
 	if largeHighlight != nil {
@@ -549,4 +615,122 @@ func (state *model) paintLargePane(canvas *gfx.Canvas, bounds gfx.Rect, pane int
 	} else if largeLang == ".csv" || largeLang == ".tsv" || strings.HasSuffix(strings.ToLower(doc.Name), ".jsonl") || strings.HasSuffix(strings.ToLower(doc.Name), ".ndjson") {
 		state.paintSmartOverlays(canvas, body, pane, doc, view.value)
 	}
+}
+
+var (
+	largeUnlockEnableID      = tree.ID(page, "large-unlock-enable")
+	largeUnlockDismissID     = tree.ID(page, "large-unlock-dismiss")
+	largeOverlaySaveBtnID    = tree.ID(page, "large-overlay-save-btn")
+	largeOverlayDiscardBtnID = tree.ID(page, "large-overlay-discard-btn")
+	largeOverlayDismissID    = tree.ID(page, "large-overlay-dismiss")
+)
+
+func (state *model) shouldShowLargeBanner(doc *document.Document, bounds gfx.Rect) bool {
+	if doc == nil || doc.LargeFile() == nil || bounds.Width < 300 || bounds.Height < 120 {
+		return false
+	}
+	sess := state.docSession(doc)
+	if sess == nil {
+		return false
+	}
+	if !doc.OverlayEditing() && state.canEnableOverlay(doc) && sess.largeUnlockBannerShown && !sess.largeUnlockBannerDismissed {
+		return true
+	}
+	if doc.OverlayEditing() && sess.largeOverlayReplacePrompt {
+		return true
+	}
+	return false
+}
+
+func (state *model) paintLargeActionBanner(canvas *gfx.Canvas, bounds gfx.Rect, doc *document.Document) gfx.Rect {
+	if !state.shouldShowLargeBanner(doc, bounds) {
+		return bounds
+	}
+	sess := state.docSession(doc)
+	palette := state.palette()
+	surface := state.settingsColors()
+	const barH = float32(32)
+	bar := gfx.Rect{X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: barH}
+	bg := surface.accentSoft
+	if doc.OverlayEditing() {
+		bg = palette.warning
+		bg.Alpha = 0.14
+	}
+	canvas.Fill(bar, bg)
+	canvas.Fill(gfx.Rect{X: bar.X, Y: bar.Y + barH - 1, Width: bar.Width, Height: 1}, surface.border)
+	closeRect := gfx.Rect{X: bar.X + bar.Width - 28, Y: bar.Y + 5, Width: 22, Height: 22}
+	rightX := closeRect.X - 8
+	if !doc.OverlayEditing() {
+		enableLabel := state.tr("Enable Large File Editing", "启用大文件编辑")
+		btnW := max(float32(110), canvas.TextWidthWeight(enableLabel, 11, gfx.WeightMedium)+20)
+		btnRect := gfx.Rect{X: rightX - btnW, Y: bar.Y + 5, Width: btnW, Height: 22}
+		rightX = btnRect.X - 10
+		msg := state.tr("Large file is currently read-only. Enable overlay editing to modify it directly.", "当前大文件为只读模式，启用覆盖层编辑即可直接修改。")
+		msgW := max(40, rightX-(bar.X+12))
+		state.interfaceLabel(canvas, canvas.FitLine(msg, state.interfaceSize(11.5), gfx.WeightRegular, msgW), gfx.Rect{X: bar.X + 12, Y: bar.Y, Width: msgW, Height: barH}, palette.text, 11.5)
+		if state.settingsButton(canvas, largeUnlockEnableID, btnRect, enableLabel, true) {
+			sess.largeUnlockBannerDismissed = true
+			state.requestOverlayEdit()
+		}
+		canvas.DrawIcon(closeIcon, controlIconBounds(closeRect), palette.muted)
+		if hitButton(canvas, largeUnlockDismissID, closeRect, state.tr("Dismiss", "关闭提示")) {
+			sess.largeUnlockBannerDismissed = true
+		}
+	} else {
+		discardLabel := state.tr("Discard Overlay", "放弃覆盖层")
+		saveLabel := state.tr("Save Overlay", "保存覆盖层")
+		discardW := max(float32(84), canvas.TextWidthWeight(discardLabel, 11, gfx.WeightMedium)+18)
+		saveW := max(float32(84), canvas.TextWidthWeight(saveLabel, 11, gfx.WeightMedium)+18)
+		discardRect := gfx.Rect{X: rightX - discardW, Y: bar.Y + 5, Width: discardW, Height: 22}
+		saveRect := gfx.Rect{X: discardRect.X - 6 - saveW, Y: bar.Y + 5, Width: saveW, Height: 22}
+		rightX = saveRect.X - 10
+		msg := state.tr("Save or discard overlay edits before running streaming disk replace.", "执行磁盘流式替换前，请先保存或放弃当前覆盖层修改。")
+		msgW := max(40, rightX-(bar.X+12))
+		state.interfaceLabel(canvas, canvas.FitLine(msg, state.interfaceSize(11.5), gfx.WeightRegular, msgW), gfx.Rect{X: bar.X + 12, Y: bar.Y, Width: msgW, Height: barH}, palette.text, 11.5)
+		if state.settingsButton(canvas, largeOverlaySaveBtnID, saveRect, saveLabel, true) {
+			sess.largeOverlayReplacePrompt = false
+			state.startOverlaySave(doc)
+		}
+		if state.settingsButton(canvas, largeOverlayDiscardBtnID, discardRect, discardLabel, false) {
+			sess.largeOverlayReplacePrompt = false
+			if idx := state.documentIndex(doc); idx >= 0 {
+				state.reloadDocument(idx, false)
+			}
+		}
+		canvas.DrawIcon(closeIcon, controlIconBounds(closeRect), palette.muted)
+		if hitButton(canvas, largeOverlayDismissID, closeRect, state.tr("Dismiss", "关闭提示")) {
+			sess.largeOverlayReplacePrompt = false
+		}
+	}
+	return gfx.Rect{X: bounds.X, Y: bounds.Y + barH, Width: bounds.Width, Height: max(1, bounds.Height-barH)}
+}
+
+func (view *largeView) cachedSearchSpans(query string, options document.SearchOptions) []text.Span {
+	if view == nil || view.value == "" || query == "" {
+		return nil
+	}
+	if view.searchMarkValid && view.searchMarkValue == view.value && view.searchMarkQuery == query && view.searchMarkOptions == options {
+		return view.searchMarkSpans
+	}
+	spans := findLargeViewportSearchSpans(view.value, query, options)
+	view.searchMarkValid = true
+	view.searchMarkValue = view.value
+	view.searchMarkQuery = query
+	view.searchMarkOptions = options
+	view.searchMarkSpans = spans
+	return spans
+}
+
+func findLargeViewportSearchSpans(value, query string, options document.SearchOptions) []text.Span {
+	if value == "" || query == "" || len(value) > 512<<10 {
+		return nil
+	}
+	const maxSpans = 400
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	spans, _, err := document.MatchesInTextWithLimit(ctx, value, query, options, maxSpans)
+	if err != nil {
+		return nil
+	}
+	return spans
 }

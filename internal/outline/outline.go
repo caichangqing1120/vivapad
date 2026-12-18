@@ -81,14 +81,14 @@ type FlatNode struct {
 func Supports(mode, src string) bool {
 	lower := strings.ToLower(strings.TrimSpace(mode))
 	switch lower {
-	case ".json", ".json5", ".jsonc", ".xml", ".xhtml", ".svg", ".plist", ".csproj", ".config", ".yaml", ".yml":
+	case ".json", ".json5", ".jsonc", ".xml", ".xhtml", ".svg", ".plist", ".csproj", ".config", ".yaml", ".yml", ".md", ".markdown":
 		return true
 	}
 	trimmed := strings.TrimSpace(src)
 	return strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "<")
 }
 
-// Parse builds a structural tree outline with JSONPath/XPath and 1-based line numbers.
+// Parse builds a structural tree outline with JSONPath/XPath/Heading paths and 1-based line numbers.
 func Parse(mode, src string) ([]Node, error) {
 	lower := strings.ToLower(strings.TrimSpace(mode))
 	trimmed := strings.TrimSpace(src)
@@ -102,6 +102,8 @@ func Parse(mode, src string) ([]Node, error) {
 		return parseYAMLOutline(src)
 	case ".xml", ".xhtml", ".svg", ".plist", ".csproj", ".config":
 		return parseXMLOutline(src)
+	case ".md", ".markdown":
+		return parseMarkdownOutline(src), nil
 	}
 	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") {
 		return parseJSONOutline(src)
@@ -110,6 +112,124 @@ func Parse(mode, src string) ([]Node, error) {
 		return parseXMLOutline(src)
 	}
 	return nil, nil
+}
+
+func parseMarkdownFence(trimmed string) (ch byte, n int, rest string, ok bool) {
+	if len(trimmed) < 3 {
+		return 0, 0, "", false
+	}
+	ch = trimmed[0]
+	if ch != '`' && ch != '~' {
+		return 0, 0, "", false
+	}
+	for n < len(trimmed) && trimmed[n] == ch {
+		n++
+	}
+	if n < 3 {
+		return 0, 0, "", false
+	}
+	return ch, n, strings.TrimSpace(trimmed[n:]), true
+}
+
+func parseMarkdownOutline(src string) []Node {
+	var roots []Node
+	type stackItem struct {
+		level int
+		path  []int
+	}
+	var stack []stackItem
+	getSlice := func(path []int) *[]Node {
+		cur := &roots
+		for _, idx := range path {
+			cur = &(*cur)[idx].Children
+		}
+		return cur
+	}
+	getNode := func(path []int) *Node {
+		cur := &roots
+		var node *Node
+		for _, idx := range path {
+			node = &(*cur)[idx]
+			cur = &node.Children
+		}
+		return node
+	}
+	inFence := false
+	var fenceChar byte
+	fenceLen := 0
+	nodeCount := 0
+	offset := 0
+	lineNo := 0
+	for offset <= len(src) {
+		lineNo++
+		end := strings.IndexByte(src[offset:], '\n')
+		var raw string
+		nextOffset := len(src) + 1
+		if end >= 0 {
+			raw = src[offset : offset+end]
+			nextOffset = offset + end + 1
+		} else {
+			raw = src[offset:]
+		}
+		trimmed := strings.TrimSpace(strings.TrimRight(raw, "\r"))
+		if ch, n, rest, ok := parseMarkdownFence(trimmed); ok {
+			if !inFence {
+				if ch == '~' || !strings.ContainsRune(rest, '`') {
+					inFence = true
+					fenceChar = ch
+					fenceLen = n
+				}
+			} else if ch == fenceChar && n >= fenceLen && rest == "" {
+				inFence = false
+				fenceChar = 0
+				fenceLen = 0
+			}
+		} else if !inFence && strings.HasPrefix(trimmed, "#") {
+			level := 0
+			for level < len(trimmed) && level < 6 && trimmed[level] == '#' {
+				level++
+			}
+			if level > 0 && (level == len(trimmed) || trimmed[level] == ' ' || trimmed[level] == '\t') {
+				title := strings.TrimSpace(strings.TrimRight(trimmed[level:], "# \t"))
+				if title != "" {
+					for len(stack) > 0 && stack[len(stack)-1].level >= level {
+						closed := stack[len(stack)-1]
+						stack = stack[:len(stack)-1]
+						if n := getNode(closed.path); n != nil {
+							n.EndOffset = offset
+						}
+					}
+					if nodeCount >= maxOutlineNodes {
+						break
+					}
+					var parentPath []int
+					if len(stack) > 0 {
+						parentPath = stack[len(stack)-1].path
+					}
+					target := getSlice(parentPath)
+					idx := len(*target)
+					nodePath := fmt.Sprintf("H%d:%d:%s", level, lineNo, title)
+					*target = append(*target, Node{
+						Label:     fmt.Sprintf("%s %s", strings.Repeat("#", level), title),
+						Kind:      fmt.Sprintf("h%d", level),
+						Path:      nodePath,
+						Line:      lineNo,
+						Offset:    offset,
+						EndOffset: len(src),
+						Depth:     len(parentPath),
+					})
+					nodeCount++
+					newPath := append(append([]int(nil), parentPath...), idx)
+					stack = append(stack, stackItem{level: level, path: newPath})
+				}
+			}
+		}
+		if end < 0 {
+			break
+		}
+		offset = nextOffset
+	}
+	return roots
 }
 
 // Flatten turns hierarchical nodes into a filtered display slice.

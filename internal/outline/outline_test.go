@@ -1,6 +1,10 @@
 package outline
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 func TestParseJSONOutlineAndPaths(t *testing.T) {
 	src := "{\n  \"service\": \"vivapad\",\n  \"users\": [\n    {\"name\": \"Alice\", \"active\": true},\n    {\"name\": \"Bob\"}\n  ]\n}"
@@ -48,5 +52,52 @@ func TestParseXMLOutlineAndXPaths(t *testing.T) {
 	second := nodes[0].Children[1]
 	if second.Path != "/root/item[2]" || second.Line != 3 || second.Children[0].Path != "/root/item[2]/title[1]" {
 		t.Fatalf("second item = %+v", second)
+	}
+}
+
+func TestParseMarkdownOutlineSectionsFencesAndCap(t *testing.T) {
+	src := strings.Join([]string{
+		"# Title",
+		"Intro body.",
+		"## Section A",
+		"```markdown",
+		"~~~",
+		"# Not a heading inside backtick fence",
+		"```",
+		"### Child A1",
+		"Child body.",
+		"## Section B",
+		"Section B body.",
+	}, "\n")
+	nodes, err := Parse(".md", src)
+	if err != nil {
+		t.Fatalf("Parse Markdown error: %v", err)
+	}
+	if len(nodes) != 1 || len(nodes[0].Children) != 2 {
+		t.Fatalf("expected 1 root with 2 H2 sections (ignoring fenced heading), got %+v", nodes)
+	}
+	secA := nodes[0].Children[0]
+	gotA := ExtractSubtree(src, secA)
+	if !strings.Contains(gotA, "Child body.") || strings.Contains(gotA, "## Section B") {
+		t.Fatalf("Section A subtree should include child body and stop before Section B, got:\n%s", gotA)
+	}
+	secB := nodes[0].Children[1]
+	gotB := ExtractSubtree(src, secB)
+	if !strings.Contains(gotB, "Section B body.") {
+		t.Fatalf("Section B subtree should span to EOF, got:\n%s", gotB)
+	}
+
+	// Node count must be capped at maxOutlineNodes.
+	var huge strings.Builder
+	for i := 0; i < maxOutlineNodes+200; i++ {
+		fmt.Fprintf(&huge, "## Heading %d\n", i)
+	}
+	capped, err := Parse(".md", huge.String())
+	if err != nil {
+		t.Fatalf("Parse huge Markdown error: %v", err)
+	}
+	total, _ := CountStats(capped)
+	if total != maxOutlineNodes {
+		t.Fatalf("Markdown outline nodes = %d, want capped at %d", total, maxOutlineNodes)
 	}
 }

@@ -30,6 +30,11 @@ func (state *model) largeInputAllowed(doc *document.Document) bool {
 		state.notice = state.tr("Finish importing or recovering before editing", "请先完成导入或恢复，再编辑")
 	case !doc.OverlayEditing():
 		state.notice = state.tr("Large File (Read-Only): enable large-file editing first", "大文件只读：请先启用大文件编辑")
+		if state.canEnableOverlay(doc) {
+			sess := state.ensureDocSession(doc)
+			sess.largeUnlockBannerShown = true
+			sess.largeUnlockBannerDismissed = false
+		}
 	case state.isReadOnly(doc):
 		state.notice = state.tr("Read-only document", "只读文档")
 	default:
@@ -114,24 +119,21 @@ func (state *model) focusLargeOffset(doc *document.Document, off int64) {
 	view.columnBase = 1
 }
 
-func (state *model) replaceLarge(doc *document.Document, start, end int64, value string) {
-	state.replaceLargeKind(doc, start, end, value, false)
+func (state *model) replaceLarge(doc *document.Document, start, end int64, value string) bool {
+	return state.replaceLargeKind(doc, start, end, value, false)
 }
 
-func (state *model) replaceLargeKind(doc *document.Document, start, end int64, value string, typing bool) {
+func (state *model) replaceLargeKind(doc *document.Document, start, end int64, value string, typing bool) bool {
 	state.cancelLargeEnd()
 	whole := state.largeView(doc, state.activePane).selectAll
 	if start == end && value == "" {
 		state.clearLargeSelection(doc)
-		return
+		return false
 	}
-	// The pending caret must remain representable in the hard-clipped window.
-	// Refuse atomically instead of accepting a key then clamping it backwards
-	// into the prefix (which would reverse subsequent rapid typing at this edge).
 	_, lineStart, err := doc.Overlay().LineAtOffset(start)
 	if err != nil {
 		state.notice = err.Error()
-		return
+		return false
 	}
 	column := start - lineStart + int64(len(value))
 	if i := strings.LastIndexAny(value, "\r\n"); i >= 0 {
@@ -139,7 +141,7 @@ func (state *model) replaceLargeKind(doc *document.Document, start, end int64, v
 	}
 	if column > largefile.MaxLineBytes && !whole {
 		state.largeClippedNotice()
-		return
+		return false
 	}
 	if err := doc.Overlay().Replace(start, end, []byte(value)); err != nil {
 		if errors.Is(err, largefile.ErrTooManyEdits) {
@@ -147,7 +149,7 @@ func (state *model) replaceLargeKind(doc *document.Document, start, end int64, v
 		} else {
 			state.notice = err.Error()
 		}
-		return
+		return false
 	}
 	state.recordLargeTypingEdit(doc, start, end, value, typing && !whole)
 	state.clearLargeSelection(doc)
@@ -157,6 +159,7 @@ func (state *model) replaceLargeKind(doc *document.Document, start, end int64, v
 		state.revealLargeSelectionTail(doc, utf8.RuneCountInString(last)+1)
 	}
 	state.invalidator.Invalidate()
+	return true
 }
 
 func (state *model) insertLarge(doc *document.Document, value string, paste bool) {
@@ -250,7 +253,7 @@ func (state *model) deleteLarge(doc *document.Document, backward bool) {
 		state.notice = err.Error()
 		return
 	}
-	state.replaceLarge(doc, start, end, "")
+	state.replaceLargeKind(doc, start, end, "", backward)
 }
 
 func largeRuneDeletion(o *largefile.ObservedOverlay, off int64, backward bool) (int64, int64, error) {
@@ -406,8 +409,15 @@ func (state *model) largeTextInput(doc *document.Document, pane int) *app.TextIn
 	view := state.largeView(doc, pane)
 	// Resolving a provider must not turn a routine repaint into a gate notice.
 	notice := state.notice
+	var hadBanner, hadDismissed bool
+	if sess := state.docSession(doc); sess != nil {
+		hadBanner, hadDismissed = sess.largeUnlockBannerShown, sess.largeUnlockBannerDismissed
+	}
 	allowed := state.largeInputAllowed(doc)
 	state.notice = notice
+	if sess := state.docSession(doc); sess != nil {
+		sess.largeUnlockBannerShown, sess.largeUnlockBannerDismissed = hadBanner, hadDismissed
+	}
 	if !allowed {
 		view.imeOwner = nil
 	}

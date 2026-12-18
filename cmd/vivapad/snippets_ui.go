@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,21 +20,26 @@ var snippetClipboardRead = app.ClipboardText
 const snippetsCommand = "Insert Snippet..."
 
 var (
-	snippetsPanelID     = tree.ID(page, "snippets-panel")
-	snippetsFilterID    = tree.ID(page, "snippets-filter")
-	snippetsListID      = tree.ID(page, "snippets-list")
-	snippetsInsertID    = tree.ID(page, "snippets-insert")
-	snippetsNewBtnID    = tree.ID(page, "snippets-new")
-	snippetsEditID      = tree.ID(page, "snippets-edit")
-	snippetsDeleteID    = tree.ID(page, "snippets-delete")
-	snippetsCloseID     = tree.ID(page, "snippets-close")
-	snippetsNameID      = tree.ID(page, "snippets-name")
-	snippetsPrefixID    = tree.ID(page, "snippets-prefix")
-	snippetsBodyID      = tree.ID(page, "snippets-body")
-	snippetsSaveNewID   = tree.ID(page, "snippets-save-new")
-	snippetsCancelNewID = tree.ID(page, "snippets-cancel-new")
-	snippetsRowScope    = tree.Sub(page, tree.Name("snippets-rows"))
+	snippetsPanelID      = tree.ID(page, "snippets-panel")
+	snippetsFilterID     = tree.ID(page, "snippets-filter")
+	snippetsListID       = tree.ID(page, "snippets-list")
+	snippetsInsertID     = tree.ID(page, "snippets-insert")
+	snippetsNewBtnID     = tree.ID(page, "snippets-new")
+	snippetsEditID       = tree.ID(page, "snippets-edit")
+	snippetsDeleteID     = tree.ID(page, "snippets-delete")
+	snippetsCloseID      = tree.ID(page, "snippets-close")
+	snippetsNameID       = tree.ID(page, "snippets-name")
+	snippetsPrefixID     = tree.ID(page, "snippets-prefix")
+	snippetsLangID       = tree.ID(page, "snippets-lang")
+	snippetsBodyID       = tree.ID(page, "snippets-body")
+	snippetsBodyScrollID = tree.ID(page, "snippets-body-scroll")
+	snippetsBodyHorizID  = tree.ID(page, "snippets-body-horiz")
+	snippetsSaveNewID    = tree.ID(page, "snippets-save-new")
+	snippetsCancelNewID  = tree.ID(page, "snippets-cancel-new")
+	snippetsRowScope     = tree.Sub(page, tree.Name("snippets-rows"))
 )
+
+var snippetLanguageChoices = []string{"", ".go", ".js", ".ts", ".py", ".json", ".sql", ".sh", ".md", ".xml", ".yaml"}
 
 type snippetsUIState struct {
 	open           bool
@@ -48,7 +54,9 @@ type snippetsUIState struct {
 	filter         *text.Editor
 	newName        *text.Editor
 	newPrefix      *text.Editor
+	newLang        string
 	newBody        *text.Editor
+	bodyEditor     components.CodeEditor
 	filterFocus    bool
 	lastFilter     string
 	lastChinese    bool
@@ -113,8 +121,16 @@ func (state *model) snippetDisplayName(s snippets.Snippet) string {
 
 func (state *model) openSnippetsDialog() {
 	ui := state.ensureSnippetsUI()
-	items, _ := snippets.Load(state.snippetsStorePath())
-	ui.items = items
+	items, err := snippets.Load(state.snippetsStorePath())
+	if err != nil {
+		state.notice = state.tr("Snippets load failed: ", "代码片段加载失败：") + err.Error()
+		state.showToastKind(state.notice, toastError)
+		if !ui.loaded {
+			ui.items = items
+		}
+	} else {
+		ui.items = items
+	}
 	ui.loaded = true
 	ui.open = true
 	ui.creating = false
@@ -329,6 +345,57 @@ func (state *model) tryExpandSnippetAtCaret(doc *document.Document, pane int) bo
 	return true
 }
 
+func (state *model) handleSnippetsKey(event gfx.KeyEvent) gfx.EventResult {
+	ui := state.snippetsUI
+	if ui == nil || !ui.open {
+		return gfx.EventResult{Handled: true}
+	}
+	if event.Key == gfx.KeyEscape {
+		if !event.Release {
+			if ui.creating {
+				ui.creating = false
+				ui.editingIdx = -1
+			} else {
+				state.closeSnippetsDialog()
+				return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}
+			}
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+		return gfx.EventResult{Handled: true}
+	}
+	if !ui.creating {
+		if event.Key == gfx.KeyUp || event.Key == gfx.KeyDown || event.Key == gfx.KeyEnter {
+			if event.Release {
+				return gfx.EventResult{Handled: true}
+			}
+			if event.Key == gfx.KeyEnter {
+				if ui.selected >= 0 && ui.selected < len(ui.filtered) {
+					state.insertSelectedSnippet()
+					return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}
+				}
+				return gfx.EventResult{Handled: true}
+			}
+			if len(ui.filtered) > 0 {
+				step := 1
+				if event.Key == gfx.KeyUp {
+					step = -1
+				}
+				ui.selected = (ui.selected + step + len(ui.filtered)) % len(ui.filtered)
+				if ui.selected < ui.offset {
+					ui.offset = ui.selected
+				} else if ui.visible > 0 && ui.selected >= ui.offset+ui.visible {
+					ui.offset = ui.selected - ui.visible + 1
+				}
+			}
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
+	if state.snippetFieldTarget(event.Target) != nil {
+		return gfx.EventResult{}
+	}
+	return gfx.EventResult{Handled: true, Repaint: true}
+}
+
 func (state *model) snippetFieldTarget(id gfx.ID) *text.Editor {
 	if state.snippetsUI == nil || !state.snippetsUI.open {
 		return nil
@@ -401,6 +468,7 @@ func (state *model) paintSnippetsDialog(canvas *gfx.Canvas, size gfx.Size) {
 		} else {
 			ui.creating = true
 			ui.editingIdx = -1
+			ui.newLang = ""
 			ui.newName, ui.newPrefix, ui.newBody = text.NewEditor(""), text.NewEditor(""), text.NewEditor("")
 		}
 	}
@@ -471,14 +539,63 @@ func (state *model) paintSnippetsDialog(canvas *gfx.Canvas, size gfx.Size) {
 		components.PaintInput(canvas, theme, gfx.Rect{X: rightBox.X + 14, Y: rightBox.Y + 60, Width: rightBox.Width - 28, Height: 28}, components.InputSnapshot{
 			ID: snippetsNameID, Label: state.tr("Snippet name", "片段名称"), Placeholder: state.tr("e.g. HTTP Error Guard", "例如：接口错误处理"), Value: ui.newName.String(), PlatformEditing: canvas.Focused() == snippetsNameID,
 		})
-		state.interfaceLabel(canvas, state.tr("Prefix", "触发词"), gfx.Rect{X: rightBox.X + 14, Y: rightBox.Y + 96, Width: 120, Height: 16}, palette.muted, 11)
-		components.PaintInput(canvas, theme, gfx.Rect{X: rightBox.X + 14, Y: rightBox.Y + 114, Width: rightBox.Width - 28, Height: 28}, components.InputSnapshot{
+		halfFieldW := max(60, (rightBox.Width-36)/2)
+		state.interfaceLabel(canvas, state.tr("Prefix", "触发词"), gfx.Rect{X: rightBox.X + 14, Y: rightBox.Y + 96, Width: halfFieldW, Height: 16}, palette.muted, 11)
+		components.PaintInput(canvas, theme, gfx.Rect{X: rightBox.X + 14, Y: rightBox.Y + 114, Width: halfFieldW, Height: 28}, components.InputSnapshot{
 			ID: snippetsPrefixID, Label: state.tr("Snippet prefix", "触发词"), Placeholder: state.tr("e.g. herr", "例如：herr"), Value: ui.newPrefix.String(), PlatformEditing: canvas.Focused() == snippetsPrefixID,
 		})
-		state.interfaceLabel(canvas, state.tr("Body (supports ${DATE}, ${SELECTION}, $0)", "模板内容（支持 ${DATE}、${SELECTION}、$0）"), gfx.Rect{X: rightBox.X + 14, Y: rightBox.Y + 150, Width: rightBox.Width - 28, Height: 16}, palette.muted, 11)
-		components.PaintInput(canvas, theme, gfx.Rect{X: rightBox.X + 14, Y: rightBox.Y + 168, Width: rightBox.Width - 28, Height: max(60, rightBox.Height-226)}, components.InputSnapshot{
-			ID: snippetsBodyID, Label: state.tr("Snippet body", "片段内容"), Placeholder: state.tr("Enter template body…", "输入片段正文…"), Value: ui.newBody.String(), PlatformEditing: canvas.Focused() == snippetsBodyID,
-		})
+		langX := rightBox.X + 14 + halfFieldW + 8
+		state.interfaceLabel(canvas, state.tr("Language", "适用语言"), gfx.Rect{X: langX, Y: rightBox.Y + 96, Width: halfFieldW, Height: 16}, palette.muted, 11)
+		langDisp := ui.newLang
+		if langDisp == "" {
+			langDisp = state.tr("All languages", "全部语言")
+		}
+		if state.settingsButton(canvas, snippetsLangID, gfx.Rect{X: langX, Y: rightBox.Y + 114, Width: halfFieldW, Height: 28}, langDisp+" ▾", false) {
+			cur := 0
+			for i, opt := range snippetLanguageChoices {
+				if opt == ui.newLang {
+					cur = i
+					break
+				}
+			}
+			ui.newLang = snippetLanguageChoices[(cur+1)%len(snippetLanguageChoices)]
+		}
+		state.interfaceLabel(canvas, state.tr("Body (multiline · ${DATE}, ${SELECTION}, $0)", "多行模板正文（支持 ${DATE}、${SELECTION}、$0）"), gfx.Rect{X: rightBox.X + 14, Y: rightBox.Y + 150, Width: rightBox.Width - 28, Height: 16}, palette.muted, 11)
+		bodyRect := gfx.Rect{X: rightBox.X + 14, Y: rightBox.Y + 168, Width: rightBox.Width - 28, Height: max(76, rightBox.Height-226)}
+		canvas.RoundedBorder(bodyRect, 6, 1, surface.border, palette.editorBackground)
+		edTheme := state.editorTheme()
+		edTheme.Border = palette.muted
+		edTheme.Metrics.RadiusControl, edTheme.Metrics.FontSizeM = 5, 12
+		bodyVal := ui.newBody.String()
+		bodySel := ui.newBody.Selection()
+		bodyComp, bodyComposing := ui.newBody.Composition()
+		bodySnap := components.CodeEditorSnapshot{
+			ID:                    snippetsBodyID,
+			Label:                 state.tr("Snippet body", "片段内容"),
+			Value:                 bodyVal,
+			ShowCaret:             bodySel.Start == bodySel.End,
+			Caret:                 ui.newBody.ByteOffset(ui.newBody.Caret()),
+			CaretColor:            palette.accent,
+			SelectionStart:        ui.newBody.ByteOffset(bodySel.Start),
+			SelectionEnd:          ui.newBody.ByteOffset(bodySel.End),
+			FontSize:              12,
+			TabWidth:              state.tabWidth,
+			Wrap:                  true,
+			LineNumbers:           true,
+			MonoFace:              state.editorMonoFace(),
+			ScrollbarID:           snippetsBodyScrollID,
+			HorizontalScrollbarID: snippetsBodyHorizID,
+			Language:              ui.newLang,
+			Highlight:             state.syntax.Highlight,
+		}
+		if bodyComposing {
+			bodySnap.CompositionStart = ui.newBody.ByteOffset(bodyComp.Start)
+			bodySnap.CompositionEnd = ui.newBody.ByteOffset(bodyComp.End)
+		}
+		if ui.newLang != "" {
+			state.renderTheme.ApplyColors(ui.newLang, &bodySnap, nil)
+		}
+		ui.bodyEditor.Paint(canvas, edTheme, bodyRect.Inset(gfx.All(1)), bodySnap)
 		saveLabel := state.tr("Save Snippet", "保存片段")
 		cancelLabel := state.tr("Cancel", "取消")
 		saveW := state.settingsButtonWidth(canvas, saveLabel)
@@ -495,28 +612,39 @@ func (state *model) paintSnippetsDialog(canvas *gfx.Canvas, size gfx.Size) {
 			if name == "" || strings.TrimSpace(body) == "" {
 				state.notice = state.tr("Name and body are required", "请填写片段名称和内容")
 			} else {
-				if ui.editingIdx >= 0 && ui.editingIdx < len(ui.items) && !ui.items[ui.editingIdx].Builtin {
-					ui.items[ui.editingIdx].Name = name
-					ui.items[ui.editingIdx].Prefix = strings.TrimSpace(ui.newPrefix.String())
-					ui.items[ui.editingIdx].Body = body
+				prevItems := slices.Clone(ui.items)
+				nextItems := slices.Clone(ui.items)
+				if ui.editingIdx >= 0 && ui.editingIdx < len(nextItems) && !nextItems[ui.editingIdx].Builtin {
+					nextItems[ui.editingIdx].Name = name
+					nextItems[ui.editingIdx].Prefix = strings.TrimSpace(ui.newPrefix.String())
+					nextItems[ui.editingIdx].Language = ui.newLang
+					nextItems[ui.editingIdx].Body = body
 				} else {
 					created := snippets.Snippet{
-						ID:     fmt.Sprintf("custom-%d", time.Now().UnixNano()),
-						Name:   name,
-						Prefix: strings.TrimSpace(ui.newPrefix.String()),
-						Body:   body,
+						ID:       fmt.Sprintf("custom-%d", time.Now().UnixNano()),
+						Name:     name,
+						Prefix:   strings.TrimSpace(ui.newPrefix.String()),
+						Language: ui.newLang,
+						Body:     body,
 					}
-					ui.items = append([]snippets.Snippet{created}, ui.items...)
+					nextItems = append([]snippets.Snippet{created}, nextItems...)
 				}
-				_ = snippets.Save(state.snippetsStorePath(), ui.items)
-				ui.newName, ui.newPrefix, ui.newBody = text.NewEditor(""), text.NewEditor(""), text.NewEditor("")
-				wasEdit := ui.editingIdx >= 0
-				ui.creating = false
-				ui.editingIdx = -1
-				ui.lastFilter = "\x00"
-				state.syncSnippetsFilter(ui)
-				if !wasEdit {
-					ui.selected = 0
+				if err := snippets.Save(state.snippetsStorePath(), nextItems); err != nil {
+					ui.items = prevItems
+					state.notice = state.tr("Snippets not saved: ", "代码片段保存失败：") + err.Error()
+					state.showToastKind(state.notice, toastError)
+				} else {
+					ui.items = nextItems
+					ui.newLang = ""
+					ui.newName, ui.newPrefix, ui.newBody = text.NewEditor(""), text.NewEditor(""), text.NewEditor("")
+					wasEdit := ui.editingIdx >= 0
+					ui.creating = false
+					ui.editingIdx = -1
+					ui.lastFilter = "\x00"
+					state.syncSnippetsFilter(ui)
+					if !wasEdit {
+						ui.selected = 0
+					}
 				}
 			}
 		}
@@ -546,10 +674,16 @@ func (state *model) paintSnippetsDialog(canvas *gfx.Canvas, size gfx.Size) {
 			btnCursorX = delRect.X - 8
 			if state.settingsButton(canvas, snippetsDeleteID, delRect, delLabel, false) {
 				targetIdx := ui.filtered[ui.selected]
-				ui.items = append(ui.items[:targetIdx], ui.items[targetIdx+1:]...)
-				_ = snippets.Save(state.snippetsStorePath(), ui.items)
-				ui.lastFilter = "\x00"
-				state.syncSnippetsFilter(ui)
+				nextItems := slices.Clone(ui.items)
+				nextItems = append(nextItems[:targetIdx], nextItems[targetIdx+1:]...)
+				if err := snippets.Save(state.snippetsStorePath(), nextItems); err != nil {
+					state.notice = state.tr("Snippets not saved: ", "代码片段保存失败：") + err.Error()
+					state.showToastKind(state.notice, toastError)
+				} else {
+					ui.items = nextItems
+					ui.lastFilter = "\x00"
+					state.syncSnippetsFilter(ui)
+				}
 			}
 		}
 		editLabel := state.tr("Edit", "编辑")
@@ -567,6 +701,7 @@ func (state *model) paintSnippetsDialog(canvas *gfx.Canvas, size gfx.Size) {
 				ui.editingIdx = ui.filtered[ui.selected]
 				ui.newName = text.NewEditor(s.Name)
 			}
+			ui.newLang = s.Language
 			ui.newPrefix = text.NewEditor(s.Prefix)
 			ui.newBody = text.NewEditor(s.Body)
 		}

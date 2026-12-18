@@ -2,14 +2,17 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"vivapad/internal/compressedlog"
+	"vivapad/internal/crashguard"
 	"vivapad/internal/document"
 	"vivapad/internal/logmerge"
 )
@@ -27,6 +30,20 @@ var (
 	archiveCheckScope   = tree.Sub(page, tree.Name("archive-checks"))
 )
 
+type archiveMergeReply struct {
+	outPath string
+	stats   logmerge.Stats
+	err     error
+}
+
+type archiveMergeJob struct {
+	archivePath string
+	cancel      context.CancelFunc
+	reply       chan archiveMergeReply
+	mu          sync.Mutex
+	canceled    bool
+}
+
 type archiveExplorerState struct {
 	visible     bool
 	filter      *text.Editor
@@ -35,6 +52,7 @@ type archiveExplorerState struct {
 	pageRows    int
 	selected    map[string]bool
 	seeded      map[string]bool
+	mergeJob    *archiveMergeJob
 }
 
 func archiveSelectionKey(archivePath, entryPath string) string {
@@ -127,7 +145,56 @@ func (state *model) scrollArchivePanel(event gfx.ScrollEvent) gfx.EventResult {
 	return gfx.EventResult{Handled: true, Repaint: true}
 }
 
+func (state *model) cancelArchiveMerge() {
+	if job := state.archiveExplorer.mergeJob; job != nil {
+		state.archiveExplorer.mergeJob = nil
+		job.mu.Lock()
+		job.canceled = true
+		job.mu.Unlock()
+		if job.cancel != nil {
+			job.cancel()
+		}
+		select {
+		case reply := <-job.reply:
+			if reply.outPath != "" {
+				_ = os.Remove(reply.outPath)
+			}
+		default:
+		}
+	}
+}
+
+func (state *model) consumeArchiveMerge() {
+	job := state.archiveExplorer.mergeJob
+	if job == nil {
+		return
+	}
+	select {
+	case reply := <-job.reply:
+		state.archiveExplorer.mergeJob = nil
+		if job.cancel != nil {
+			job.cancel()
+		}
+		if reply.err != nil {
+			if !errors.Is(reply.err, context.Canceled) {
+				state.notice = state.tr("Archive merge failed: ", "归档日志合并失败：") + reply.err.Error()
+			}
+			state.invalidator.Invalidate()
+			return
+		}
+		state.openMergedLogResult(reply.outPath, reply.stats)
+		state.invalidator.Invalidate()
+	default:
+	}
+}
+
 func (state *model) mergeSelectedArchiveEntries(meta *compressedDocMeta) {
+	if state.archiveExplorer.mergeJob != nil {
+		state.cancelArchiveMerge()
+		state.notice = state.tr("Archive merge canceled", "已取消归档日志合并")
+		state.invalidator.Invalidate()
+		return
+	}
 	if meta == nil || meta.archivePath == "" {
 		return
 	}
@@ -144,34 +211,73 @@ func (state *model) mergeSelectedArchiveEntries(meta *compressedDocMeta) {
 		state.showToast(msg)
 		return
 	}
-	extracted, cleanup, err := compressedlog.ExtractEntriesToTemp(meta.archivePath, chosen, compressedlog.MaxDecompressedBytes)
-	if err != nil {
-		state.notice = state.tr("Archive merge failed: ", "归档日志合并失败：") + err.Error()
-		return
+	archivePath := meta.archivePath
+	ctx, cancel := context.WithCancel(context.Background())
+	job := &archiveMergeJob{
+		archivePath: archivePath,
+		cancel:      cancel,
+		reply:       make(chan archiveMergeReply, 1),
 	}
-	defer func() {
-		if cleanup != nil {
-			_ = cleanup()
+	state.archiveExplorer.mergeJob = job
+	state.notice = state.tr("Merging archive logs...", "正在后台解压并合并归档日志…")
+	wake := state.invalidator.Invalidate
+	crashguard.Go(func() {
+		if err := ctx.Err(); err != nil {
+			job.reply <- archiveMergeReply{err: err}
+			wake()
+			return
 		}
-	}()
-	sources := make([]logmerge.Source, 0, len(extracted))
-	for i, item := range extracted {
-		sources = append(sources, logmerge.Source{
-			Label: item.InnerName,
-			Path:  item.TempPath,
-			Color: logmerge.DefaultSourcePalette[i%len(logmerge.DefaultSourcePalette)],
-		})
-	}
-	tempDir := filepath.Join(os.TempDir(), "vivapad-logmerge")
-	outPath, stats, err := logmerge.MergeToTempFile(context.Background(), sources, tempDir, 0)
-	if err != nil {
-		state.notice = state.tr("Archive merge failed: ", "归档日志合并失败：") + err.Error()
-		return
-	}
-	state.openMergedLogResult(outPath, stats)
+		extracted, cleanup, err := compressedlog.ExtractEntriesToTempContext(ctx, archivePath, chosen, compressedlog.MaxDecompressedBytes)
+		if cleanup != nil {
+			defer func() { _ = cleanup() }()
+		}
+		if err != nil {
+			job.reply <- archiveMergeReply{err: err}
+			wake()
+			return
+		}
+		if err := ctx.Err(); err != nil {
+			job.reply <- archiveMergeReply{err: err}
+			wake()
+			return
+		}
+		sources := make([]logmerge.Source, 0, len(extracted))
+		for i, item := range extracted {
+			sources = append(sources, logmerge.Source{
+				Label: item.InnerName,
+				Path:  item.TempPath,
+				Color: logmerge.DefaultSourcePalette[i%len(logmerge.DefaultSourcePalette)],
+			})
+		}
+		tempDir := filepath.Join(os.TempDir(), "vivapad-logmerge")
+		outPath, stats, err := logmerge.MergeToTempFile(ctx, sources, tempDir, 0)
+		if err != nil {
+			if outPath != "" {
+				_ = os.Remove(outPath)
+			}
+			job.reply <- archiveMergeReply{err: err}
+			wake()
+			return
+		}
+		job.mu.Lock()
+		aborted := job.canceled || ctx.Err() != nil
+		if !aborted {
+			job.reply <- archiveMergeReply{outPath: outPath, stats: stats}
+		}
+		job.mu.Unlock()
+		if aborted {
+			if outPath != "" {
+				_ = os.Remove(outPath)
+			}
+			return
+		}
+		wake()
+	})
+	state.invalidator.Invalidate()
 }
 
 func (state *model) paintArchivePanel(canvas *gfx.Canvas, bounds gfx.Rect) {
+	state.consumeArchiveMerge()
 	palette := state.palette()
 	surface := state.settingsColors()
 	doc, meta := state.activeArchiveMeta()
@@ -212,19 +318,32 @@ func (state *model) paintArchivePanel(canvas *gfx.Canvas, bounds gfx.Rect) {
 	selLabel := state.tr("Select Logs", "全选日志")
 	canvas.LabelCenter(canvas.FitLine(selLabel, 10.5, gfx.WeightRegular, selBtn.Width-8), selBtn, gfx.TextStyle{Size: 10.5, Color: palette.text})
 	if hitButton(canvas, archiveSelectLogsID, selBtn, selLabel) {
-		allChecked := true
+		logCount := 0
+		allLogsChecked := true
 		for _, info := range filtered {
+			if !info.IsLog {
+				continue
+			}
+			logCount++
 			if !state.archiveExplorer.selected[archiveSelectionKey(meta.archivePath, info.Path)] {
-				allChecked = false
-				break
+				allLogsChecked = false
 			}
 		}
-		for _, info := range filtered {
-			state.archiveExplorer.selected[archiveSelectionKey(meta.archivePath, info.Path)] = !allChecked
+		if logCount == 0 {
+			msg := state.tr("No log entries in current filter", "当前筛选结果中没有日志文件")
+			state.notice = msg
+			state.showToastKind(msg, toastWarning)
+		} else {
+			for _, info := range filtered {
+				if info.IsLog {
+					state.archiveExplorer.selected[archiveSelectionKey(meta.archivePath, info.Path)] = !allLogsChecked
+				}
+			}
 		}
 	}
 
-	canMerge := selectedCount >= 2
+	merging := state.archiveExplorer.mergeJob != nil
+	canMerge := merging || selectedCount >= 2
 	mergeBg, mergeFg, mergeBorder := palette.toolbar, palette.muted, palette.border
 	if canMerge {
 		mergeBg, mergeFg, mergeBorder = surface.accentSoft, surface.accent, surface.accentBorder
@@ -234,6 +353,9 @@ func (state *model) paintArchivePanel(canvas *gfx.Canvas, bounds gfx.Rect) {
 	}
 	canvas.RoundedBorder(mergeBtn, 5, 1, mergeBorder, mergeBg)
 	mergeLabel := fmt.Sprintf(state.tr("Merge Logs (%d)", "合并日志 (%d)"), selectedCount)
+	if merging {
+		mergeLabel = state.tr("Cancel Merge", "取消合并")
+	}
 	canvas.LabelCenter(canvas.FitLine(mergeLabel, 10.5, gfx.WeightSemibold, mergeBtn.Width-8), mergeBtn, gfx.TextStyle{Size: 10.5, Weight: gfx.WeightSemibold, Color: mergeFg})
 	canvas.HitWithOptions(archiveMergeBtnID, mergeBtn, mergeLabel, gfx.HitOptions{Role: gfx.RoleButton, Disabled: !canMerge, SkipFocus: true})
 	if canMerge && canvas.Clicked(archiveMergeBtnID) {

@@ -3,7 +3,9 @@ package main
 import (
 	"strings"
 
+	"github.com/vivaui/viva/text"
 	"vivapad/internal/document"
+	"vivapad/internal/shortcuts"
 )
 
 var (
@@ -147,15 +149,9 @@ func (state *model) handleViewAndSearchCommand(doc *document.Document, command s
 	case "Synchronize Zoom Across Views":
 		state.toggleZoomSync()
 	case "Find...":
-		state.closeIncrementalSearch()
-		state.markDialogOpen = false
-		state.setSearchReplaceCollapsed(true)
-		state.searchOpen, state.goToOpen = true, false
+		state.prepareInlineSearchOpen(false)
 	case "Replace...":
-		state.closeIncrementalSearch()
-		state.markDialogOpen = false
-		state.setSearchReplaceCollapsed(false)
-		state.searchOpen, state.goToOpen = true, false
+		state.prepareInlineSearchOpen(true)
 	case "Find characters in range...":
 		state.openByteRangeDialog()
 	case "Incremental Search":
@@ -251,6 +247,8 @@ func (state *model) handleViewAndSearchCommand(doc *document.Document, command s
 	case "Replace in Files...":
 		state.openFilesDialog()
 		state.filesReplaceMode = true
+	case shortcuts.CommandPalette, shortcuts.QuickSwitcher:
+		state.openCommandPalette(command, state.commandEditorFocusID())
 	case "Go to Line...":
 		state.closeIncrementalSearch()
 		state.goToOpen, state.searchOpen = true, false
@@ -274,4 +272,29 @@ func (state *model) handleViewAndSearchCommand(doc *document.Document, command s
 		return false
 	}
 	return true
+}
+
+func (state *model) prepareInlineSearchOpen(replaceExpanded bool) {
+	state.closeIncrementalSearch()
+	state.markDialogOpen = false
+	state.setSearchReplaceCollapsed(!replaceExpanded)
+	state.searchOpen, state.goToOpen = true, false
+	state.searchFocusPending = true
+	if doc := state.space.Current(); doc != nil && doc.LargeFile() == nil && doc.Editor != nil {
+		sel := doc.Editor.Selection()
+		if sel.Start != sel.End && sel.End-sel.Start <= 256 {
+			raw := state.cachedDocText(doc)
+			start, end := doc.Editor.ByteOffset(sel.Start), doc.Editor.ByteOffset(sel.End)
+			if start >= 0 && start < end && end <= len(raw) {
+				selected := raw[start:end]
+				if !strings.ContainsAny(selected, "\r\n") {
+					setSearchFieldText(state.query, selected)
+				}
+			}
+		}
+	}
+	if state.query != nil && state.query.RuneCount() > 0 {
+		state.query.SetSelection(text.Range{Start: 0, End: state.query.RuneCount()})
+	}
+	state.livePreviewFindMatch()
 }

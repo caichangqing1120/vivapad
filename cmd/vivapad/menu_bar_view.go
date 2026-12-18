@@ -290,6 +290,7 @@ func (state *model) closeAllMenus() {
 	state.winAppMenuOpen = false
 	state.winAppMenuHadChild = false
 	state.pendingMenuFocus = gfx.ID{}
+	state.folderContext.state = state.folderContext.state.Close()
 	state.menuHoverGeo().hoverOpenedTopMenu = -1
 }
 
@@ -871,10 +872,14 @@ func (state *model) paintMenuBar(canvas *gfx.Canvas, width float32) {
 		state.menuOverflowOpen = false
 	}
 
-	if avail := rightControlsStartX - menuEndX; avail >= 210 {
-		pillW := min(float32(320), avail-28)
-		minX := menuEndX + 14
-		maxX := max(minX, rightControlsStartX-14-pillW)
+	if avail := rightControlsStartX - menuEndX; avail >= 150 {
+		pad := float32(28)
+		if avail < 210 {
+			pad = 14
+		}
+		pillW := min(float32(320), avail-pad)
+		minX := menuEndX + pad/2
+		maxX := max(minX, rightControlsStartX-pad/2-pillW)
 		pillX := min(max((width-pillW)/2, minX), maxX)
 		pill := gfx.Rect{X: pillX, Y: itemY, Width: pillW, Height: itemHeight}
 		state.paintCommandCenterPill(canvas, pill)

@@ -22,13 +22,41 @@ const (
 
 var ErrLineTooLarge = errors.New("log line exceeds the 1 MiB safety limit")
 
+// Severity level bitmask flags for multi-select log filtering.
+const (
+	LevelBitError uint8 = 1 << iota
+	LevelBitWarn
+	LevelBitInfo
+	LevelBitDebug
+)
+
+func levelMatchesMask(lvl Level, mask uint8) bool {
+	if mask == 0 {
+		return true
+	}
+	switch lvl {
+	case LevelError:
+		return mask&LevelBitError != 0
+	case LevelWarn:
+		return mask&LevelBitWarn != 0
+	case LevelInfo:
+		return mask&LevelBitInfo != 0
+	case LevelDebug:
+		return mask&LevelBitDebug != 0
+	default:
+		return false
+	}
+}
+
 // Options controls streaming log line filtering.
 type Options struct {
-	Pattern   string
-	Regex     bool
-	MatchCase bool
-	Invert    bool
-	MaxLines  int
+	Pattern        string
+	ExcludePattern string
+	LevelMask      uint8
+	Regex          bool
+	MatchCase      bool
+	Invert         bool
+	MaxLines       int
 }
 
 // Match records one kept line from a filtered stream.
@@ -47,9 +75,31 @@ type Result struct {
 	Truncated    bool
 }
 
+func compileLineMatcher(pattern string, regex, matchCase bool) (func(string) bool, error) {
+	if pattern == "" {
+		return nil, nil
+	}
+	if regex {
+		p := pattern
+		if !matchCase {
+			p = "(?i)" + p
+		}
+		compiled, err := regexp.Compile(p)
+		if err != nil {
+			return nil, err
+		}
+		return compiled.MatchString, nil
+	}
+	if matchCase {
+		return func(line string) bool { return strings.Contains(line, pattern) }, nil
+	}
+	needle := strings.ToLower(pattern)
+	return func(line string) bool { return strings.Contains(strings.ToLower(line), needle) }, nil
+}
+
 // FilterReader streams r line-by-line and returns lines matching opts.
 func FilterReader(ctx context.Context, r io.Reader, opts Options) (Result, error) {
-	if opts.Pattern == "" {
+	if opts.Pattern == "" && opts.ExcludePattern == "" && opts.LevelMask == 0 {
 		return Result{}, errors.New("enter a filter pattern")
 	}
 	maxLines := opts.MaxLines
@@ -59,23 +109,13 @@ func FilterReader(ctx context.Context, r io.Reader, opts Options) (Result, error
 		maxLines = HardMaxLines
 	}
 
-	var matchFn func(string) bool
-	if opts.Regex {
-		pattern := opts.Pattern
-		if !opts.MatchCase {
-			pattern = "(?i)" + pattern
-		}
-		compiled, err := regexp.Compile(pattern)
-		if err != nil {
-			return Result{}, err
-		}
-		matchFn = compiled.MatchString
-	} else if opts.MatchCase {
-		needle := opts.Pattern
-		matchFn = func(line string) bool { return strings.Contains(line, needle) }
-	} else {
-		needle := strings.ToLower(opts.Pattern)
-		matchFn = func(line string) bool { return strings.Contains(strings.ToLower(line), needle) }
+	matchFn, err := compileLineMatcher(opts.Pattern, opts.Regex, opts.MatchCase)
+	if err != nil {
+		return Result{}, err
+	}
+	excludeFn, err := compileLineMatcher(opts.ExcludePattern, opts.Regex, opts.MatchCase)
+	if err != nil {
+		return Result{}, err
 	}
 
 	reader := bufio.NewReaderSize(r, 128<<10)
@@ -100,8 +140,15 @@ func FilterReader(ctx context.Context, r io.Reader, opts Options) (Result, error
 			offset += int64(len(chunk))
 			raw := strings.TrimSuffix(string(chunk), "\n")
 			raw = strings.TrimSuffix(raw, "\r")
-			matched := matchFn(raw)
-			if matched != opts.Invert {
+			lvl := DetectLevel(raw)
+			keep := levelMatchesMask(lvl, opts.LevelMask)
+			if keep && matchFn != nil {
+				keep = matchFn(raw) != opts.Invert
+			}
+			if keep && excludeFn != nil && excludeFn(raw) {
+				keep = false
+			}
+			if keep {
 				if len(res.Matches) >= maxLines {
 					res.Truncated = true
 					res.TotalScanned = lineNo
@@ -112,7 +159,7 @@ func FilterReader(ctx context.Context, r io.Reader, opts Options) (Result, error
 					Offset: lineStart,
 					End:    lineStart + int64(len(raw)),
 					Text:   clipUTF8(raw, maxPreviewBytes),
-					Level:  DetectLevel(raw),
+					Level:  lvl,
 				})
 			}
 		}

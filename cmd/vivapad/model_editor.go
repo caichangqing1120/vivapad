@@ -54,7 +54,9 @@ func (state *model) configureCode(doc *document.Document) {
 		options, known = text.CodeOptions{LineComment: definition.LineComment}, true
 	}
 	if !known {
-		options = text.CodeOptions{TabWidth: 4, HardTabs: true}
+		// Inherit AutoIndent for unknown/plain-text tabs, preserve HardTabs default for
+		// plain text, and avoid auto-closing quotes on prose (e.g. "don't", "it's").
+		options = text.CodeOptions{TabWidth: state.tabWidth, HardTabs: true, AutoIndent: state.autoIndent, AutoClose: false}
 	} else {
 		options.AutoIndent, options.AutoClose = state.autoIndent, state.autoClose
 	}

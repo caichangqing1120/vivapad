@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"vivapad/internal/document"
+	"vivapad/internal/drafttrash"
 	"vivapad/internal/syntax"
 	"vivapad/internal/themeimport"
 )
@@ -185,7 +186,8 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 		return
 	}
 	palette := state.palette()
-	if state.isReadOnly(doc) {
+	paneReadOnly := state.isReadOnlyForPaint(doc)
+	if paneReadOnly {
 		state.cancelDocumentComposition(doc)
 	}
 	theme := state.editorTheme()
@@ -227,7 +229,7 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 	snapshot := components.CodeEditorSnapshot{
 		ID: id, Label: "Text editor", Value: value,
 		ShapedBidi: state.shouldUseShapedEditor(doc, value), Direction: editorDirection(doc),
-		ReadOnly:       state.isReadOnly(doc),
+		ReadOnly:       paneReadOnly,
 		MarkerGutter:   true,
 		ShowCaret:      selection.Start == selection.End,
 		Caret:          doc.Editor.ByteOffset(doc.Editor.Caret()),
@@ -375,7 +377,7 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 			})
 		}
 	}
-	if len(snapshot.GutterMarkers) == 0 && len(state.changeMarginLines(doc)) == 0 {
+	if len(snapshot.GutterMarkers) == 0 {
 		snapshot.MarkerGutter = false
 	}
 	for style, color := range palette.tokenMarks {
@@ -419,12 +421,22 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 		snapshot.CompositionStart = doc.Editor.ByteOffset(composition.Start)
 		snapshot.CompositionEnd = doc.Editor.ByteOffset(composition.End)
 	}
-	if view := state.comparison; view != nil && view.docs[pane] == doc {
+	if view := state.activeComparison(); view != nil && view.docs[pane] == doc {
 		view.decorate(&snapshot, pane, palette)
 	}
 	bounds = state.paintTokenMarkerBar(canvas, bounds, pane, doc, value, provisional)
+	editorBounds := bounds
+	showOverviewRuler := bounds.Width >= 220 && bounds.Height >= 60 && !showEmptyLaunchpad && !state.distractionFree
+	var rulerBounds gfx.Rect
+	if showOverviewRuler {
+		editorBounds.Width = max(40, bounds.Width-overviewRulerWidth)
+		rulerBounds = gfx.Rect{X: editorBounds.X + editorBounds.Width, Y: bounds.Y, Width: overviewRulerWidth, Height: bounds.Height}
+	}
 	ed := state.codeEditorForPane(pane)
-	ed.Paint(canvas, theme, bounds, snapshot)
+	ed.Paint(canvas, theme, editorBounds, snapshot)
+	if showOverviewRuler {
+		state.paintOverviewRuler(canvas, rulerBounds, pane, doc, value, ed, snapshot, bookmarks)
+	}
 	if s := state.docSession(doc); s != nil && s.pendingFollowBottom {
 		s.pendingFollowBottom = false
 		ed.SetScrollY(ed.MaxScrollY())
@@ -433,7 +445,7 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 	if dec, ok := snapshot.Decorations.(*components.CodeEditorDecorations); ok && dec != nil && dec.GutterWidth > 0 {
 		decorationLane = dec.GutterWidth
 	}
-	state.paintStickyScroll(canvas, bounds, pane, doc, value, snapshot.FoldGutter || len(snapshot.FoldMarkers) > 0, decorationLane)
+	state.paintStickyScroll(canvas, editorBounds, pane, doc, value, snapshot.FoldGutter || len(snapshot.FoldMarkers) > 0, snapshot.MarkerGutter || len(snapshot.GutterMarkers) > 0, decorationLane)
 	for _, marker := range snapshot.FoldMarkers {
 		if !canvas.Clicked(marker.ID) && !canvas.Clicked(marker.PlaceholderID) {
 			continue
@@ -446,10 +458,34 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 		break
 	}
 	if showEmptyLaunchpad {
-		state.paintEmptyEditorWatermark(canvas, bounds)
+		state.paintEmptyEditorWatermark(canvas, editorBounds)
 	}
-	state.paintSmartOverlays(canvas, bounds, pane, doc, value)
+	if state.monitors[doc] != nil && state.monitorPaused[doc] && editorBounds.Width >= 220 && editorBounds.Height >= 80 {
+		pillText := state.tr("↓ Tail paused · Jump to bottom", "↓ 已暂停跟随 · 回到底部")
+		pillW := min(editorBounds.Width-24, canvas.TextWidth(pillText, 11)+24)
+		pill := gfx.Rect{X: editorBounds.X + editorBounds.Width - pillW - 18, Y: editorBounds.Y + editorBounds.Height - 40, Width: pillW, Height: 28}
+		canvas.Rounded(gfx.Rect{X: pill.X, Y: pill.Y + 2, Width: pill.Width, Height: pill.Height + 1}, 14, gfx.RGBA(0, 0, 0, 0.16))
+		bg := palette.accent
+		if canvas.Hovered() == smallFollowResumeID {
+			bg = palette.pin
+		}
+		fg := palette.activeTab
+		if state.renderTheme != syntax.ClassicLight {
+			fg = palette.editorBackground
+		}
+		canvas.Rounded(pill, 14, bg)
+		canvas.LabelCenter(pillText, pill, gfx.TextStyle{Size: 11, Weight: gfx.WeightSemibold, Color: fg})
+		if hitButton(canvas, smallFollowResumeID, pill, pillText) {
+			state.resumeMonitoringFollow(doc)
+		}
+	} else {
+		state.paintSmartOverlays(canvas, editorBounds, pane, doc, value)
+	}
 }
+
+var smallFollowResumeID = tree.ID(page, "small-follow-resume")
+
+var closeHeaderCloseID = tree.ID(page, "close-header-close")
 
 func (state *model) paintCloseDialog(canvas *gfx.Canvas, size gfx.Size) {
 	palette := state.palette()
@@ -457,41 +493,58 @@ func (state *model) paintCloseDialog(canvas *gfx.Canvas, size gfx.Size) {
 		state.pendingClose = -1
 		return
 	}
-	canvas.PushLayer(3)
-	canvas.Fill(gfx.Rect{Width: size.Width, Height: size.Height}, gfx.RGBA(0, 0, 0, 0.25))
-	canvas.HitWithOptions(dialogBackdropID, gfx.Rect{Width: size.Width, Height: size.Height}, state.preferenceText("Save changes dialog"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
-	canvas.PushLayer(4)
-	width := float32(388)
-	x, y := (size.Width-width)/2, (size.Height-158)/2
-	state.paintDialogSurface(canvas, gfx.Rect{X: x, Y: y, Width: width, Height: 158})
-	closeTitle := fmt.Sprintf(state.tr("Save changes to %s?", "保存对 %s 的修改？"), state.localizedUntitledName(state.space.Documents[state.pendingClose]))
-	closeTitle = canvas.FitLine(closeTitle, state.interfaceSize(15), gfx.WeightRegular, width-40)
-	state.interfaceLabel(canvas, closeTitle, gfx.Rect{X: x + 20, Y: y + 18, Width: width - 40, Height: 30}, palette.text, 15)
-	state.interfaceLabel(canvas, state.tr("Your changes will be lost if you discard them.", "放弃后，未保存的修改将丢失。"), gfx.Rect{X: x + 20, Y: y + 56, Width: width - 40, Height: 25}, palette.muted, 12)
-	buttons := []struct {
-		id    gfx.ID
-		label string
-		x     float32
-	}{
-		{saveCloseID, state.tr("Save", "保存"), x + 75}, {discardID, state.tr("Discard", "放弃"), x + 159}, {cancelCloseID, state.tr("Cancel", "取消"), x + 270},
+	doc := state.space.Documents[state.pendingClose]
+	width := min(float32(430), size.Width-32)
+	height := float32(168)
+	closeTitle := fmt.Sprintf(state.tr("Save changes to %s?", "保存对 %s 的修改？"), state.localizedUntitledName(doc))
+	shell, closeShell, closed := state.beginModalShell(canvas, size, modalShellSpec{
+		EscapeID:      cancelCloseID,
+		HeaderCloseID: closeHeaderCloseID,
+		BackdropLabel: state.preferenceText("Save changes dialog"),
+		Title:         closeTitle,
+		Width:         width,
+		Height:        height,
+		OnClose:       state.cancelClose,
+	})
+	if closed {
+		return
 	}
-	for _, button := range buttons {
-		bounds := gfx.Rect{X: button.x, Y: y + 105, Width: 80, Height: 30}
-		canvas.Border(bounds, 1, palette.border, palette.toolbar)
-		canvas.LabelCenter(button.label, bounds, gfx.TextStyle{Size: 12, Color: palette.text})
-		if hitButton(canvas, button.id, bounds, button.label) {
-			switch button.id {
-			case saveCloseID:
-				canvas.AfterPaint(func() { state.finishClose(false) })
-			case discardID:
-				state.finishClose(true)
-			case cancelCloseID:
-				state.cancelClose()
-			}
+	defer closeShell()
+	x, y := shell.X, shell.Y
+	bodyText := state.tr("Your unsaved changes to this file will be lost if you discard them.", "放弃后，对该文件未保存的修改将丢失。")
+	if doc.Path == "" && doc.Editor != nil {
+		rawLen := len(doc.Editor.String())
+		switch {
+		case rawLen > drafttrash.MaxEntryBytes:
+			bodyText = state.tr("Exceeds 256 KiB trash limit: discarding only keeps the first 256 KiB. Save to keep everything.", "超过 256 KiB 草稿箱上限：放弃后仅保留前 256 KiB，完整保留请先保存。")
+		case state.draftTrashPath == "" && state.sessionPath == "":
+			bodyText = state.tr("Closed Drafts Trash storage is unavailable; discarding permanently loses changes.", "草稿箱存储不可用，放弃后修改将永久丢失。")
+		default:
+			bodyText = state.tr("Discarding moves this draft to Closed Drafts Trash (kept for 7 days, up to 256 KiB).", "放弃后移入已关闭草稿箱（保留 7 天，单条上限 256 KiB）。")
 		}
 	}
-	canvas.PopLayer()
-	canvas.PopLayer()
+	for i, line := range canvas.WrapLines(nil, bodyText, state.interfaceSize(12), gfx.WeightRegular, width-40, 2) {
+		state.interfaceLabel(canvas, line, gfx.Rect{X: x + 20, Y: y + 54 + float32(i)*19, Width: width - 40, Height: 20}, palette.muted, 12)
+	}
+	btnY := y + height - 46
+	cancelLabel := state.tr("Cancel", "取消")
+	discardLabel := state.tr("Discard", "放弃")
+	saveLabel := state.tr("Save", "保存")
+	cancelW := max(float32(76), state.settingsButtonWidth(canvas, cancelLabel))
+	discardW := max(float32(76), state.settingsButtonWidth(canvas, discardLabel))
+	saveW := max(float32(76), state.settingsButtonWidth(canvas, saveLabel))
+	saveX := x + width - 20 - saveW
+	discardX := saveX - 8 - discardW
+	cancelX := discardX - 8 - cancelW
+	if state.paintDialogButton(canvas, cancelCloseID, gfx.Rect{X: cancelX, Y: btnY, Width: cancelW, Height: 30}, cancelLabel, false, false) {
+		state.cancelClose()
+	}
+	if state.paintDialogButton(canvas, discardID, gfx.Rect{X: discardX, Y: btnY, Width: discardW, Height: 30}, discardLabel, false, false) {
+		state.finishClose(true)
+	}
+	if state.paintDialogButton(canvas, saveCloseID, gfx.Rect{X: saveX, Y: btnY, Width: saveW, Height: 30}, saveLabel, true, false) {
+		canvas.AfterPaint(func() { state.finishClose(false) })
+	}
 }
 
 // provisionalFoldRanges renders the fold geometry a live preedit has not

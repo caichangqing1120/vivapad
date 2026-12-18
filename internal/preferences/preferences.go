@@ -53,6 +53,9 @@ type State struct {
 	UpdateSource           string `json:"update_source,omitempty"`
 	Styles                 Styles `json:"styles,omitzero"`
 	Theme                  Theme  `json:"theme,omitempty"`
+	CustomTheme            string `json:"custom_theme,omitempty"`
+	PreferredLightTheme    string `json:"preferred_light_theme,omitempty"`
+	PreferredDarkTheme     string `json:"preferred_dark_theme,omitempty"`
 	FontSize               int    `json:"font_size"`
 	SubFontSize            int    `json:"sub_font_size"`
 	ZoomSync               bool   `json:"zoom_sync,omitempty"`
@@ -79,7 +82,7 @@ type State struct {
 	RainbowCSV            bool              `json:"rainbow_csv"`
 	AutoDetectLanguage    bool              `json:"auto_detect_language"`
 	EditorConfigEnabled   bool              `json:"editorconfig_enabled"`
-	GroupLargeTypingUndo  bool              `json:"group_large_typing_undo,omitempty"`
+	GroupLargeTypingUndo  bool              `json:"group_large_typing_undo"`
 	StickyScrollDisabled  bool              `json:"sticky_scroll_disabled,omitempty"`
 	FontLigaturesDisabled bool              `json:"font_ligatures_disabled,omitempty"`
 	SmoothScrollDisabled  bool              `json:"smooth_scroll_disabled,omitempty"`
@@ -111,7 +114,8 @@ func Default() State {
 		DateTimeFormat: datetime.DefaultFormat, ShowIndentGuides: true, ShowControls: true,
 		NPCMode: "abbreviation", ChangeHistoryView: "margin",
 		RainbowCSV: true, AutoDetectLanguage: true, EditorConfigEnabled: true,
-		Print: printing.DefaultSettings(),
+		GroupLargeTypingUndo: true,
+		Print:                printing.DefaultSettings(),
 	}
 }
 
@@ -187,6 +191,16 @@ func (state State) validate() error {
 	for _, r := range state.EditorFontFamily {
 		if r < 0x20 || r == 0x7f {
 			return fmt.Errorf("invalid control character in editor font family")
+		}
+	}
+	for _, themeName := range []string{state.CustomTheme, state.PreferredLightTheme, state.PreferredDarkTheme} {
+		if utf8.RuneCountInString(themeName) > 128 {
+			return fmt.Errorf("theme name exceeds 128 characters")
+		}
+		for _, r := range themeName {
+			if r < 0x20 || r == 0x7f {
+				return fmt.Errorf("invalid control character in theme name")
+			}
 		}
 	}
 	for _, dim := range []int{state.PrefsWidth, state.PrefsHeight, state.LeftDockWidth, state.ResultPanelHeight} {

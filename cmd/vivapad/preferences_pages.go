@@ -3,6 +3,8 @@ package main
 import (
 	"runtime"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/vivaui/viva/gfx"
 	"vivapad/internal/fileassociation"
@@ -12,6 +14,13 @@ import (
 var (
 	windowsShellRegisterID    = tree.ID(page, "preferences-windows-shell-register")
 	windowsShellUnregisterID  = tree.ID(page, "preferences-windows-shell-unregister")
+	preferencesFontDecID      = tree.ID(page, "preferences-font-dec")
+	preferencesFontIncID      = tree.ID(page, "preferences-font-inc")
+	preferencesImportThemeID  = tree.ID(page, "preferences-import-theme")
+	preferencesPortableScope  = tree.Sub(page, tree.Name("preferences-portable-themes"))
+	preferencesLigaturesID    = tree.ID(page, "preferences-font-ligatures")
+	preferencesSmoothWheelID  = tree.ID(page, "preferences-smooth-wheel")
+	preferencesStickyScrollID = tree.ID(page, "preferences-sticky-scroll")
 	shellIntegrationEnabledFn = func() bool { return runtime.GOOS == "windows" }
 	registerWindowsShellFn    = fileassociation.RegisterShell
 	unregisterWindowsShellFn  = fileassociation.Unregister
@@ -144,10 +153,14 @@ func (state *model) paintLiveEditorPreview(canvas *gfx.Canvas, bounds gfx.Rect) 
 	smallLabel(canvas, "main.go", gfx.Rect{X: tabRect.X + 17, Y: tabRect.Y, Width: 72, Height: tabRect.Height}, palette.text, 10.5)
 
 	activeThemeLabel := state.preferenceText("Classic Light")
-	for _, option := range themeOptions {
-		if state.themeChoice.Normalized() == option.choice {
-			activeThemeLabel = state.preferenceText(option.label)
-			break
+	if state.activeCustomTheme != nil {
+		activeThemeLabel = state.activeCustomTheme.Name
+	} else {
+		for _, option := range themeOptions {
+			if state.themeChoice.Normalized() == option.choice {
+				activeThemeLabel = state.preferenceText(option.label)
+				break
+			}
 		}
 	}
 	badgeW := canvas.TextWidthWeight(activeThemeLabel, 10, gfx.WeightMedium) + 16
@@ -209,7 +222,10 @@ func (state *model) paintLiveEditorPreview(canvas *gfx.Canvas, bounds gfx.Rect) 
 		}},
 	}
 	indentLines := float32(2)
-	if bounds.Height < 88 {
+	if codeAreaH < 48 {
+		previewLines = previewLines[:2]
+		indentLines = 1
+	} else if bounds.Height < 88 {
 		previewLines = []struct {
 			num   string
 			spans []codeSpan
@@ -221,9 +237,10 @@ func (state *model) paintLiveEditorPreview(canvas *gfx.Canvas, bounds gfx.Rect) 
 		indentLines = 1
 	}
 	lineCount := float32(len(previewLines))
-	lineH := min(float32(19), max(float32(15.5), (codeAreaH-2)/lineCount))
+	lineH := min(float32(19), max(float32(14), (codeAreaH-2)/lineCount))
 	codeTop := bounds.Y + headerH + 1 + max(1, (codeAreaH-lineCount*lineH)/2)
 
+	canvas.Clip(gfx.Rect{X: bounds.X + 1, Y: bounds.Y + headerH + 1, Width: bounds.Width - 2, Height: max(0, codeAreaH)})
 	if state.showIndentGuides {
 		guideX := codeX + canvas.TextWidth("    ", 11.5)/2
 		canvas.Fill(gfx.Rect{X: guideX, Y: codeTop + lineH, Width: 1, Height: lineH * indentLines}, palette.chromeLine)
@@ -250,6 +267,7 @@ func (state *model) paintLiveEditorPreview(canvas *gfx.Canvas, bounds gfx.Rect) 
 			sx += w
 		}
 	}
+	canvas.Unclip()
 }
 
 func (state *model) paintThemeGallery(canvas *gfx.Canvas, bounds gfx.Rect, labels, hits []string, selected int) {
@@ -284,7 +302,7 @@ func (state *model) paintThemeGallery(canvas *gfx.Canvas, bounds gfx.Rect, label
 		}
 		canvas.RoundedBorder(card, 10, borderW, borderCol, bgCol)
 
-		mini := gfx.Rect{X: card.X + 7, Y: card.Y + 7, Width: card.Width - 14, Height: max(36, card.Height-34)}
+		mini := gfx.Rect{X: card.X + 7, Y: card.Y + 6, Width: card.Width - 14, Height: max(26, card.Height-30)}
 		tc := thumbs[index]
 		canvas.Clip(mini)
 		canvas.Rounded(mini, 6, tc.bg)
@@ -340,7 +358,7 @@ func (state *model) paintViewPreferences(canvas *gfx.Canvas, body gfx.Rect, heig
 	for index, option := range themeOptions {
 		labels[index] = state.preferenceText(option.label)
 		hits[index] = state.tr(option.command(), labels[index])
-		if state.themeChoice.Normalized() == option.choice {
+		if state.activeCustomTheme == nil && state.themeChoice.Normalized() == option.choice {
 			selected = index
 		}
 	}
@@ -357,6 +375,9 @@ func (state *model) paintViewPreferences(canvas *gfx.Canvas, body gfx.Rect, heig
 		{preferencesEOLID, "Show End of Line", state.showEOL, "Show End of Line"},
 		{preferencesIndentGuideID, "Show Indent Guide", state.showIndentGuides, "Show Indent Guide"},
 		{preferencesZoomSyncID, "Synchronize Zoom Across Views", state.zoomSync, "Synchronize Zoom Across Views"},
+		{preferencesLigaturesID, fontLigaturesCommand, state.fontLigatures, fontLigaturesCommand},
+		{preferencesSmoothWheelID, smoothWheelCommand, state.smoothWheel, smoothWheelCommand},
+		{preferencesStickyScrollID, stickyScrollCommand, state.stickyScroll, stickyScrollCommand},
 	}
 
 	showHeaderLayout := !state.usesNativeMenuBar()
@@ -378,65 +399,134 @@ func (state *model) paintViewPreferences(canvas *gfx.Canvas, body gfx.Rect, heig
 	}
 
 	if twoColFits {
-		startY := body.Y
-		body.Y += state.settingsSectionHeading(canvas, body, state.tr("Appearance Theme", "主题风格"))
-		galleryH := float32(80)
-		previewH := float32(102)
-		gap := float32(10)
-		cardRowH := float32(40)
-		if showHeaderLayout {
-			if body.Height >= 436 {
-				galleryH = 74
-				previewH = 92
-				gap = 9
-				cardRowH = 38
-			} else {
-				galleryH = 72
-				previewH = 76
-				gap = 7
-				cardRowH = 36
-			}
-		} else if body.Height < 424 {
-			galleryH = 74
-			previewH = 92
-			gap = 8
-			cardRowH = 38
+		portable := state.allPortableThemes()
+		surface := state.settingsColors()
+		palette := state.palette()
+		curY := body.Y - state.preferencesScrollY
+		topLimit := body.Y
+		botLimit := body.Y + body.Height
+		inView := func(y0, h float32) bool {
+			return y0+h >= topLimit && y0 <= botLimit
 		}
-		state.paintThemeGallery(canvas, gfx.Rect{X: body.X, Y: body.Y, Width: body.Width, Height: galleryH}, labels[:], hits[:], selected)
-		body.Y += galleryH + gap
+		headRect := gfx.Rect{X: body.X, Y: curY, Width: body.Width, Height: 24}
+		if inView(curY, 24) {
+			curY += state.settingsSectionHeading(canvas, headRect, state.tr("Appearance Theme", "主题风格"))
+		} else {
+			curY += 24
+		}
+		galleryH := float32(70)
+		previewH := float32(80)
+		gap := float32(7)
+		cardRowH := float32(36)
+		deckRowH := float32(34)
+		if body.Height < 470 {
+			galleryH = 60
+			previewH = 64
+			gap = 5
+			cardRowH = 32
+			deckRowH = 29
+		}
+		if inView(curY, galleryH) {
+			state.paintThemeGallery(canvas, gfx.Rect{X: body.X, Y: curY, Width: body.Width, Height: galleryH}, labels[:], hits[:], selected)
+		}
+		curY += galleryH + 5
 
-		state.paintLiveEditorPreview(canvas, gfx.Rect{X: body.X, Y: body.Y, Width: body.Width, Height: previewH})
-		body.Y += previewH + gap
+		// Curated + Imported VS Code theme chips + Import button.
+		chipH := float32(24)
+		if inView(curY, chipH) {
+			cx := body.X
+			importLbl := state.tr("+ Import", "+ 导入主题")
+			importW := max(float32(66), state.settingsButtonWidth(canvas, importLbl))
+			maxChipX := body.X + body.Width - importW - 6
+			for idx, th := range portable {
+				lbl := th.Name
+				cw := canvas.TextWidthWeight(lbl, 10.5, gfx.WeightMedium) + 16
+				if cx+cw > maxChipX {
+					break
+				}
+				chip := gfx.Rect{X: cx, Y: curY, Width: cw, Height: chipH}
+				cid := preferencesPortableScope.At(idx)
+				active := state.activeCustomTheme != nil && strings.EqualFold(state.activeCustomTheme.Name, th.Name)
+				bg, fg, border := surface.card, palette.text, surface.border
+				if active {
+					bg, fg, border = surface.accentSoft, surface.accent, surface.accentBorder
+				} else if canvas.Hovered() == cid {
+					bg = surface.tile
+				}
+				canvas.RoundedBorder(chip, 12, 1, border, bg)
+				canvas.LabelCenter(lbl, chip, gfx.TextStyle{Size: 10.5, Weight: gfx.WeightMedium, Color: fg})
+				canvas.HitWithOptions(cid, chip, lbl, gfx.HitOptions{Role: gfx.RoleRadio, Checked: active})
+				if canvas.Clicked(cid) {
+					state.applyPortableThemeByName(th.Name)
+				}
+				cx += cw + 5
+			}
+			impRect := gfx.Rect{X: body.X + body.Width - importW, Y: curY, Width: importW, Height: chipH}
+			if state.settingsButton(canvas, preferencesImportThemeID, impRect, importLbl, false) {
+				canvas.AfterPaint(state.requestImportVSCodeTheme)
+			}
+		}
+		curY += chipH + gap
+
+		if inView(curY, previewH) {
+			state.paintLiveEditorPreview(canvas, gfx.Rect{X: body.X, Y: curY, Width: body.Width, Height: previewH})
+		}
+		curY += previewH + gap
 
 		cardRows := float32(1)
 		if showHeaderLayout {
 			cardRows = 2
 		}
-		fontCard := state.settingsCard(canvas, body, cardRowH*cardRows)
-		state.paintEditorFontRow(canvas, fontCard.row(canvas, 0, cardRowH))
-		if showHeaderLayout {
-			state.paintHeaderLayoutRow(canvas, fontCard.row(canvas, cardRowH, cardRowH), headerTitle, headerLabels)
+		fontCardH := cardRowH * cardRows
+		if inView(curY, fontCardH) {
+			fontCard := state.settingsCard(canvas, gfx.Rect{X: body.X, Y: curY, Width: body.Width, Height: fontCardH}, fontCardH)
+			state.paintEditorFontAndSizeRow(canvas, fontCard.row(canvas, 0, cardRowH))
+			if showHeaderLayout {
+				state.paintHeaderLayoutRow(canvas, fontCard.row(canvas, cardRowH, cardRowH), headerTitle, headerLabels)
+			}
 		}
-		body.Y += cardRowH*cardRows + gap
+		curY += fontCardH + gap
 
-		body.Y += state.settingsSectionHeading(canvas, body, state.tr("Editor Display", "编辑器显示"))
-		remaining := max(108, startY+body.Height-body.Y)
-		deckRowH := min(float32(40), max(35, remaining/3))
-		deckH := deckRowH * 3
-		deck := state.settingsCard(canvas, body, deckH)
-		colW := (deck.bounds.Width - 1) / 2
-		leftCard := settingsCard{bounds: gfx.Rect{X: deck.bounds.X, Y: deck.bounds.Y, Width: colW, Height: deckH}, line: deck.line}
-		rightCard := settingsCard{bounds: gfx.Rect{X: deck.bounds.X + colW + 1, Y: deck.bounds.Y, Width: colW, Height: deckH}, line: deck.line}
-		canvas.Fill(gfx.Rect{X: deck.bounds.X + colW, Y: deck.bounds.Y + 10, Width: 1, Height: deckH - 20}, deck.line)
-		for rowIdx := range 3 {
-			lOpt := options[rowIdx*2]
-			rOpt := options[rowIdx*2+1]
-			state.preferenceToggle(canvas, lOpt.id, leftCard.row(canvas, float32(rowIdx)*deckRowH, deckRowH), lOpt.label, lOpt.checked, lOpt.command)
-			state.preferenceToggle(canvas, rOpt.id, rightCard.row(canvas, float32(rowIdx)*deckRowH, deckRowH), rOpt.label, rOpt.checked, rOpt.command)
+		if inView(curY, 22) {
+			curY += state.settingsSectionHeading(canvas, gfx.Rect{X: body.X, Y: curY, Width: body.Width, Height: 22}, state.tr("Editor Display", "编辑器显示"))
+		} else {
+			curY += 22
 		}
+		pairRows := (len(options) + 1) / 2
+		deckH := deckRowH * float32(pairRows)
+		if inView(curY, deckH) {
+			deck := state.settingsCard(canvas, gfx.Rect{X: body.X, Y: curY, Width: body.Width, Height: deckH}, deckH)
+			colW := (deck.bounds.Width - 1) / 2
+			leftCard := settingsCard{bounds: gfx.Rect{X: deck.bounds.X, Y: deck.bounds.Y, Width: colW, Height: deckH}, line: deck.line}
+			rightCard := settingsCard{bounds: gfx.Rect{X: deck.bounds.X + colW + 1, Y: deck.bounds.Y, Width: colW, Height: deckH}, line: deck.line}
+			canvas.Fill(gfx.Rect{X: deck.bounds.X + colW, Y: deck.bounds.Y + 10, Width: 1, Height: deckH - 20}, deck.line)
+			for rowIdx := range pairRows {
+				lIdx := rowIdx * 2
+				rIdx := rowIdx*2 + 1
+				if lIdx < len(options) {
+					lOpt := options[lIdx]
+					r := leftCard.row(canvas, float32(rowIdx)*deckRowH, deckRowH)
+					if r.Y >= topLimit-2 && r.Y+r.Height <= botLimit+2 {
+						state.preferenceToggle(canvas, lOpt.id, r, lOpt.label, lOpt.checked, lOpt.command)
+					}
+				}
+				if rIdx < len(options) {
+					rOpt := options[rIdx]
+					r := rightCard.row(canvas, float32(rowIdx)*deckRowH, deckRowH)
+					if r.Y >= topLimit-2 && r.Y+r.Height <= botLimit+2 {
+						state.preferenceToggle(canvas, rOpt.id, r, rOpt.label, rOpt.checked, rOpt.command)
+					}
+				}
+			}
+		}
+		curY += deckH
+		totalH := (curY + state.preferencesScrollY) - body.Y
+		state.preferencesMaxScroll = max(0, totalH-body.Height)
+		state.preferencesScrollY = min(state.preferencesScrollY, state.preferencesMaxScroll)
 		return
 	}
 
+	compactOpts := options[:6]
 	title := state.tr("Theme", "主题")
 	extra := state.settingsSegmentExtra(canvas, body, title, labels[:])
 	headerExtra := float32(0)
@@ -449,7 +539,7 @@ func (state *model) paintViewPreferences(canvas *gfx.Canvas, body gfx.Rect, heig
 	if body.Height < 340 {
 		gap = 8
 	}
-	totalRows := appearanceRows + float32(len(options))
+	totalRows := appearanceRows + float32(len(compactOpts))
 	height = min(height, max(0, (body.Height-gap-extra-headerExtra)/totalRows))
 	appearance := state.settingsCard(canvas, body, height*appearanceRows+extra+headerExtra)
 	row, title := state.settingsSegmentRow(canvas, appearance, height, extra, title)
@@ -462,8 +552,8 @@ func (state *model) paintViewPreferences(canvas *gfx.Canvas, body gfx.Rect, heig
 		state.paintHeaderLayoutRow(canvas, hRow, hTitle, headerLabels)
 	}
 	body.Y += appearance.bounds.Height + gap
-	card := state.settingsCard(canvas, body, height*float32(len(options)))
-	for index, option := range options {
+	card := state.settingsCard(canvas, body, height*float32(len(compactOpts)))
+	for index, option := range compactOpts {
 		state.preferenceToggle(canvas, option.id, card.row(canvas, float32(index)*height, height), option.label, option.checked, option.command)
 	}
 }
@@ -600,6 +690,45 @@ func (state *model) preferenceToggle(canvas *gfx.Canvas, id gfx.ID, row gfx.Rect
 
 func (state *model) paintPreferenceToggle(canvas *gfx.Canvas, id gfx.ID, row gfx.Rect, text, label string, checked bool) bool {
 	return state.paintPreferenceToggleState(canvas, id, row, text, label, checked, true)
+}
+
+func (state *model) paintEditorFontAndSizeRow(canvas *gfx.Canvas, row gfx.Rect) {
+	palette := state.palette()
+	btnH := min(float32(26), max(float32(20), row.Height-6))
+	btnY := row.Y + (row.Height-btnH)/2
+	incRect := gfx.Rect{X: row.X + row.Width - 26, Y: btnY, Width: 26, Height: btnH}
+	valRect := gfx.Rect{X: incRect.X - 42, Y: btnY, Width: 40, Height: btnH}
+	decRect := gfx.Rect{X: valRect.X - 28, Y: btnY, Width: 26, Height: btnH}
+
+	fontLabel := state.editorFontFamily
+	if fontLabel == "" {
+		fontLabel = state.preferenceText("System Default")
+	}
+	fontBtnW := min(max(float32(104), state.settingsButtonWidth(canvas, fontLabel)), max(float32(80), decRect.X-row.X-130))
+	fontRect := gfx.Rect{X: decRect.X - 8 - fontBtnW, Y: btnY, Width: fontBtnW, Height: btnH}
+	controlArea := gfx.Rect{X: fontRect.X, Y: btnY, Width: incRect.X + incRect.Width - fontRect.X, Height: btnH}
+	state.settingsRowLabel(canvas, state.preferenceText("Editor font"), row, controlArea)
+
+	if state.settingsButton(canvas, preferencesFontFamilyID, fontRect, fontLabel, false) {
+		cur := slices.Index(editorFontPresets, state.editorFontFamily)
+		state.editorFontFamily = editorFontPresets[(cur+1)%len(editorFontPresets)]
+		state.saveGeneralPreferences()
+	}
+	if state.paintDialogButton(canvas, preferencesFontDecID, decRect, "-", false, state.fontSize <= 9) {
+		state.fontSize = max(9, state.fontSize-1)
+		if state.zoomSync {
+			state.subFontSize = state.fontSize
+		}
+		state.saveGeneralPreferences()
+	}
+	canvas.LabelCenter(strconv.Itoa(state.fontSize)+"px", valRect, gfx.TextStyle{Size: state.interfaceSize(11.5), Weight: gfx.WeightSemibold, Color: palette.text})
+	if state.paintDialogButton(canvas, preferencesFontIncID, incRect, "+", false, state.fontSize >= 24) {
+		state.fontSize = min(24, state.fontSize+1)
+		if state.zoomSync {
+			state.subFontSize = state.fontSize
+		}
+		state.saveGeneralPreferences()
+	}
 }
 
 func (state *model) paintEditorFontRow(canvas *gfx.Canvas, row gfx.Rect) {

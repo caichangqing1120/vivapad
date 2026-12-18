@@ -12,6 +12,61 @@ import (
 	"vivapad/internal/shortcuts"
 )
 
+// normalizedAltRune resolves ASCII letters/digits from KeyEvent.Text, also normalizing
+// macOS US Option-composed characters (e.g. Option+c -> 'ç', Option+1 -> '¡') back to
+// their underlying physical ASCII rune so Alt/Option shortcuts stay reliable across platforms.
+func normalizedAltRune(event gfx.KeyEvent) (rune, bool) {
+	if event.Text == "" {
+		return 0, false
+	}
+	runes := []rune(event.Text)
+	if len(runes) != 1 {
+		return 0, false
+	}
+	r := runes[0]
+	if r >= 'A' && r <= 'Z' {
+		return r + ('a' - 'A'), true
+	}
+	if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+		return r, true
+	}
+	switch r {
+	case 'ç', 'Ç':
+		return 'c', true
+	case '∑', '„':
+		return 'w', true
+	case '®', '‰':
+		return 'r', true
+	case 'π', '∏':
+		return 'p', true
+	case '¬', 'Ò':
+		return 'l', true
+	case 'ˆ', 'ı':
+		return 'i', true
+	case '¡':
+		return '1', true
+	case '™':
+		return '2', true
+	case '£':
+		return '3', true
+	case '¢':
+		return '4', true
+	case '∞':
+		return '5', true
+	case '§':
+		return '6', true
+	case '¶':
+		return '7', true
+	case '•':
+		return '8', true
+	case 'ª':
+		return '9', true
+	case 'º':
+		return '0', true
+	}
+	return 0, false
+}
+
 func eventShortcut(event gfx.KeyEvent) (shortcuts.Chord, bool) {
 	var binding shortcuts.Chord
 	if event.Modifiers&primary() != 0 {
@@ -30,6 +85,12 @@ func eventShortcut(event gfx.KeyEvent) (shortcuts.Chord, bool) {
 	}
 	switch event.Key {
 	case gfx.KeyUnknown:
+		if event.Modifiers&gfx.ModifierAlt != 0 {
+			if r, ok := normalizedAltRune(event); ok {
+				binding.Key = strings.ToUpper(string(r))
+				break
+			}
+		}
 		binding.Key = strings.ToUpper(event.Text)
 		if event.Text == " " {
 			binding.Key = "Space"
@@ -186,7 +247,23 @@ func (state *model) dispatchShortcut(event gfx.KeyEvent) gfx.EventResult {
 	}
 	switch command {
 	case shortcuts.MultiSelectNext, shortcuts.MultiSelectAll:
-		state.command(command + " / " + multiSelectWholeWordLabel)
+		doc := state.paneDocument(state.activePane)
+		state.syncMultiSelection(state.activePane, doc)
+		useWholeWord := true
+		if doc != nil && doc.Editor != nil {
+			sel := doc.Editor.Selection()
+			if sel.Start != sel.End && !state.multiSelections[state.activePane].active {
+				// Non-empty explicit user selection matches substrings (VS Code / Sublime behavior).
+				useWholeWord = false
+			} else if state.multiSelections[state.activePane].active {
+				useWholeWord = state.multiSelectOptions.WholeWord
+			}
+		}
+		if useWholeWord {
+			state.command(command + " / " + multiSelectWholeWordLabel)
+		} else {
+			state.command(command + " / " + multiSelectNormalLabel)
+		}
 	case shortcuts.MultiSelectExit:
 		if !state.exitMultiSelection(state.activePane) {
 			return gfx.EventResult{}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,8 +12,24 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
+	"vivapad/internal/crashguard"
 	"vivapad/internal/document"
 )
+
+type largeExtractJob struct {
+	doc        *document.Document
+	lang       string
+	overlayVer uint64
+	hasOverlay bool
+	cancel     context.CancelFunc
+	reply      chan largeExtractReply
+}
+
+type largeExtractReply struct {
+	lines     []string
+	truncated bool
+	err       error
+}
 
 const (
 	highlightTokenAutoCommand = "Highlight Selection (Multi-Color)"
@@ -99,7 +116,73 @@ func (state *model) collectActiveTokenStyles(doc *document.Document, value strin
 	return out
 }
 
+func (state *model) cancelLargeExtract() {
+	if job := state.largeExtract; job != nil {
+		state.largeExtract = nil
+		if job.cancel != nil {
+			job.cancel()
+		}
+	}
+}
+
+func (state *model) consumeLargeExtract() {
+	job := state.largeExtract
+	if job == nil {
+		return
+	}
+	select {
+	case reply := <-job.reply:
+		state.largeExtract = nil
+		if job.cancel != nil {
+			job.cancel()
+		}
+		if reply.err != nil {
+			if !errors.Is(reply.err, context.Canceled) {
+				state.notice = reply.err.Error()
+			}
+			state.invalidator.Invalidate()
+			return
+		}
+		if state.documentIndex(job.doc) < 0 {
+			state.invalidator.Invalidate()
+			return
+		}
+		if job.hasOverlay && (job.doc.Overlay() == nil || job.doc.Overlay().Version() != job.overlayVer) {
+			state.notice = staleSearchResultNotice
+			state.invalidator.Invalidate()
+			return
+		}
+		if len(reply.lines) == 0 {
+			state.notice = state.tr("No highlighted tokens to extract", "当前没有可提取的高亮标记行")
+			state.invalidator.Invalidate()
+			return
+		}
+		target := state.space.NewDocument()
+		target.Editor.Insert(strings.Join(reply.lines, "\n"))
+		target.Editor.MoveTo(0, false)
+		target.Editor.ClearHistory()
+		if job.lang != "" {
+			state.assignKnownSyntaxLanguage(target, job.lang)
+		}
+		state.showInActivePane(target)
+		msg := fmt.Sprintf(state.tr("Extracted %d highlighted line(s)", "已提取 %d 行高亮内容"), len(reply.lines))
+		if reply.truncated {
+			msg += state.tr(" (capped)", "（已达上限）")
+		}
+		state.notice = msg
+		state.showToast(msg)
+		state.invalidator.Invalidate()
+	default:
+	}
+}
+
 func (state *model) extractLargeStyledLines(doc *document.Document) {
+	if state.largeExtract != nil && state.largeExtract.doc == doc {
+		state.cancelLargeExtract()
+		state.notice = state.tr("Extraction canceled", "已取消高亮行提取")
+		state.invalidator.Invalidate()
+		return
+	}
 	tokensMap, ok := state.largeStyledTokens[doc]
 	if !ok {
 		state.notice = state.tr("No highlighted tokens to extract", "当前没有可提取的高亮标记行")
@@ -115,8 +198,14 @@ func (state *model) extractLargeStyledLines(doc *document.Document) {
 		state.notice = state.tr("No highlighted tokens to extract", "当前没有可提取的高亮标记行")
 		return
 	}
-	var src io.Reader
+	var (
+		src        io.Reader
+		hasOverlay bool
+		overlayVer uint64
+	)
 	if ov := doc.Overlay(); ov != nil {
+		hasOverlay = true
+		overlayVer = ov.Version()
 		src = io.NewSectionReader(ov, 0, ov.Len())
 	} else if lf := doc.LargeFile(); lf != nil {
 		src = io.NewSectionReader(lf, 0, doc.LargeContentLen())
@@ -124,63 +213,73 @@ func (state *model) extractLargeStyledLines(doc *document.Document) {
 	if src == nil {
 		return
 	}
-	const (
-		maxExtractLines = 10000
-		maxExtractBytes = 8 << 20
-	)
-	reader := bufio.NewReaderSize(src, 128<<10)
-	var (
-		extracted  []string
-		totalBytes int
-		truncated  bool
-	)
-	for {
-		chunk, err := reader.ReadBytes('\n')
-		if len(chunk) > 0 {
-			raw := strings.TrimSuffix(string(chunk), "\n")
-			raw = strings.TrimSuffix(raw, "\r")
-			matched := false
-			for _, tok := range activeTokens {
-				if len(findLargeViewportTokenSpans(raw, tok)) > 0 {
-					matched = true
-					break
+	state.cancelLargeExtract()
+	ctx, cancel := context.WithCancel(context.Background())
+	job := &largeExtractJob{
+		doc:        doc,
+		lang:       state.languageFor(doc),
+		overlayVer: overlayVer,
+		hasOverlay: hasOverlay,
+		cancel:     cancel,
+		reply:      make(chan largeExtractReply, 1),
+	}
+	state.largeExtract = job
+	state.notice = state.tr("Extracting highlighted lines...", "正在后台提取高亮行…")
+	wake := state.invalidator.Invalidate
+	crashguard.Go(func() {
+		const (
+			maxExtractLines = 10000
+			maxExtractBytes = 8 << 20
+		)
+		reader := bufio.NewReaderSize(src, 128<<10)
+		var (
+			extracted  []string
+			totalBytes int
+			truncated  bool
+			scanned    int
+		)
+		for {
+			if scanned&255 == 0 {
+				if err := ctx.Err(); err != nil {
+					job.reply <- largeExtractReply{err: err}
+					wake()
+					return
 				}
 			}
-			if matched {
-				if len(extracted) >= maxExtractLines || totalBytes+len(raw)+1 > maxExtractBytes {
-					truncated = true
+			scanned++
+			chunk, err := reader.ReadBytes('\n')
+			if len(chunk) > 0 {
+				raw := strings.TrimSuffix(string(chunk), "\n")
+				raw = strings.TrimSuffix(raw, "\r")
+				matched := false
+				for _, tok := range activeTokens {
+					if len(findLargeViewportTokenSpans(raw, tok)) > 0 {
+						matched = true
+						break
+					}
+				}
+				if matched {
+					if len(extracted) >= maxExtractLines || totalBytes+len(raw)+1 > maxExtractBytes {
+						truncated = true
+						break
+					}
+					extracted = append(extracted, raw)
+					totalBytes += len(raw) + 1
+				}
+			}
+			if err != nil {
+				if errors.Is(err, io.EOF) {
 					break
 				}
-				extracted = append(extracted, raw)
-				totalBytes += len(raw) + 1
+				job.reply <- largeExtractReply{err: err}
+				wake()
+				return
 			}
 		}
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			state.notice = err.Error()
-			return
-		}
-	}
-	if len(extracted) == 0 {
-		state.notice = state.tr("No highlighted tokens to extract", "当前没有可提取的高亮标记行")
-		return
-	}
-	target := state.space.NewDocument()
-	target.Editor.Insert(strings.Join(extracted, "\n"))
-	target.Editor.MoveTo(0, false)
-	target.Editor.ClearHistory()
-	if lang := state.languageFor(doc); lang != "" {
-		state.assignKnownSyntaxLanguage(target, lang)
-	}
-	state.showInActivePane(target)
-	msg := fmt.Sprintf(state.tr("Extracted %d highlighted line(s)", "已提取 %d 行高亮内容"), len(extracted))
-	if truncated {
-		msg += state.tr(" (capped)", "（已达上限）")
-	}
-	state.notice = msg
-	state.showToast(msg)
+		job.reply <- largeExtractReply{lines: extracted, truncated: truncated}
+		wake()
+	})
+	state.invalidator.Invalidate()
 }
 
 func (state *model) extractStyledLines(doc *document.Document) {
@@ -255,6 +354,7 @@ func (state *model) extractStyledLines(doc *document.Document) {
 }
 
 func (state *model) paintTokenMarkerBar(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc *document.Document, value string, provisional bool) gfx.Rect {
+	state.consumeLargeExtract()
 	if bounds.Height < 140 || bounds.Width < 240 {
 		return bounds
 	}
@@ -286,6 +386,9 @@ func (state *model) paintTokenMarkerBar(canvas *gfx.Canvas, bounds gfx.Rect, pan
 	clickedClearAll := canvas.Clicked(clearAllID)
 
 	extractLabel := state.tr("Extract Lines", "提取高亮行")
+	if state.largeExtract != nil && state.largeExtract.doc == doc {
+		extractLabel = state.tr("Cancel Extract", "取消提取")
+	}
 	extractW := max(72, canvas.TextWidthWeight(extractLabel, 10.5, gfx.WeightMedium)+16)
 	extractRect := gfx.Rect{X: clearRect.X - extractW - 6, Y: bar.Y + 4, Width: extractW, Height: 20}
 	clickedExtract := false
@@ -310,6 +413,9 @@ func (state *model) paintTokenMarkerBar(canvas *gfx.Canvas, bounds gfx.Rect, pan
 		jumpID := tokenMarkerPillScope.At(slot)
 		delID := tokenMarkerClearScope.At(slot)
 		textLabel := fmt.Sprintf("%s (%d)", item.label, item.count)
+		if doc != nil && doc.LargeFile() != nil {
+			textLabel = fmt.Sprintf(state.tr("%s (view %d)", "%s (视口 %d)"), item.label, item.count)
+		}
 		textW := canvas.TextWidthWeight(textLabel, 10.5, gfx.WeightMedium)
 		pillW := min(180, max(58, 18+textW+8+18))
 		if x+pillW > rightLimit {

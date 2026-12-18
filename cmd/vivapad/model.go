@@ -337,11 +337,14 @@ var (
 	matchCaseID            = tree.ID(page, "match-case")
 	wholeWordID            = tree.ID(page, "whole-word")
 	regexID                = tree.ID(page, "regex")
+	preserveCaseID         = tree.ID(page, "preserve-case")
 	goToFieldID            = tree.ID(page, "go-to-field")
 	goToButtonID           = tree.ID(page, "go-to-button")
 	goToCloseID            = tree.ID(page, "go-to-close")
 	filesRootID            = tree.ID(page, "files-root")
 	filesPatternID         = tree.ID(page, "files-pattern")
+	filesExcludeID         = tree.ID(page, "files-exclude")
+	filesGitignoreID       = tree.ID(page, "files-gitignore")
 	filesBrowseID          = tree.ID(page, "files-browse")
 	filesSearchID          = tree.ID(page, "files-search")
 	filesCancelID          = tree.ID(page, "files-cancel")
@@ -349,6 +352,7 @@ var (
 	replaceConfirmID       = tree.ID(page, "replace-confirm")
 	replaceCancelID        = tree.ID(page, "replace-cancel")
 	replaceBackdropID      = tree.ID(page, "replace-backdrop")
+	replaceConfirmListID   = tree.ID(page, "replace-confirm-list")
 	filesRecursiveID       = tree.ID(page, "files-recursive")
 	filesUnicodeID         = tree.ID(page, "files-unicode")
 	filesGB18030ID         = tree.ID(page, "files-gb18030")
@@ -420,6 +424,8 @@ type model struct {
 	goToField              *text.Editor
 	filesRoot              *text.Editor
 	filesPattern           *text.Editor
+	filesExclude           *text.Editor
+	filesRespectGitignore  bool
 	markWrap               bool
 	markMode               string
 	bookmarks              map[*document.Document]*bookmarkState
@@ -520,9 +526,9 @@ func newModel() *model {
 		runLauncher:        runcommand.Launch,
 		query:              text.NewEditor(""), incrementQuery: text.NewEditor(""), incrementCount: true,
 		replacement: text.NewEditor(""), goToField: text.NewEditor(""),
-		filesRoot: text.NewEditor(workingDirectory), filesPattern: text.NewEditor("*"),
-		filesRecursive: true,
-		menuOpen:       -1, pendingClose: -1, pendingReload: -1, resultSelected: -1, showLineNumbers: true, stickyScroll: true, changeHistoryView: "margin", showIndentGuides: true, showControls: true, markWrap: true, markMode: "normal", fontSize: 13, subFontSize: 13,
+		filesRoot: text.NewEditor(workingDirectory), filesPattern: text.NewEditor("*"), filesExclude: text.NewEditor(""),
+		filesRecursive: true, filesRespectGitignore: true,
+		menuOpen: -1, pendingClose: -1, pendingReload: -1, resultSelected: -1, showLineNumbers: true, stickyScroll: true, changeHistoryView: "margin", showIndentGuides: true, showControls: true, markWrap: true, markMode: "normal", fontSize: 13, subFontSize: 13,
 		tabWidth: 4, indentMode: "language", autoIndent: true, autoClose: true, npcMode: "abbreviation",
 		printSettings:  printing.DefaultSettings(),
 		dateTimeFormat: datetime.DefaultFormat, clock: time.Now,
@@ -534,6 +540,8 @@ func newModel() *model {
 	state.markdownSplit.ratio = 0.5
 	state.fontLigatures = true
 	state.smoothWheel = true
+	state.groupLargeTypingUndo = true
+	state.logTimelineMode = true
 	state.shortcuts, _ = shortcuts.Load("", state.shortcutCatalog())
 	return state
 }

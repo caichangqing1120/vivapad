@@ -2,6 +2,7 @@ package main
 
 import (
 	"runtime"
+	"slices"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -62,7 +63,37 @@ func (state *model) paintShortcutMapper(canvas *gfx.Canvas, size gfx.Size) {
 	canvas.Unclip()
 }
 
+var preferencesKeymapPresetScope = tree.Sub(page, tree.Name("preferences-keymap-preset"))
+
 func (state *model) paintShortcutsPreferences(canvas *gfx.Canvas, body gfx.Rect) {
+	presetRowH := float32(30)
+	presetRow := gfx.Rect{X: body.X, Y: body.Y, Width: body.Width, Height: presetRowH}
+	presetIDs := []string{"notepad++", "vscode", "sublime", "jetbrains"}
+	presetLabels := []string{"Notepad++", "VS Code", "Sublime", "JetBrains"}
+	if body.Width < 460 {
+		presetLabels = []string{"N++", "VS Code", "Sublime", "JB"}
+	}
+	curPreset := state.activeKeymapPreset
+	if curPreset == "" {
+		curPreset = "notepad++"
+	}
+	selectedPreset := slices.Index(presetIDs, curPreset)
+	if selectedPreset < 0 {
+		selectedPreset = 0
+	}
+	presetTitle := state.tr("Keymap preset", "键位预设")
+	if body.Width < 440 {
+		presetTitle = state.tr("Preset", "预设")
+	}
+	if idx := state.settingsSegments(canvas, presetRow, presetTitle, preferencesKeymapPresetScope, presetLabels, presetLabels, selectedPreset); idx >= 0 {
+		state.applyKeymapPresetByID(presetIDs[idx])
+		if state.prefMapper != nil {
+			state.refreshMapperRowsFor(state.prefMapper)
+		}
+	}
+	body.Y += presetRowH + 6
+	body.Height = max(80, body.Height-presetRowH-6)
+
 	mapper := state.ensurePrefMapper()
 	state.refreshMapperRowsFor(mapper)
 	state.paintShortcutMapperWorkbench(canvas, body, mapper, shortcutMapperViewIDs{

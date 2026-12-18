@@ -146,6 +146,17 @@ func (state *model) consumeMonitorChanges() {
 			state.stopMonitor(doc)
 			continue
 		}
+		wasPaused := state.monitorPaused[doc]
+		var savedScroll [2]float32
+		var savedCaret int
+		if wasPaused && doc.LargeFile() == nil && doc.Editor != nil {
+			savedCaret = doc.Editor.Caret()
+			for pane := range state.paneDocs {
+				if state.paneDocs[pane] == doc && (pane == 0 || state.splitEnabled) {
+					savedScroll[pane] = state.codeEditorForPane(pane).ScrollY()
+				}
+			}
+		}
 		updated, historyErr := state.reloadDocumentWithHistory(index, false)
 		if updated == nil {
 			state.invalidator.Invalidate()
@@ -157,10 +168,22 @@ func (state *model) consumeMonitorChanges() {
 			state.invalidator.Invalidate()
 			continue
 		}
-		updated.Editor.MoveTo(updated.Editor.RuneCount(), false)
-		for pane := range state.paneDocs {
-			if state.paneDocs[pane] == updated && (pane == 0 || state.splitEnabled) {
-				state.codeEditorForPane(pane).Reveal(updated.Editor.ByteOffset(updated.Editor.Caret()))
+		if !state.monitorPaused[updated] {
+			updated.Editor.MoveTo(updated.Editor.RuneCount(), false)
+			for pane := range state.paneDocs {
+				if state.paneDocs[pane] == updated && (pane == 0 || state.splitEnabled) {
+					state.codeEditorForPane(pane).Reveal(updated.Editor.ByteOffset(updated.Editor.Caret()))
+				}
+			}
+			state.ensureDocSession(updated).pendingFollowBottom = true
+		} else if wasPaused && updated.Editor != nil {
+			clampedCaret := min(max(0, savedCaret), updated.Editor.RuneCount())
+			updated.Editor.MoveTo(clampedCaret, false)
+			for pane := range state.paneDocs {
+				if state.paneDocs[pane] == updated && (pane == 0 || state.splitEnabled) {
+					ed := state.codeEditorForPane(pane)
+					ed.SetScrollY(min(savedScroll[pane], ed.MaxScrollY()))
+				}
 			}
 		}
 		// Carry the reload's change-history observation into this notice; do not
@@ -195,13 +218,14 @@ func (state *model) refreshLargeMonitor(doc *document.Document) {
 		if updated != nil {
 			if updated.LargeFile() != nil {
 				state.followLargeTail(updated)
-			} else {
+			} else if !state.monitorPaused[updated] {
 				updated.Editor.MoveTo(updated.Editor.RuneCount(), false)
 				for pane := range state.paneDocs {
 					if state.paneDocument(pane) == updated && (pane == 0 || state.splitEnabled) {
 						state.codeEditorForPane(pane).Reveal(updated.Editor.ByteOffset(updated.Editor.Caret()))
 					}
 				}
+				state.ensureDocSession(updated).pendingFollowBottom = true
 			}
 			state.notice = monitoringUpdatedNotice(updated.Name, nil)
 		}
@@ -210,6 +234,27 @@ func (state *model) refreshLargeMonitor(doc *document.Document) {
 	} else if changed {
 		state.followLargeTail(doc)
 		state.notice = monitoringUpdatedNotice(doc.Name, nil)
+	}
+	state.invalidator.Invalidate()
+}
+
+func (state *model) resumeMonitoringFollow(doc *document.Document) {
+	if doc == nil {
+		return
+	}
+	delete(state.monitorPaused, doc)
+	if doc.LargeFile() != nil {
+		state.followLargeTail(doc)
+	} else if doc.Editor != nil {
+		doc.Editor.MoveTo(doc.Editor.RuneCount(), false)
+		for pane := range state.paneDocs {
+			if state.paneDocument(pane) == doc && (pane == 0 || state.splitEnabled) {
+				ed := state.codeEditorForPane(pane)
+				ed.Reveal(doc.Editor.ByteOffset(doc.Editor.Caret()))
+				ed.SetScrollY(ed.MaxScrollY())
+			}
+		}
+		state.ensureDocSession(doc).pendingFollowBottom = true
 	}
 	state.invalidator.Invalidate()
 }

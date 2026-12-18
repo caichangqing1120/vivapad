@@ -220,6 +220,11 @@ func TestMarkdownPreviewOnlyHeaderRoundTrip(t *testing.T) {
 
 func TestMarkdownPreviewOnlyReading(t *testing.T) {
 	state, driver := startDriver(t)
+	openedURL := ""
+	state.openURLFn = func(target string) error {
+		openedURL = target
+		return nil
+	}
 	doc := state.space.Current()
 	state.languages[doc] = ".markdown"
 	const url = "https://example.org/guide"
@@ -243,8 +248,8 @@ func TestMarkdownPreviewOnlyReading(t *testing.T) {
 	}
 	link := mustHitBounds(t, driver, markdownLinkScope.At(0))
 	clickID(t, driver, markdownLinkScope.At(0))
-	if got := driver.Clipboard(); got != url {
-		t.Fatalf("copied link = %q, want %q", got, url)
+	if openedURL != url {
+		t.Fatalf("opened link = %q, want %q", openedURL, url)
 	}
 	if err := driver.Scroll(gfx.ScrollEvent{X: link.X + 2, Y: link.Y + 2, DeltaY: 120}); err != nil || state.markdownScrollY <= 0 {
 		t.Fatalf("wheel over link did not scroll preview: %v", err)

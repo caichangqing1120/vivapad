@@ -104,7 +104,7 @@ func (state *model) applySessionView(view session.ViewState) {
 		right = left
 	}
 	state.paneDocs = [2]*document.Document{left, right}
-	state.splitEnabled, state.activePane, state.splitRatio = true, view.ActivePane, view.Divider
+	state.splitEnabled, state.splitHorizontal, state.activePane, state.splitRatio = true, view.Horizontal, view.ActivePane, view.Divider
 	if index := state.documentIndex(state.paneDocs[state.activePane]); index >= 0 {
 		state.space.Select(index)
 	}
@@ -405,6 +405,31 @@ func (state *model) splitKey(event gfx.KeyEvent, width float32) gfx.EventResult 
 	}
 	if !state.splitEnabled || event.Target != splitterID {
 		return gfx.EventResult{}
+	}
+	if state.splitHorizontal {
+		height := state.splitHeight
+		if height <= 0 {
+			height = width
+		}
+		posY := state.splitVerticalPosition(height)
+		switch event.Key {
+		case gfx.KeyUp:
+			posY -= 16
+		case gfx.KeyDown:
+			posY += 16
+		case gfx.KeyHome:
+			posY = 0
+		case gfx.KeyEnd:
+			posY = height
+		default:
+			return gfx.EventResult{}
+		}
+		if event.Release {
+			return gfx.EventResult{Handled: true}
+		}
+		minimum := min(120, max(56, (height-8)/2))
+		state.splitRatio = min(max(posY, minimum), height-minimum-8) / height
+		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	position := state.splitPosition(width)
 	switch event.Key {

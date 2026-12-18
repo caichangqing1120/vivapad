@@ -206,14 +206,18 @@ func measureKeypressP99(t *testing.T, filePath, sessionPath string, iters int) f
 	}
 	defer sess.Close()
 	drv := sess.Driver()
-	_ = drv.Pump()
+	if err := drv.Pump(); err != nil {
+		t.Fatal(err)
+	}
 	samples := make([]float64, 0, iters)
 	doc := st.space.Current()
 	for i := 0; i < iters; i++ {
 		t0 := time.Now()
 		doc.Editor.Insert("a")
 		st.invalidator.Invalidate()
-		_ = drv.Pump()
+		if err := drv.Pump(); err != nil {
+			t.Fatal(err)
+		}
 		samples = append(samples, float64(time.Since(t0).Microseconds())/1000.0)
 	}
 	sort.Float64s(samples)

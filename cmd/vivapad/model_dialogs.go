@@ -31,6 +31,11 @@ func (state *model) finishClose(discard bool) {
 		state.continueWindowClose(allow)
 		return
 	}
+	if discard && closed.Path == "" && closed.LargeFile() == nil && closed.Editor != nil {
+		if _, err := state.recordClosedDraftChecked(closed); err != nil {
+			return
+		}
+	}
 	if err := state.removeOverlayJournal(closed); err != nil {
 		state.notice = state.tr("Cannot discard recovery journal: ", "无法丢弃恢复日志：") + err.Error()
 		return
@@ -44,9 +49,6 @@ func (state *model) finishClose(discard bool) {
 			state.closingTabSettings = make(map[*document.Document]sessionTabSettings)
 		}
 		state.closingTabSettings[closed] = state.sessionSettingsForTab(closed)
-	}
-	if discard {
-		state.recordClosedDraft(closed)
 	}
 	state.recordClosed(closed)
 	state.releaseDocument(closed)
@@ -78,14 +80,59 @@ func (state *model) cancelClose() {
 	state.invalidator.Invalidate()
 }
 
+func parseLineColInput(value string) (line, col int, ok bool) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0, 0, false
+	}
+	if left, right, hasCol := strings.Cut(value, ":"); hasCol {
+		l, err1 := strconv.Atoi(strings.TrimSpace(left))
+		if err1 != nil || l < 1 {
+			return 0, 0, false
+		}
+		right = strings.TrimSpace(right)
+		if right == "" {
+			return l, 1, true
+		}
+		c, err2 := strconv.Atoi(right)
+		if err2 != nil || c < 1 {
+			return 0, 0, false
+		}
+		return l, c, true
+	}
+	l, err := strconv.Atoi(value)
+	if err != nil || l < 1 {
+		return 0, 0, false
+	}
+	return l, 1, true
+}
+
+func (state *model) goToLineCol(doc *document.Document, line, col int) bool {
+	if doc == nil || doc.Editor == nil || !doc.GoToLine(line) {
+		return false
+	}
+	if col > 1 {
+		start := doc.Editor.Caret()
+		doc.Editor.MoveLineBoundary(true, false)
+		lineEnd := doc.Editor.Caret()
+		target := min(start+col-1, lineEnd)
+		doc.Editor.MoveTo(target, false)
+	}
+	if ed := state.codeEditorForPane(state.activePane); ed != nil {
+		ed.Reveal(doc.Editor.ByteOffset(doc.Editor.Caret()))
+	}
+	return true
+}
+
 func (state *model) goToLine() {
 	value := strings.TrimSpace(state.goToField.String())
-	line, err := strconv.Atoi(value)
-	if doc := state.space.Current(); doc.LargeFile() != nil {
+	line, col, ok := parseLineColInput(value)
+	doc := state.space.Current()
+	if doc.LargeFile() != nil {
 		progress := doc.LargeProgress()
 		switch strings.ToLower(value) {
 		case "first", "start":
-			line, err = 1, nil
+			line, col, ok = 1, 1, true
 		case "last", "end":
 			view := state.largeView(doc, state.activePane)
 			view.move(view.bottom(progress.Lines))
@@ -93,19 +140,25 @@ func (state *model) goToLine() {
 			state.goToOpen, state.notice = false, ""
 			return
 		}
-		if err != nil || line < 1 || progress.Done && line > progress.Lines {
-			state.notice = fmt.Sprintf("Enter a line from 1 to %d", progress.Lines)
+		if !ok || line < 1 || progress.Done && line > progress.Lines {
+			state.notice = fmt.Sprintf(state.tr("Enter a line from 1 to %d", "请输入 1 到 %d 之间的行号"), progress.Lines)
 			return
 		}
-		state.jumpLarge(doc, line, largefile.Match{})
+		state.jumpLargeCol(doc, line, col, largefile.Match{})
 		state.goToOpen, state.notice = false, ""
 		if line > progress.Lines {
-			state.notice = fmt.Sprintf("Indexing to line %d...", line)
+			state.notice = fmt.Sprintf(state.tr("Indexing to line %d...", "正在索引至第 %d 行…"), line)
 		}
 		return
 	}
-	if err != nil || !state.space.Current().GoToLine(line) {
-		state.notice = "Enter a line from 1 to " + strconv.Itoa(state.space.Current().LineCount())
+	switch strings.ToLower(value) {
+	case "first", "start":
+		line, col, ok = 1, 1, true
+	case "last", "end":
+		line, col, ok = doc.LineCount(), 1, true
+	}
+	if !ok || !state.goToLineCol(doc, line, col) {
+		state.notice = fmt.Sprintf(state.tr("Enter a line from 1 to %d", "请输入 1 到 %d 之间的行号"), doc.LineCount())
 		return
 	}
 	state.goToOpen, state.notice = false, ""

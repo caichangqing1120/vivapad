@@ -145,7 +145,7 @@ func (s *Store) Record(origName, language, content string, now time.Time) (Entry
 		title = "Untitled"
 	}
 
-	if len(s.entries) > 0 && s.entries[0].Content == stored && s.entries[0].Truncated == truncated {
+	if len(s.entries) > 0 && !truncated && !s.entries[0].Truncated && s.entries[0].Content == stored {
 		s.entries[0].Title = title
 		s.entries[0].OrigName = origName
 		s.entries[0].Language = language

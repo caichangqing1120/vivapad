@@ -10,6 +10,9 @@ import (
 func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 	if event.Kind == gfx.PointerDown || event.Kind == gfx.PointerExit && !event.Captured {
 		state.selectionDragDoc = nil
+		if event.Kind == gfx.PointerExit && !event.Captured {
+			state.overviewRulerDragging = false
+		}
 		state.markdownSplit.dragging = false
 	}
 	if state.overlayModal() {
@@ -18,20 +21,38 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 	if state.hexView != nil {
 		return state.hexPointer(event)
 	}
+	if ui := state.snippetsUI; ui != nil && ui.open && ui.creating &&
+		(event.Target == snippetsBodyID || event.Target == snippetsBodyScrollID || event.Target == snippetsBodyHorizID) {
+		res := ui.bodyEditor.Pointer(event)
+		if event.Kind == gfx.PointerDown && event.Target == snippetsBodyID {
+			if offset, ok := ui.bodyEditor.OffsetAt(gfx.Point{X: event.X, Y: event.Y}); ok {
+				ui.newBody.MoveTo(ui.newBody.RuneIndex(offset), event.Modifiers&gfx.ModifierShift != 0)
+			}
+			res.Focus = snippetsBodyID
+			res.Repaint = true
+		}
+		res.Handled = true
+		return res
+	}
 	if state.m5 != nil || state.batchConvert != nil || state.nppImport != nil || state.commandPalette != nil {
 		return gfx.EventResult{}
 	}
 	if isComparePreview(event.Target) {
-		if view := state.activeComparison(); view != nil && view.isPreview() {
-			result := view.preview.Pointer(event)
-			state.syncCompareFrom(view, view.savedPane)
-			result.Handled = true
-			if event.Kind == gfx.PointerDown {
-				result.Focus = comparePreviewID
+		if view := state.activeComparison(); view != nil {
+			if ed, side, focusID := comparePreviewTargetEditor(view, event.Target); ed != nil {
+				result := ed.Pointer(event)
+				state.syncCompareFrom(view, side)
+				result.Handled = true
+				if event.Kind == gfx.PointerDown {
+					result.Focus = focusID
+				}
+				return result
 			}
-			return result
 		}
 		return gfx.EventResult{Handled: true}
+	}
+	if result, handled := state.handleOverviewRulerPointer(event); handled {
+		return result
 	}
 	if event.Kind == gfx.PointerDown {
 		state.pointerCompositionAway(event.Target)
@@ -46,6 +67,11 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 		!state.editorCommandFocusBlocked() && state.statusPopup.kind.IsZero() {
 		if doc, pane, ok := state.tabByHitTarget(event.Target); ok {
 			return state.openTabContextMenu(event, doc, pane)
+		}
+		if state.folderVisible && state.activeDock() == "workspace" {
+			if hit, ok := state.folderHitForTarget(event.Target); ok {
+				return state.openFolderContextMenu(event, hit)
+			}
 		}
 	}
 	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary &&
@@ -171,6 +197,33 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 					state.moveTabToNewWindow(doc)
 				} else if splitZone > 0 {
 					state.dropDraggedTabToSplit(doc, splitZone)
+				} else if state.splitEnabled && pane >= 0 && pointInMenuRect(gfx.Point{X: event.X, Y: event.Y}, state.paneTabBounds[1-pane]) {
+					other := 1 - pane
+					state.paneOwner[doc] = other
+					state.paneDocs[other] = doc
+					state.activePane = other
+					if idx := state.documentIndex(doc); idx >= 0 {
+						state.space.Select(idx)
+					}
+					var nextSource *document.Document
+					for _, cand := range state.space.Documents {
+						if cand != doc && state.paneOwner[cand] == pane {
+							nextSource = cand
+							break
+						}
+					}
+					if nextSource != nil {
+						if state.paneDocs[pane] == doc {
+							state.paneDocs[pane] = nextSource
+						}
+					} else {
+						if state.comparison != nil {
+							state.clearComparison()
+						}
+						state.resetPaneOwnership()
+						state.toggleSplit()
+					}
+					state.paneTabScratch = [2][]*document.Document{}
 				} else {
 					state.reorderDraggedTab(doc, pane, target)
 				}

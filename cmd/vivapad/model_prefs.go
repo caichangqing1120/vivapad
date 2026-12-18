@@ -83,6 +83,15 @@ func (state *model) applyPreferences(stored preferences.State) {
 	}
 	state.resolveInterfaceLanguage()
 	state.themeChoice = stored.Theme.Normalized()
+	state.preferredLightTheme = stored.PreferredLightTheme
+	state.preferredDarkTheme = stored.PreferredDarkTheme
+	if stored.CustomTheme != "" {
+		if !state.applyPortableThemeByNameOpts(stored.CustomTheme, false, false) {
+			state.clearPortableTheme()
+		}
+	} else {
+		state.clearPortableTheme()
+	}
 	state.styles = stored.Styles
 	state.fontSize, state.subFontSize, state.zoomSync, state.tabWidth = stored.FontSize, stored.SubFontSize, stored.ZoomSync, stored.TabWidth
 	state.wrap, state.showLineNumbers = stored.Wrap, stored.LineNumbers
@@ -136,6 +145,10 @@ func (state *model) currentPreferences() preferences.State {
 	if state.effectiveWinHeaderScheme() == "B" {
 		headerLayout = "minimal"
 	}
+	customThemeName := ""
+	if state.activeCustomTheme != nil {
+		customThemeName = state.activeCustomTheme.Name
+	}
 	return preferences.State{
 		Language: state.language, UITextSize: state.uiTextSize, HeaderLayout: headerLayout, ShowTabNumbers: state.showTabNumbers,
 		RestorePreviousSession: state.restorePreviousSession,
@@ -143,9 +156,12 @@ func (state *model) currentPreferences() preferences.State {
 		RestoreTemporaryFiles:  state.restorePreviousSession && state.restoreTemporaryFiles,
 		AdminSaveCacheMinutes:  state.adminSaveCacheMinutes,
 		AutoCheckUpdates:       state.autoCheckUpdates, AutoUpdate: state.autoUpdate, UpdateChannel: state.updateChannel, UpdateSource: state.updateSource,
-		Styles:   state.styles,
-		Theme:    state.themeChoice,
-		FontSize: state.fontSize, SubFontSize: state.subFontSize, ZoomSync: state.zoomSync, TabWidth: state.tabWidth,
+		Styles:              state.styles,
+		Theme:               state.themeChoice,
+		CustomTheme:         customThemeName,
+		PreferredLightTheme: state.preferredLightTheme,
+		PreferredDarkTheme:  state.preferredDarkTheme,
+		FontSize:            state.fontSize, SubFontSize: state.subFontSize, ZoomSync: state.zoomSync, TabWidth: state.tabWidth,
 		Wrap: state.wrap, LineNumbers: state.showLineNumbers,
 		IndentMode: state.indentMode, AutoIndent: state.autoIndent, AutoClose: state.autoClose,
 		GroupLargeTypingUndo: state.groupLargeTypingUndo,

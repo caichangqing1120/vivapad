@@ -87,9 +87,34 @@ func (file *File) replace(ctx context.Context, query, replacement string, option
 			return false
 		}
 		if options.Regex {
-			writeErr = file.writeExpandedReplacement(ctx, output, expression, replacement, groups, base)
+			if options.PreserveCase {
+				style := classifyLargeRangeCase(ctx, file, hit.Offset, hit.End)
+				if err := ctx.Err(); err != nil {
+					writeErr = err
+				} else {
+					var expanded bytes.Buffer
+					const maxRegexPreserveBuf = 16 << 20
+					limited := &boundedWriter{buf: &expanded, limit: maxRegexPreserveBuf}
+					if writeErr = file.writeExpandedReplacement(ctx, limited, expression, replacement, groups, base); writeErr == nil {
+						_, writeErr = io.WriteString(output, applyLargeCaseStyle(style, expanded.String()))
+					}
+				}
+			} else {
+				writeErr = file.writeExpandedReplacement(ctx, output, expression, replacement, groups, base)
+			}
 		} else {
-			_, writeErr = io.WriteString(output, replacement)
+			outStr := replacement
+			if options.PreserveCase && hit.End > hit.Offset {
+				style := classifyLargeRangeCase(ctx, file, hit.Offset, hit.End)
+				if err := ctx.Err(); err != nil {
+					writeErr = err
+				} else {
+					outStr = applyLargeCaseStyle(style, replacement)
+				}
+			}
+			if writeErr == nil {
+				_, writeErr = io.WriteString(output, outStr)
+			}
 		}
 		if writeErr != nil {
 			return false
@@ -320,4 +345,196 @@ func replacementCapture(template string) (string, int, string, bool) {
 		number = -1
 	}
 	return name, number, template[length:], true
+}
+
+type boundedWriter struct {
+	buf   *bytes.Buffer
+	limit int
+}
+
+func (w *boundedWriter) Write(p []byte) (int, error) {
+	if w.buf.Len()+len(p) > w.limit {
+		return 0, fmt.Errorf("expanded replacement exceeds %d MiB safety limit", w.limit>>20)
+	}
+	return w.buf.Write(p)
+}
+
+type largeCaseStyle uint8
+
+const (
+	largeCaseMixed largeCaseStyle = iota
+	largeCaseUpper
+	largeCaseLower
+	largeCaseTitle
+	largeCaseUpperFirst
+	largeCaseLowerFirst
+)
+
+func classifyLargeRangeCase(ctx context.Context, file *File, start, end int64) largeCaseStyle {
+	if file == nil || end <= start {
+		return largeCaseMixed
+	}
+	var letters, uppers, lowers int
+	var firstLetter rune
+	hasLaterUpper := false
+	buf := make([]byte, 8192)
+	var carry []byte
+	pos := start
+	for pos < end {
+		if ctx.Err() != nil {
+			return largeCaseMixed
+		}
+		want := int(min(int64(len(buf)), end-pos))
+		n, rerr := file.ReadAt(buf[:want], pos)
+		if n <= 0 {
+			break
+		}
+		pos += int64(n)
+		chunk := buf[:n]
+		if len(carry) > 0 {
+			chunk = append(carry, chunk...)
+			carry = nil
+		}
+		validLen := len(chunk)
+		if pos < end {
+			for tail := 1; tail <= 3 && tail <= len(chunk); tail++ {
+				if utf8.RuneStart(chunk[len(chunk)-tail]) {
+					if !utf8.FullRune(chunk[len(chunk)-tail:]) {
+						validLen = len(chunk) - tail
+						carry = append([]byte(nil), chunk[validLen:]...)
+					}
+					break
+				}
+			}
+		}
+		for _, r := range string(chunk[:validLen]) {
+			if !unicode.IsLetter(r) {
+				continue
+			}
+			if letters == 0 {
+				firstLetter = r
+			} else if unicode.IsUpper(r) {
+				hasLaterUpper = true
+			}
+			letters++
+			if unicode.IsUpper(r) {
+				uppers++
+			} else if unicode.IsLower(r) {
+				lowers++
+			}
+			if uppers > 0 && lowers > 0 {
+				if unicode.IsUpper(firstLetter) && hasLaterUpper {
+					return largeCaseUpperFirst
+				}
+				if unicode.IsLower(firstLetter) {
+					return largeCaseLowerFirst
+				}
+				if !unicode.IsUpper(firstLetter) {
+					return largeCaseMixed
+				}
+			}
+		}
+		if rerr != nil && !errors.Is(rerr, io.EOF) {
+			break
+		}
+	}
+	if letters == 0 {
+		return largeCaseMixed
+	}
+	if uppers == letters {
+		if letters > 1 {
+			return largeCaseUpper
+		}
+		return largeCaseTitle
+	}
+	if lowers == letters {
+		return largeCaseLower
+	}
+	if unicode.IsUpper(firstLetter) && !hasLaterUpper {
+		return largeCaseTitle
+	}
+	if unicode.IsUpper(firstLetter) {
+		return largeCaseUpperFirst
+	}
+	if unicode.IsLower(firstLetter) {
+		return largeCaseLowerFirst
+	}
+	return largeCaseMixed
+}
+
+func applyLargeCaseStyle(style largeCaseStyle, replacement string) string {
+	if replacement == "" || style == largeCaseMixed {
+		return replacement
+	}
+	switch style {
+	case largeCaseUpper:
+		return strings.ToUpper(replacement)
+	case largeCaseLower:
+		return strings.ToLower(replacement)
+	case largeCaseTitle:
+		r, size := utf8.DecodeRuneInString(replacement)
+		if r == utf8.RuneError && size <= 1 {
+			return replacement
+		}
+		return string(unicode.ToUpper(r)) + strings.ToLower(replacement[size:])
+	case largeCaseUpperFirst:
+		r, size := utf8.DecodeRuneInString(replacement)
+		if r == utf8.RuneError && size <= 1 {
+			return replacement
+		}
+		return string(unicode.ToUpper(r)) + replacement[size:]
+	case largeCaseLowerFirst:
+		r, size := utf8.DecodeRuneInString(replacement)
+		if r == utf8.RuneError && size <= 1 {
+			return replacement
+		}
+		return string(unicode.ToLower(r)) + replacement[size:]
+	default:
+		return replacement
+	}
+}
+
+func preserveLargeCase(matched, replacement string) string {
+	if matched == "" || replacement == "" {
+		return replacement
+	}
+	var letters, uppers, lowers int
+	var firstLetter rune
+	hasLaterUpper := false
+	for _, r := range matched {
+		if !unicode.IsLetter(r) {
+			continue
+		}
+		if letters == 0 {
+			firstLetter = r
+		} else if unicode.IsUpper(r) {
+			hasLaterUpper = true
+		}
+		letters++
+		if unicode.IsUpper(r) {
+			uppers++
+		} else if unicode.IsLower(r) {
+			lowers++
+		}
+	}
+	if letters == 0 {
+		return replacement
+	}
+	if uppers == letters && (letters > 1 || utf8.RuneCountInString(replacement) == 1) {
+		return strings.ToUpper(replacement)
+	}
+	if lowers == letters {
+		return strings.ToLower(replacement)
+	}
+	r, size := utf8.DecodeRuneInString(replacement)
+	if unicode.IsUpper(firstLetter) && !hasLaterUpper {
+		return string(unicode.ToUpper(r)) + strings.ToLower(replacement[size:])
+	}
+	if unicode.IsUpper(firstLetter) {
+		return string(unicode.ToUpper(r)) + replacement[size:]
+	}
+	if unicode.IsLower(firstLetter) {
+		return string(unicode.ToLower(r)) + replacement[size:]
+	}
+	return replacement
 }

@@ -266,16 +266,17 @@ func (state *model) paintLeftDockTabs(canvas *gfx.Canvas, bounds gfx.Rect) {
 	canvas.Fill(gfx.Rect{Y: bounds.Y + bounds.Height - 1, Width: bounds.Width, Height: 1}, palette.border)
 	type dockTabSpec struct {
 		mode, label, short string
+		icon               gfx.Icon
 		id                 gfx.ID
 	}
 	specs := [...]dockTabSpec{
-		{"documents", "Documents", "Files", leftDockDocumentsID},
-		{"workspace", "Workspace", "Folder", leftDockWorkspaceID},
-		{"functions", "Functions", "Funcs", leftDockFunctionsID},
-		{"characters", "Characters", "Chars", leftDockCharactersID},
-		{"projects", "Projects", "Projects", leftDockProjectsID},
-		{"outline", "Outline", "Outline", leftDockOutlineID},
-		{"archive", state.tr("Archive", "归档"), state.tr("Archive", "归档"), leftDockArchiveID},
+		{"documents", "Documents", "Files", fileIcon, leftDockDocumentsID},
+		{"workspace", "Workspace", "Folder", folderIcon, leftDockWorkspaceID},
+		{"functions", "Functions", "Funcs", codeIcon, leftDockFunctionsID},
+		{"characters", "Characters", "Chars", infoIcon, leftDockCharactersID},
+		{"projects", "Projects", "Projects", windowIcon, leftDockProjectsID},
+		{"outline", "Outline", "Outline", outlineTreeIcon, leftDockOutlineID},
+		{"archive", state.tr("Archive", "归档"), state.tr("Archive", "归档"), openIcon, leftDockArchiveID},
 	}
 	var tabs [len(specs)]dockTabSpec
 	count := 0
@@ -285,21 +286,48 @@ func (state *model) paintLeftDockTabs(canvas *gfx.Canvas, bounds gfx.Rect) {
 			count++
 		}
 	}
+	if count == 0 {
+		return
+	}
+	tabW := bounds.Width / float32(count)
+	iconOnly := tabW < 58
 	for index, tab := range tabs[:count] {
-		item := gfx.Rect{X: float32(index) * bounds.Width / float32(count), Y: bounds.Y, Width: bounds.Width / float32(count), Height: bounds.Height - 1}
+		item := gfx.Rect{X: float32(index) * tabW, Y: bounds.Y, Width: tabW, Height: bounds.Height - 1}
 		selected := state.activeDock() == tab.mode
 		if selected {
 			canvas.Fill(item, palette.popup)
 			canvas.Fill(gfx.Rect{X: item.X, Y: item.Y + item.Height - 2, Width: item.Width, Height: 2}, palette.accent)
+		} else if canvas.Hovered() == tab.id {
+			canvas.Fill(item, palette.hover)
 		}
-		label := tab.label
-		if item.Width < 75 {
-			label = tab.short
+		fullLabel := state.preferenceText(tab.label)
+		if iconOnly {
+			ink := palette.muted
+			if selected {
+				ink = palette.accent
+			}
+			iconSize := float32(15)
+			iconRect := gfx.Rect{
+				X:      item.X + (item.Width-iconSize)/2,
+				Y:      item.Y + (item.Height-iconSize)/2,
+				Width:  iconSize,
+				Height: iconSize,
+			}
+			canvas.DrawIcon(tab.icon, iconRect, ink)
+			canvas.HitWithOptions(tab.id, item, fullLabel, gfx.HitOptions{Role: gfx.RoleTab, Selected: selected, Hint: fullLabel})
+			if canvas.Hovered() == tab.id {
+				state.paintToolbarTooltip(canvas, item, fullLabel, bounds.Width+200)
+			}
+		} else {
+			label := tab.label
+			if item.Width < 75 {
+				label = tab.short
+			}
+			size := state.interfaceSize(11)
+			label = canvas.FitLine(state.preferenceText(label), size, gfx.WeightRegular, item.Width-8)
+			canvas.LabelCenter(label, item, gfx.TextStyle{Size: size, Color: palette.text})
+			canvas.HitWithOptions(tab.id, item, fullLabel, gfx.HitOptions{Role: gfx.RoleTab, Selected: selected})
 		}
-		size := state.interfaceSize(11)
-		label = canvas.FitLine(state.preferenceText(label), size, gfx.WeightRegular, item.Width-8)
-		canvas.LabelCenter(label, item, gfx.TextStyle{Size: size, Color: palette.text})
-		canvas.HitWithOptions(tab.id, item, state.preferenceText(tab.label), gfx.HitOptions{Role: gfx.RoleTab, Selected: selected})
 		if canvas.Clicked(tab.id) {
 			state.activeLeftDock = tab.mode
 			state.functionFilterFocus = tab.mode == "functions"

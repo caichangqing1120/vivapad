@@ -16,8 +16,22 @@ func scrollBoundedOffset(offset *int, total, visible, stepMag int, rowH float32,
 }
 
 func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
+	if state.replaceConfirmOpen && state.replacePlan != nil &&
+		(event.Target == replaceConfirmListID || event.Target.Scope() == replaceFileCheckScope) {
+		return scrollBoundedOffset(&state.searchAssist.replaceConfirmOffset, len(state.replacePlan.Changes), max(1, state.searchAssist.replaceConfirmVisible), 1, 26, event)
+	}
 	if state.overlayModal() {
 		return gfx.EventResult{Handled: true}
+	}
+	if state.searchOpen && state.searchAssist.popover != searchPopoverNone &&
+		(event.Target == searchPopoverPanelID || event.Target.Scope() == searchPopoverScope) {
+		total := len(regexQuickPresets)
+		if state.searchAssist.popover == searchPopoverFindHistory {
+			total = len(state.searchAssist.findHistory)
+		} else if state.searchAssist.popover == searchPopoverReplaceHistory {
+			total = len(state.searchAssist.replaceHistory)
+		}
+		return scrollBoundedOffset(&state.searchAssist.popoverOffset, total, max(1, state.searchAssist.popoverVisible), 1, 28, event)
 	}
 	if state.hexView != nil {
 		return state.hexScroll(event)
@@ -64,10 +78,12 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if isComparePreview(event.Target) {
-		if view := state.activeComparison(); view != nil && view.isPreview() {
-			result := view.preview.Scroll(event)
-			state.syncCompareFrom(view, view.savedPane)
-			return result
+		if view := state.activeComparison(); view != nil {
+			if ed, side, _ := comparePreviewTargetEditor(view, event.Target); ed != nil {
+				result := ed.Scroll(event)
+				state.syncCompareFrom(view, side)
+				return result
+			}
 		}
 		return gfx.EventResult{Handled: true}
 	}
@@ -176,17 +192,27 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.functionListVisible && state.activeDock() == "functions" && (event.Target == functionPanelID || event.Target.Scope() == functionSymbolScope) {
 		return state.scrollFunctionList(event)
 	}
-	if state.outlineVisible && state.activeDock() == "outline" && (event.Target == outlinePanelID || event.Target.Scope() == outlineRowScope || event.Target.Scope() == outlineToggleScope) {
-		return state.scrollOutlinePanel(event)
+	if state.outlineVisible && state.activeDock() == "outline" {
+		if event.Target == outlineQueryPreviewID {
+			return scrollBoundedOffset(&state.outlineQueryScroll, state.outlineQueryTotal, max(1, state.outlineQueryVisible), 2, 15.5, event)
+		}
+		if event.Target == outlinePanelID || event.Target.Scope() == outlineRowScope || event.Target.Scope() == outlineToggleScope {
+			return state.scrollOutlinePanel(event)
+		}
 	}
 	if state.archiveExplorer.visible && state.activeDock() == "archive" && (event.Target == archivePanelID || event.Target.Scope() == archiveRowScope || event.Target.Scope() == archiveCheckScope) {
 		return state.scrollArchivePanel(event)
 	}
-	if state.markdownPreviewOpen && (event.Target == markdownPreviewID || event.Target == markdownPreviewBarID || event.Target.Scope() == markdownLinkScope) {
+	if state.markdownPreviewOpen && (event.Target == markdownPreviewID || event.Target == markdownPreviewBarID || event.Target.Scope() == markdownLinkScope || event.Target.Scope() == markdownCodeCopyScope) {
 		return state.scrollMarkdownPreviewTo(state.markdownScrollY + event.StepYIn(36, state.markdownBody.Height))
 	}
-	if state.snippetsUI != nil && state.snippetsUI.open && (event.Target == snippetsListID || event.Target.Scope() == snippetsRowScope) {
-		return scrollBoundedOffset(&state.snippetsUI.offset, len(state.snippetsUI.filtered), max(1, state.snippetsUI.visible), 1, 44, event)
+	if state.snippetsUI != nil && state.snippetsUI.open {
+		if state.snippetsUI.creating && (event.Target == snippetsBodyID || event.Target == snippetsBodyScrollID || event.Target == snippetsBodyHorizID) {
+			return state.snippetsUI.bodyEditor.Scroll(event)
+		}
+		if event.Target == snippetsListID || event.Target.Scope() == snippetsRowScope {
+			return scrollBoundedOffset(&state.snippetsUI.offset, len(state.snippetsUI.filtered), max(1, state.snippetsUI.visible), 1, 44, event)
+		}
 	}
 	if event.Target == csvInspectorPanelID || event.Target.Scope() == csvInspectorCopyScope {
 		if doc := state.activeCSVTableDoc(); state.isCSVTableActive(doc) {
@@ -219,14 +245,29 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 			return scrollBoundedOffset(&st.scrollRow, st.activeRowCount(), max(1, st.visibleRows), 3, 24, event)
 		}
 	}
-	if state.localHistoryUI != nil && state.localHistoryUI.open && (event.Target == localHistoryListID || event.Target.Scope() == localHistoryRowScope) {
-		return scrollBoundedOffset(&state.localHistoryUI.offset, len(state.localHistoryUI.entries), max(1, state.localHistoryUI.visible), 1, 42, event)
+	if state.localHistoryUI != nil && state.localHistoryUI.open {
+		if event.Target == localHistoryPreviewID {
+			return scrollBoundedOffset(&state.localHistoryUI.previewOffset, len(state.localHistoryUI.diffRows), max(1, state.localHistoryUI.previewVisible), 3, 17, event)
+		}
+		if event.Target == localHistoryListID || event.Target.Scope() == localHistoryRowScope {
+			return scrollBoundedOffset(&state.localHistoryUI.offset, len(state.localHistoryUI.entries), max(1, state.localHistoryUI.visible), 1, 42, event)
+		}
 	}
-	if state.clipboardRingUI != nil && state.clipboardRingUI.open && (event.Target == clipboardRingListID || event.Target.Scope() == clipboardRingRowScope) {
-		return scrollBoundedOffset(&state.clipboardRingUI.offset, len(state.clipboardRingUI.filtered), max(1, state.clipboardRingUI.visible), 1, 42, event)
+	if state.clipboardRingUI != nil && state.clipboardRingUI.open {
+		if event.Target == clipboardRingPreviewID {
+			return scrollBoundedOffset(&state.clipboardRingUI.previewOffset, state.clipboardRingUI.previewLines, max(1, state.clipboardRingUI.previewVisible), 3, 18, event)
+		}
+		if event.Target == clipboardRingListID || event.Target.Scope() == clipboardRingRowScope || event.Target.Scope() == clipboardRingPinScope || event.Target.Scope() == clipboardRingDelScope {
+			return scrollBoundedOffset(&state.clipboardRingUI.offset, len(state.clipboardRingUI.filtered), max(1, state.clipboardRingUI.visible), 1, 42, event)
+		}
 	}
-	if state.draftTrashUI != nil && state.draftTrashUI.open && (event.Target == draftTrashListID || event.Target.Scope() == draftTrashRowScope) {
-		return scrollBoundedOffset(&state.draftTrashUI.offset, len(state.draftTrashUI.entries), max(1, state.draftTrashUI.visible), 1, 44, event)
+	if state.draftTrashUI != nil && state.draftTrashUI.open {
+		if event.Target == draftTrashPreviewID {
+			return scrollBoundedOffset(&state.draftTrashUI.previewOffset, state.draftTrashUI.previewTotal, max(1, state.draftTrashUI.previewVisible), 3, 18, event)
+		}
+		if event.Target == draftTrashListID || event.Target.Scope() == draftTrashRowScope {
+			return scrollBoundedOffset(&state.draftTrashUI.offset, len(state.draftTrashUI.filtered), max(1, state.draftTrashUI.visible), 1, 44, event)
+		}
 	}
 	if state.pipelineVisible() && (event.Target == pipelinePaneID || event.Target == pipelineQueryID) {
 		return state.scrollPipelinePanel(event)
@@ -301,6 +342,13 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 		}
 		return res
 	}
+	if state.logMergeUI != nil && state.logMergeUI.open &&
+		(event.Target == mergeListID || event.Target.Scope() == mergeDelScope) {
+		return scrollBoundedOffset(&state.logMergeUI.offset, len(state.logMergeUI.sources), max(1, state.logMergeUI.visible), 1, 28, event)
+	}
+	if lf := state.logFilter; lf != nil && lf.open && (event.Target == logJSONPanelID || event.Target.Scope() == logJSONFieldScope) {
+		return scrollBoundedOffset(&lf.jsonScroll, lf.jsonFieldCount, max(1, lf.jsonVisible), 1, 20, event)
+	}
 	if lf := state.logFilter; lf != nil && lf.open && (event.Target == logFilterPaneID || event.Target.Scope() == logFilterRowScope) {
 		return scrollBoundedOffset(&lf.offset, len(lf.result.Matches), max(1, lf.visible), 1, 22, event)
 	}
@@ -319,7 +367,18 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 			event.Precise = true
 		}
 	}
-	result := state.codeEditorForPane(pane).Scroll(event)
+	ed := state.codeEditorForPane(pane)
+	result := ed.Scroll(event)
+	if doc := state.paneDocument(pane); doc != nil && state.monitors[doc] != nil {
+		if state.monitorPaused == nil {
+			state.monitorPaused = make(map[*document.Document]bool)
+		}
+		if event.DeltaY < 0 && ed.ScrollY() < ed.MaxScrollY()-2 {
+			state.monitorPaused[doc] = true
+		} else if ed.ScrollY() >= ed.MaxScrollY()-2 {
+			delete(state.monitorPaused, doc)
+		}
+	}
 	state.syncScrollFrom(pane)
 	return result
 }

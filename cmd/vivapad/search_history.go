@@ -19,11 +19,15 @@ const (
 )
 
 type searchAssistState struct {
-	findHistory    []string
-	replaceHistory []string
-	popover        searchPopoverKind
-	anchor         gfx.Rect
-	historyIndex   int
+	findHistory           []string
+	replaceHistory        []string
+	popover               searchPopoverKind
+	anchor                gfx.Rect
+	historyIndex          int
+	popoverOffset         int
+	popoverVisible        int
+	replaceConfirmOffset  int
+	replaceConfirmVisible int
 }
 
 type regexPresetItem struct {
@@ -97,7 +101,7 @@ func setSearchFieldText(editor *text.Editor, value string) {
 	if editor == nil {
 		return
 	}
-	end := len(editor.String())
+	end := editor.RuneCount()
 	if end > 0 {
 		editor.SetSelection(text.Range{Start: 0, End: end})
 	}
@@ -150,6 +154,9 @@ func (state *model) handleSearchHistoryKey(event gfx.KeyEvent) (gfx.EventResult,
 	}
 	state.searchAssist.historyIndex = idx
 	setSearchFieldText(target, list[idx])
+	if target == state.query {
+		state.livePreviewFindMatch()
+	}
 	return gfx.EventResult{Handled: true, Repaint: true}, true
 }
 
@@ -169,6 +176,7 @@ func (state *model) paintSearchHistoryButton(canvas *gfx.Canvas, id gfx.ID, kind
 		} else {
 			state.searchAssist.popover = kind
 			state.searchAssist.anchor = bounds
+			state.searchAssist.popoverOffset = 0
 		}
 	}
 }
@@ -197,6 +205,7 @@ func (state *model) paintRegexPresetButton(canvas *gfx.Canvas, width, y float32)
 		} else {
 			state.searchAssist.popover = searchPopoverRegexPresets
 			state.searchAssist.anchor = btnRect
+			state.searchAssist.popoverOffset = 0
 		}
 	}
 	return btnW + 14
@@ -267,9 +276,22 @@ func (state *model) paintSearchAssistOverlay(canvas *gfx.Canvas, size gfx.Size) 
 		return
 	}
 
-	maxRows := min(itemCount, int((panelH-40)/rowH))
-	for index := range maxRows {
-		row := gfx.Rect{X: panel.X + 6, Y: contentTop + float32(index)*rowH, Width: panel.Width - 12, Height: rowH}
+	maxRows := max(1, min(itemCount, int((panelH-40)/rowH)))
+	state.searchAssist.popoverVisible = maxRows
+	maxOffset := max(0, itemCount-maxRows)
+	state.searchAssist.popoverOffset = min(max(0, state.searchAssist.popoverOffset), maxOffset)
+	offset := state.searchAssist.popoverOffset
+	if !isPresets && itemCount > maxRows {
+		rangeText := fmt.Sprintf("%d–%d / %d", offset+1, min(itemCount, offset+maxRows), itemCount)
+		rangeW := canvas.TextWidth(rangeText, 10) + 6
+		canvas.Label(rangeText, gfx.Rect{X: panel.X + panel.Width - rangeW - 10, Y: panel.Y + 4, Width: rangeW, Height: 24}, gfx.TextStyle{Size: 10, Color: palette.muted})
+	}
+	for rowIdx := range maxRows {
+		index := offset + rowIdx
+		if index >= itemCount {
+			break
+		}
+		row := gfx.Rect{X: panel.X + 6, Y: contentTop + float32(rowIdx)*rowH, Width: panel.Width - 12, Height: rowH}
 		id := searchPopoverScope.At(index)
 		if canvas.Hovered() == id {
 			canvas.Rounded(row, 6, surface.navHover)
@@ -290,6 +312,8 @@ func (state *model) paintSearchAssistOverlay(canvas *gfx.Canvas, size gfx.Size) 
 			if hitButton(canvas, id, row, label) {
 				state.searchOptions.Regex = true
 				setSearchFieldText(state.query, preset.pattern)
+				state.clearLargeSearchHit(state.space.Current())
+				state.livePreviewFindMatch()
 				state.searchAssist.popover = searchPopoverNone
 				canvas.RequestFocusOnce(queryID)
 			}
@@ -301,6 +325,8 @@ func (state *model) paintSearchAssistOverlay(canvas *gfx.Canvas, size gfx.Size) 
 		if hitButton(canvas, id, row, display) {
 			if state.searchAssist.popover == searchPopoverFindHistory {
 				setSearchFieldText(state.query, entry)
+				state.clearLargeSearchHit(state.space.Current())
+				state.livePreviewFindMatch()
 				canvas.RequestFocusOnce(queryID)
 			} else {
 				setSearchFieldText(state.replacement, entry)
@@ -334,7 +360,8 @@ func (state *model) paintResultsExportButton(canvas *gfx.Canvas, width, y float3
 }
 
 func (state *model) exportFileResultsToTab() {
-	if len(state.fileResults.Matches) == 0 {
+	indices := state.resultFilteredIndices()
+	if len(indices) == 0 {
 		return
 	}
 	var out strings.Builder
@@ -342,8 +369,9 @@ func (state *model) exportFileResultsToTab() {
 	if query == "" {
 		query = state.query.String()
 	}
-	out.WriteString(fmt.Sprintf("# %s: %s (%d)\n\n", state.tr("Find Results", "查找结果"), query, len(state.fileResults.Matches)))
-	for index, match := range state.fileResults.Matches {
+	out.WriteString(fmt.Sprintf("# %s: %s (%d)\n\n", state.tr("Find Results", "查找结果"), query, len(indices)))
+	for _, index := range indices {
+		match := state.fileResults.Matches[index]
 		name := state.resultMatchDisplayName(index, match)
 		out.WriteString(fmt.Sprintf("%s:%d:%d\t%s\n", name, match.Line, match.Column, match.Preview))
 	}
@@ -353,6 +381,6 @@ func (state *model) exportFileResultsToTab() {
 	doc.Editor.ClearHistory()
 	state.showInActivePane(doc)
 	doc.GoToLine(1)
-	state.notice = fmt.Sprintf(state.tr("Exported %d matches", "已导出 %d 条匹配结果"), len(state.fileResults.Matches))
+	state.notice = fmt.Sprintf(state.tr("Exported %d matches", "已导出 %d 条匹配结果"), len(indices))
 	_ = shortcuts.QuickSwitcher
 }

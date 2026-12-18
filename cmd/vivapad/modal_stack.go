@@ -245,13 +245,25 @@ func init() {
 				return s.tr("Finish or cancel Save Session before closing", "请先完成或取消保存会话后再关闭")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Release {
+				if event.Key == gfx.KeyTab {
+					return gfx.EventResult{}, true
+				}
+				if event.Release || event.Repeat {
 					return gfx.EventResult{Handled: true}, true
 				}
 				if event.Key == gfx.KeyEscape {
 					s.saveSessionOptionsOpen = false
 				} else if event.Key == gfx.KeyEnter {
-					s.saveNPPSession(s.saveSessionIncludeWorkspace)
+					switch event.Target {
+					case saveSessionCancelID, saveSessionHeaderCloseID:
+						s.saveSessionOptionsOpen = false
+					case saveSessionWorkspaceID:
+						if s.folderVisible {
+							s.saveSessionIncludeWorkspace = !s.saveSessionIncludeWorkspace
+						}
+					default:
+						s.saveNPPSession(s.saveSessionIncludeWorkspace)
+					}
 				}
 				return gfx.EventResult{Handled: true, Repaint: true}, true
 			},
@@ -386,6 +398,9 @@ func init() {
 				return s.tr("Close Extensions before exiting", "请先关闭扩展管理窗口后再退出")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
+				if event.Key == gfx.KeyTab {
+					return gfx.EventResult{}, true
+				}
 				if event.Key == gfx.KeyEscape && !event.Release {
 					if s.extensions.pending != nil {
 						s.denyExtensionConsent()
@@ -409,6 +424,9 @@ func init() {
 				return s.tr("Close Share Pack & Sync before exiting", "请先关闭团队配置分享窗口后再退出")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
+				if event.Key == gfx.KeyTab {
+					return gfx.EventResult{}, true
+				}
 				if event.Key == gfx.KeyEscape && !event.Release {
 					s.closeSharePackDialog()
 					return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
@@ -428,6 +446,9 @@ func init() {
 				return s.tr("Close Merge Logs before exiting", "请先关闭多日志合并窗口后再退出")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
+				if event.Key == gfx.KeyTab {
+					return gfx.EventResult{}, true
+				}
 				if event.Key == gfx.KeyEscape && !event.Release {
 					if s.logMergeUI != nil && !s.logMergeUI.busy {
 						s.closeLogMergeDialog()
@@ -449,11 +470,7 @@ func init() {
 				return s.tr("Close Local History before exiting", "请先关闭本地历史记录窗口后再退出")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape && !event.Release {
-					s.closeLocalHistoryDialog()
-					return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
-				}
-				return gfx.EventResult{Handled: true, Repaint: true}, true
+				return s.handleLocalHistoryKey(event), true
 			},
 		},
 		{
@@ -467,16 +484,9 @@ func init() {
 			closeNotice: func(s *model) string {
 				return s.tr("Close Closed Drafts before exiting", "请先关闭草稿回收站窗口后再退出")
 			},
+			inputTarget: func(_ *model, target gfx.ID) bool { return target == draftTrashFilterID },
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape && !event.Release {
-					s.closeDraftTrashDialog()
-					return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
-				}
-				if event.Key == gfx.KeyEnter && !event.Release && s.draftTrashUI.selected >= 0 {
-					s.restoreSelectedDraft()
-					return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
-				}
-				return gfx.EventResult{Handled: true, Repaint: true}, true
+				return s.handleDraftTrashKey(event), true
 			},
 		},
 		{
@@ -541,22 +551,7 @@ func init() {
 			},
 			inputTarget: func(s *model, target gfx.ID) bool { return s.snippetFieldTarget(target) != nil },
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape {
-					if !event.Release {
-						if s.snippetsUI.creating {
-							s.snippetsUI.creating = false
-						} else {
-							s.closeSnippetsDialog()
-							return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
-						}
-						return gfx.EventResult{Handled: true, Repaint: true}, true
-					}
-					return gfx.EventResult{Handled: true}, true
-				}
-				if s.snippetFieldTarget(event.Target) != nil {
-					return gfx.EventResult{}, true
-				}
-				return gfx.EventResult{Handled: true, Repaint: true}, true
+				return s.handleSnippetsKey(event), true
 			},
 		},
 		{
@@ -866,8 +861,22 @@ func init() {
 				return s.tr("Finish or cancel Move to Recycle Bin before closing", "请先完成或取消移到回收站确认后再关闭")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape && !event.Release {
+				if event.Key == gfx.KeyTab {
+					return gfx.EventResult{}, true
+				}
+				if event.Release {
+					return gfx.EventResult{Handled: true}, true
+				}
+				switch event.Key {
+				case gfx.KeyEscape:
 					s.dismissTrash()
+					return gfx.EventResult{Handled: true, Repaint: true}, true
+				case gfx.KeyEnter:
+					if event.Target == trashCancelID {
+						s.dismissTrash()
+					} else {
+						s.confirmTrash()
+					}
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				}
 				return gfx.EventResult{Handled: true}, true
@@ -885,8 +894,25 @@ func init() {
 				return s.tr("Finish or cancel Replace in Files before closing", "请先完成或取消多文件替换后再关闭")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape && !event.Release {
+				if event.Key == gfx.KeyTab {
+					return gfx.EventResult{}, true
+				}
+				if event.Release {
+					return gfx.EventResult{Handled: true}, true
+				}
+				switch event.Key {
+				case gfx.KeyEscape:
 					s.cancelReplacePreview()
+					return gfx.EventResult{Handled: true, Repaint: true}, true
+				case gfx.KeyEnter:
+					if event.Repeat || s.filesApplying {
+						return gfx.EventResult{Handled: true}, true
+					}
+					if event.Target == replaceCancelID {
+						s.cancelReplacePreview()
+					} else if event.Target.Scope() != replaceFileCheckScope && s.replacePlan != nil && s.selectedReplaceFileCount() > 0 {
+						s.startReplaceApply()
+					}
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				}
 				return gfx.EventResult{Handled: true}, true
@@ -904,8 +930,28 @@ func init() {
 				return s.tr("Finish or cancel large file replacement before closing", "请先完成或取消大文件替换后再关闭")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape && !event.Release {
+				if event.Key == gfx.KeyTab {
+					return gfx.EventResult{}, true
+				}
+				if event.Release {
+					return gfx.EventResult{Handled: true}, true
+				}
+				switch event.Key {
+				case gfx.KeyEscape:
 					s.cancelLargeReplace()
+					return gfx.EventResult{Handled: true, Repaint: true}, true
+				case gfx.KeyEnter:
+					if event.Repeat {
+						return gfx.EventResult{Handled: true}, true
+					}
+					if s.largeReplace != nil && !s.largeReplace.applying {
+						switch event.Target {
+						case largeReplaceCancelID, largeReplaceHeaderCloseID:
+							s.cancelLargeReplace()
+						default:
+							s.startLargeReplaceApply()
+						}
+					}
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				}
 				return gfx.EventResult{Handled: true}, true
@@ -923,8 +969,28 @@ func init() {
 				return s.tr("Finish or cancel saving changes before closing", "请先完成或取消保存确认后再关闭")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape && !event.Release {
+				if event.Key == gfx.KeyTab {
+					return gfx.EventResult{}, true
+				}
+				if event.Release {
+					return gfx.EventResult{Handled: true}, true
+				}
+				switch event.Key {
+				case gfx.KeyEscape:
 					s.cancelClose()
+					return gfx.EventResult{Handled: true, Repaint: true}, true
+				case gfx.KeyEnter:
+					if event.Repeat {
+						return gfx.EventResult{Handled: true}, true
+					}
+					switch event.Target {
+					case cancelCloseID, closeHeaderCloseID:
+						s.cancelClose()
+					case discardID:
+						s.finishClose(true)
+					default:
+						s.finishClose(false)
+					}
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				}
 				return gfx.EventResult{Handled: true}, true
@@ -942,8 +1008,25 @@ func init() {
 				return s.tr("Finish or cancel Reload from Disk before closing", "请先完成或取消从磁盘重新加载后再关闭")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape && !event.Release {
+				if event.Key == gfx.KeyTab {
+					return gfx.EventResult{}, true
+				}
+				if event.Release {
+					return gfx.EventResult{Handled: true}, true
+				}
+				switch event.Key {
+				case gfx.KeyEscape:
 					s.cancelReload()
+					return gfx.EventResult{Handled: true, Repaint: true}, true
+				case gfx.KeyEnter:
+					if event.Target == reloadCancelID {
+						s.cancelReload()
+					} else {
+						index := s.pendingReload
+						s.pendingReload = -1
+						s.reloadDocument(index, true)
+						s.requestEditorCommandFocus()
+					}
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				}
 				return gfx.EventResult{Handled: true}, true
@@ -1057,9 +1140,9 @@ func (state *model) applyModalClose(desc *modalDescriptor) {
 
 func isFilesDialogTarget(target gfx.ID) bool {
 	switch target {
-	case filesSheetID, filesHeaderCloseID, queryID, replacementID, filesRootID, filesPatternID,
-		filesBrowseID, filesUnicodeID, filesGB18030ID, filesWindowsID, filesRecursiveID,
-		matchCaseID, wholeWordID, regexID, searchEngineBadgeID, searchErrorHintID,
+	case filesSheetID, filesHeaderCloseID, queryID, replacementID, filesRootID, filesPatternID, filesExcludeID,
+		filesBrowseID, filesUnicodeID, filesGB18030ID, filesWindowsID, filesRecursiveID, filesGitignoreID,
+		matchCaseID, wholeWordID, regexID, preserveCaseID, searchEngineBadgeID, searchErrorHintID,
 		replacePreviewID, filesSearchID, filesCancelID:
 		return true
 	}

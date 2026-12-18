@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"vivapad/internal/crashguard"
 
 	"github.com/vivaui/viva/components"
@@ -17,6 +18,8 @@ import (
 	"vivapad/internal/document"
 	"vivapad/internal/drafttrash"
 	"vivapad/internal/foldertree"
+	"vivapad/internal/recent"
+	"vivapad/internal/searchfiles"
 	"vivapad/internal/shortcuts"
 	"vivapad/internal/syntax"
 )
@@ -145,6 +148,9 @@ var paletteCommands = [...]struct{ command, english, chinese string }{
 	{"UPPERCASE", "Case: Convert to UPPERCASE", "大小写：转为全部大写"},
 	{"lowercase", "Case: Convert to lowercase", "大小写：转为全部小写"},
 	{"Toggle Single Line Comment", "Edit: Toggle Line Comment", "编辑：切换单行注释"},
+	{addCursorAboveCommand, "Selection: Add Cursor Above", "选择：在上方添加光标"},
+	{addCursorBelowCommand, "Selection: Add Cursor Below", "选择：在下方添加光标"},
+	{addCursorsLineEndsCommand, "Selection: Add Cursors to Line Ends", "选择：在所选行尾添加光标"},
 	{"Duplicate Line", "Edit: Duplicate Line", "编辑：复制当前行"},
 	{"Delete Line", "Edit: Delete Line", "编辑：删除当前行"},
 	{"Column Editor...", "Edit: Column Editor", "编辑：列块编辑器"},
@@ -207,8 +213,10 @@ const maxPaletteMRU = 12
 type paletteEntry struct {
 	command, label, alternate, detail, path string
 	doc                                     *document.Document
+	recentEntry                             *recent.Entry
 	symbol                                  *syntax.Symbol
-	line                                    int
+	line, col                               int
+	goToRaw                                 string
 	position, score                         int
 }
 
@@ -303,6 +311,16 @@ func (state *model) openCommandPalette(mode string, returnFocus gfx.ID) {
 				seen[doc.Path] = true
 			}
 		}
+		for i := range state.recentEntries {
+			entry := state.recentEntries[i]
+			if entry.Path == "" || seen[entry.Path] {
+				continue
+			}
+			seen[entry.Path] = true
+			detail := state.tr("Recent · ", "最近 · ") + filepath.ToSlash(entry.Path)
+			recCopy := entry
+			palette.entries = append(palette.entries, paletteEntry{label: filepath.Base(entry.Path), detail: detail, path: entry.Path, recentEntry: &recCopy})
+		}
 		for _, project := range state.projects.groups {
 			for _, path := range project.Files {
 				if !seen[path] {
@@ -324,6 +342,16 @@ func (state *model) openCommandPalette(mode string, returnFocus gfx.ID) {
 		}
 	}
 	state.invalidator.Invalidate()
+}
+
+var paletteSkipDirs = map[string]bool{
+	"node_modules": true,
+	"target":       true,
+	"dist":         true,
+	"build":        true,
+	"vendor":       true,
+	"__pycache__":  true,
+	".git":         true,
 }
 
 func indexPaletteWorkspace(ctx context.Context, roots []string, seen map[string]bool, index chan<- []paletteEntry, wake func()) {
@@ -349,6 +377,10 @@ func indexPaletteWorkspace(ctx context.Context, roots []string, seen map[string]
 		if foldertree.CheckCanonicalPath(root) != nil {
 			continue
 		}
+		var gitLayers []searchfiles.GitignoreLayer
+		if rootPats := searchfiles.LoadRootGitignorePatterns(root); len(rootPats) > 0 {
+			gitLayers = append(gitLayers, searchfiles.GitignoreLayer{BaseDir: "", Patterns: rootPats})
+		}
 		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if ctx.Err() != nil {
 				return fs.SkipAll
@@ -356,11 +388,31 @@ func indexPaletteWorkspace(ctx context.Context, roots []string, seen map[string]
 			if err != nil {
 				return nil
 			}
-			if entry.IsDir() {
-				if path != root && strings.HasPrefix(entry.Name(), ".") {
-					return fs.SkipDir
+			if path != root {
+				name := entry.Name()
+				rel, _ := filepath.Rel(root, path)
+				relSlash := filepath.ToSlash(rel)
+				for len(gitLayers) > 0 {
+					top := gitLayers[len(gitLayers)-1].BaseDir
+					if top == "" || relSlash == top || strings.HasPrefix(relSlash, top+"/") {
+						break
+					}
+					gitLayers = gitLayers[:len(gitLayers)-1]
 				}
-			} else if entry.Type().IsRegular() && !seen[path] {
+				if entry.IsDir() {
+					if strings.HasPrefix(name, ".") || paletteSkipDirs[name] || searchfiles.MatchesGitignoreLayers(relSlash, name, gitLayers, true) {
+						return fs.SkipDir
+					}
+					if nested := searchfiles.LoadRootGitignorePatterns(path); len(nested) > 0 {
+						gitLayers = append(gitLayers, searchfiles.GitignoreLayer{BaseDir: relSlash, Patterns: nested})
+					}
+					return nil
+				}
+				if searchfiles.MatchesGitignoreLayers(relSlash, name, gitLayers, false) {
+					return nil
+				}
+			}
+			if !entry.IsDir() && entry.Type().IsRegular() && !seen[path] {
 				seen[path] = true
 				relative, _ := filepath.Rel(root, path)
 				detail := filepath.ToSlash(filepath.Join(filepath.Base(root), relative))
@@ -490,10 +542,22 @@ func (palette *commandPalette) refresh(tr func(english, chinese string) string) 
 	palette.matches = palette.matches[:0]
 
 	if palette.mode == shortcuts.QuickSwitcher && strings.HasPrefix(rawInput, ":") {
-		lineNum, err := strconv.Atoi(strings.TrimSpace(rawInput[1:]))
-		if err == nil && lineNum >= 1 {
-			label := fmt.Sprintf(tr("Go to Line %d", "跳转到第 %d 行"), lineNum)
-			palette.matches = append(palette.matches, paletteEntry{label: label, detail: tr("Current document", "当前文档"), line: lineNum, position: 0, score: 100})
+		spec := strings.TrimSpace(rawInput[1:])
+		lineNum, colNum, ok := parseLineColInput(spec)
+		if ok {
+			var label string
+			switch {
+			case lineNum == -1:
+				label = tr("Go to End of Document", "跳转到文档末尾")
+			case colNum > 1:
+				label = fmt.Sprintf(tr("Go to Line %d, Column %d", "跳转到第 %d 行，第 %d 列"), lineNum, colNum)
+			default:
+				label = fmt.Sprintf(tr("Go to Line %d", "跳转到第 %d 行"), lineNum)
+			}
+			palette.matches = append(palette.matches, paletteEntry{
+				label: label, detail: tr("Current document", "当前文档"),
+				line: lineNum, col: colNum, goToRaw: spec, position: 0, score: 100,
+			})
 		}
 		palette.selected = 0
 		return
@@ -501,6 +565,7 @@ func (palette *commandPalette) refresh(tr func(english, chinese string) string) 
 	sourceEntries := palette.entries
 	matchNeedle := []rune(query)
 	commandFilter := palette.mode == shortcuts.CommandPalette
+	unifiedQuick := false
 	if palette.mode == shortcuts.QuickSwitcher && strings.HasPrefix(rawInput, ">") {
 		sourceEntries = palette.commandEntries
 		commandFilter = true
@@ -510,6 +575,8 @@ func (palette *commandPalette) refresh(tr func(english, chinese string) string) 
 		sourceEntries = palette.symbolEntries
 		sub := strings.ToLower(strings.Join(strings.Fields(rawInput[1:]), ""))
 		matchNeedle = []rune(sub)
+	} else if palette.mode == shortcuts.QuickSwitcher {
+		unifiedQuick = true
 	}
 	for index, entry := range sourceEntries {
 		entry.position = index
@@ -519,6 +586,58 @@ func (palette *commandPalette) refresh(tr func(english, chinese string) string) 
 		}
 		if entry.score > 0 {
 			palette.matches = append(palette.matches, entry)
+		}
+	}
+	if unifiedQuick {
+		basePos := len(sourceEntries)
+		if len(matchNeedle) == 0 {
+			// Empty Quick Switcher: Open Tabs -> Recent Files -> top Curated Commands.
+			topCmds := make([]paletteEntry, 0, len(palette.commandEntries))
+			for idx, cmdEntry := range palette.commandEntries {
+				if palette.mruRank[cmdEntry.command] > 0 || paletteCuratedOrder[cmdEntry.command] > 0 {
+					cmdEntry.position = basePos + idx
+					cmdEntry.score = 1
+					topCmds = append(topCmds, cmdEntry)
+				}
+			}
+			slices.SortFunc(topCmds, func(first, second paletteEntry) int {
+				fr, sr := palette.mruRank[first.command], palette.mruRank[second.command]
+				if fr != sr {
+					if fr == 0 {
+						return 1
+					}
+					if sr == 0 {
+						return -1
+					}
+					return fr - sr
+				}
+				fc, sc := paletteCuratedOrder[first.command], paletteCuratedOrder[second.command]
+				if fc != sc {
+					if fc == 0 {
+						return 1
+					}
+					if sc == 0 {
+						return -1
+					}
+					return fc - sc
+				}
+				return first.position - second.position
+			})
+			if len(topCmds) > 6 {
+				topCmds = topCmds[:6]
+			}
+			palette.matches = append(palette.matches, topCmds...)
+		} else {
+			// Non-empty prefix-less Quick Switcher matches files AND commands together.
+			for idx, cmdEntry := range palette.commandEntries {
+				score := max(paletteMatch(matchNeedle, cmdEntry.label), paletteMatch(matchNeedle, cmdEntry.alternate))
+				if score > 0 {
+					cmdEntry.position = basePos + idx
+					// Slight tie-breaker preference for files when scores are identical.
+					cmdEntry.score = max(1, score-2)
+					palette.matches = append(palette.matches, cmdEntry)
+				}
+			}
 		}
 	}
 	if len(matchNeedle) > 0 {
@@ -621,8 +740,12 @@ func (state *model) executePaletteEntry(entry paletteEntry) gfx.ID {
 	}
 	state.closeCommandPalette()
 	switch {
-	case entry.line > 0:
-		state.goToField = text.NewEditor(strconv.Itoa(entry.line))
+	case entry.line != 0 || entry.goToRaw != "":
+		raw := entry.goToRaw
+		if raw == "" {
+			raw = strconv.Itoa(entry.line)
+		}
+		state.goToField = text.NewEditor(raw)
 		state.goToLine()
 	case entry.symbol != nil && activeDoc != nil:
 		state.goToFunction(activeDoc, *entry.symbol)
@@ -630,6 +753,27 @@ func (state *model) executePaletteEntry(entry paletteEntry) gfx.ID {
 		if index := state.documentIndex(entry.doc); index >= 0 {
 			state.space.Select(index)
 			state.activateOpenedDocument(entry.doc)
+		}
+	case entry.recentEntry != nil:
+		if err := foldertree.CheckCanonicalPath(entry.recentEntry.Path); err != nil {
+			state.notice = err.Error()
+		} else {
+			rec := *entry.recentEntry
+			started := time.Now()
+			if err := state.openIntoWorkspace(func() error {
+				return state.openPathOrCompressed(rec.Path, func(target string) error {
+					return state.space.OpenRecorded(target, rec.Encoding)
+				})
+			}); err != nil {
+				state.notice = "Cannot open recent " + filepath.Base(rec.Path) + ": " + err.Error()
+			} else {
+				state.announceLargeFileOpen(state.space.Current(), time.Since(started))
+				state.activateOpenedDocument(state.space.Current())
+				state.rememberRecent(state.space.Current())
+				if state.nativeMenuBar {
+					state.syncNativeMenuBar()
+				}
+			}
 		}
 	case entry.path != "":
 		if err := foldertree.CheckCanonicalPath(entry.path); err != nil {
@@ -686,8 +830,8 @@ func (state *model) paintCommandPalette(canvas *gfx.Canvas, size gfx.Size) {
 	panel := gfx.Rect{X: x, Y: y, Width: width, Height: height}
 	title, placeholder := state.tr("Command Palette", "命令面板"), state.tr("Search commands…", "搜索命令…")
 	if palette.mode == shortcuts.QuickSwitcher {
-		title = state.tr("Quick Switcher", "快速跳转")
-		placeholder = state.tr("Search files, or type :line / @symbol / >command…", "搜索文件，或输入 :行号 / @符号 / >命令…")
+		title = state.tr("Command Center", "快速跳转与命令")
+		placeholder = state.tr("Search files or commands, :line:col, @symbol, >cmd…", "搜索文件或命令，或输入 :行:列 / @符号 / >命令…")
 	}
 	canvas.PushFocusScope(palettePanelID)
 	canvas.TrapFocus(palettePanelID)

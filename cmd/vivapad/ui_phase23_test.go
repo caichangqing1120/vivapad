@@ -469,18 +469,17 @@ func TestChineseSubmenusAndEntrypointDiscoverability(t *testing.T) {
 	}
 	clickID(t, driver, menuScope.At(3))
 
-	// 3. Preferences > General provides direct Shortcut Mapper button.
+	// 3. Preferences > Shortcuts integrates the Shortcut Mapper & Keymap Preset switcher directly.
 	state.command("Preferences...")
 	state.invalidator.Invalidate()
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
 	}
-	clickID(t, driver, preferencesGeneralID)
-	clickID(t, driver, openShortcutMapperPrefID)
-	if state.mapper == nil || state.preferencesOpen {
-		t.Fatalf("Preferences Shortcut Mapper button did not switch to Shortcut Mapper: mapper=%v prefsOpen=%t", state.mapper != nil, state.preferencesOpen)
+	clickID(t, driver, preferencesShortcutsID)
+	if state.preferencesPage != preferencesShortcutsPage || state.prefMapper == nil {
+		t.Fatalf("Preferences Shortcuts page did not initialize embedded mapper: page=%d mapper=%v", state.preferencesPage, state.prefMapper != nil)
 	}
-	clickID(t, driver, mapperCloseID)
+	clickID(t, driver, preferencesCloseID)
 
 	// 4. Large file shows statusLargeEditID pill in status bar and clicking opens overlay confirmation.
 	threshold := document.LargeFileThreshold

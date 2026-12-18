@@ -193,13 +193,13 @@ func (state *model) handleEscapeKey(event gfx.KeyEvent) (gfx.EventResult, bool) 
 		state.cancelFilesDialog()
 		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}, true
 	}
-	if state.fileResultsVisible() {
-		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.dismissFileResults(event.Target)}, true
-	}
-	if state.searchOpen || state.goToOpen {
+	if (state.searchOpen || state.goToOpen) && !(state.fileResultsVisible() && (event.Target == resultsPaneID || event.Target == resultsFilterID || event.Target.Scope() == resultScope || event.Target.Scope() == resultsGroupHeaderScope)) {
 		result := gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}
 		state.searchOpen, state.goToOpen = false, false
 		return result, true
+	}
+	if state.fileResultsVisible() {
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.dismissFileResults(event.Target)}, true
 	}
 	if state.incrementOpen {
 		state.closeIncrementalSearch()
@@ -221,7 +221,7 @@ func (state *model) handleEscapeKey(event gfx.KeyEvent) (gfx.EventResult, bool) 
 		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}, true
 	}
 	if state.logFilter != nil && state.logFilter.open &&
-		(event.Target == logFilterQueryID || event.Target == logFilterPaneID || event.Target.Scope() == logFilterRowScope || event.Target.Scope() == logFilterPresetScope) {
+		(event.Target == logFilterQueryID || event.Target == logFilterExcludeID || event.Target == logFilterPaneID || event.Target.Scope() == logFilterRowScope || event.Target.Scope() == logFilterPresetScope) {
 		state.closeLogFilter()
 		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}, true
 	}
@@ -296,6 +296,9 @@ func (state *model) handleEditorAndDialogBodyKey(event gfx.KeyEvent) gfx.EventRe
 	}
 	if state.filesDialogOpen {
 		if event.Key == gfx.KeyEnter && state.filesDialogField(event.Target) {
+			if event.Repeat {
+				return gfx.EventResult{Handled: true}
+			}
 			if state.filesReplaceMode {
 				state.startReplacePreview()
 			} else {
@@ -321,6 +324,12 @@ func (state *model) handleEditorAndDialogBodyKey(event gfx.KeyEvent) gfx.EventRe
 	if result := state.folderWorkspaceKey(event); result.Handled {
 		return result
 	}
+	if res, ok := state.outlinePanelKey(event); ok {
+		return res
+	}
+	if res, ok := state.handleCSVTableKey(event); ok {
+		return res
+	}
 	if (event.Target == editorID || event.Target == rightEditorID) && event.Modifiers == gfx.ModifierAlt|gfx.ModifierShift {
 		pane := paneForTarget(event.Target)
 		if state.paneDocument(pane).LargeFile() == nil && state.extendRectangleKey(pane, event) {
@@ -340,26 +349,48 @@ func (state *model) handleEditorAndDialogBodyKey(event gfx.KeyEvent) gfx.EventRe
 		}
 	}
 	if state.resultsOpen && (event.Target == resultsPaneID || event.Target.Scope() == resultScope) {
-		index := state.resultSelected
+		rows := state.buildResultDisplayRows()
+		visibleMatches := make([]int, 0, len(rows))
+		for _, r := range rows {
+			if !r.isHeader {
+				visibleMatches = append(visibleMatches, r.matchIdx)
+			}
+		}
+		curPos := -1
+		for i, mIdx := range visibleMatches {
+			if mIdx == state.resultSelected {
+				curPos = i
+				break
+			}
+		}
+		nextPos := curPos
 		handled := true
 		switch event.Key {
 		case gfx.KeyDown:
-			index++
+			nextPos++
 		case gfx.KeyUp:
-			if index < 0 {
-				index = len(state.fileResults.Matches)
+			if nextPos < 0 {
+				nextPos = len(visibleMatches)
 			}
-			index--
+			nextPos--
 		case gfx.KeyHome:
-			index = 0
+			nextPos = 0
 		case gfx.KeyEnd:
-			index = len(state.fileResults.Matches) - 1
+			nextPos = len(visibleMatches) - 1
 		case gfx.KeyPageDown:
-			index += max(1, state.resultVisible)
+			if nextPos < 0 {
+				nextPos = 0
+			} else {
+				nextPos += max(1, state.resultVisible)
+			}
 		case gfx.KeyPageUp:
-			index -= max(1, state.resultVisible)
+			if nextPos < 0 {
+				nextPos = 0
+			} else {
+				nextPos -= max(1, state.resultVisible)
+			}
 		case gfx.KeyEnter:
-			if index >= 0 && state.openFileResult(index) {
+			if state.resultSelected >= 0 && state.openFileResult(state.resultSelected) {
 				state.resultFocusMode = false
 				focus := editorID
 				if state.splitEnabled && state.activePane == 1 {
@@ -372,8 +403,9 @@ func (state *model) handleEditorAndDialogBodyKey(event gfx.KeyEvent) gfx.EventRe
 			handled = false
 		}
 		if handled {
-			if len(state.fileResults.Matches) != 0 {
-				state.selectFileResult(min(max(0, index), len(state.fileResults.Matches)-1))
+			if len(visibleMatches) != 0 {
+				nextPos = min(max(0, nextPos), len(visibleMatches)-1)
+				state.selectFileResult(visibleMatches[nextPos])
 			}
 			return gfx.EventResult{Handled: true, Repaint: true, Focus: resultsPaneID}
 		}
@@ -382,7 +414,21 @@ func (state *model) handleEditorAndDialogBodyKey(event gfx.KeyEvent) gfx.EventRe
 		return res
 	}
 	if state.searchOpen && event.Target == queryID && event.Key == gfx.KeyEnter {
+		if event.Modifiers == gfx.ModifierAlt {
+			if state.selectAllFindMatchesAsMultiCursors() {
+				return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}
+			}
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
 		state.find(event.Modifiers&gfx.ModifierShift != 0)
+		return gfx.EventResult{Handled: true, Repaint: true}
+	}
+	if state.searchOpen && !state.searchReplaceCollapsed() && event.Target == replacementID && event.Key == gfx.KeyEnter {
+		if event.Modifiers&(gfx.ModifierAlt|primary()|gfx.ModifierShift) != 0 {
+			state.replaceAllInCurrentDoc()
+		} else {
+			state.replaceCurrentAndFindNext()
+		}
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if event.Target == goToFieldID && event.Key == gfx.KeyEnter {
@@ -393,7 +439,7 @@ func (state *model) handleEditorAndDialogBodyKey(event gfx.KeyEvent) gfx.EventRe
 		state.findIncremental(event.Modifiers&gfx.ModifierShift != 0, true)
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	if state.logFilter != nil && state.logFilter.open && event.Target == logFilterQueryID && event.Key == gfx.KeyEnter {
+	if state.logFilter != nil && state.logFilter.open && (event.Target == logFilterQueryID || event.Target == logFilterExcludeID) && event.Key == gfx.KeyEnter {
 		state.runLogFilter()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
@@ -409,7 +455,7 @@ func (state *model) handleEditorAndDialogBodyKey(event gfx.KeyEvent) gfx.EventRe
 	if doc.LargeFile() != nil {
 		return state.largeKey(doc, event)
 	}
-	if event.Modifiers == 0 && !event.Release && state.moveMultiSelection(pane, multiMovementForKey(event.Key)) {
+	if !event.Release && state.handleMultiCursorKey(pane, event) {
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if state.moveShapedHorizontal(pane, doc, event) {

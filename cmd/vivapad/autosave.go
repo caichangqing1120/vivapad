@@ -19,7 +19,10 @@ type autoSaveState struct {
 	wakeAt     time.Time
 }
 
-var autoSaveModeScope = tree.Sub(page, tree.Name("preferences-auto-save"))
+var (
+	autoSaveModeScope  = tree.Sub(page, tree.Name("preferences-auto-save"))
+	autoSaveDelayScope = tree.Sub(page, tree.Name("preferences-auto-save-delay"))
+)
 
 func (a *autoSaveState) normalizedMode() string {
 	switch a.mode {
@@ -96,7 +99,12 @@ func (state *model) tickAutoSave() {
 		state.autoSave.revisions = make(map[*document.Document]uint64)
 		state.autoSave.lastEditAt = make(map[*document.Document]time.Time)
 	}
-	needTimer := false
+	var nextDeadline time.Time
+	recordDeadline := func(at time.Time) {
+		if nextDeadline.IsZero() || at.Before(nextDeadline) {
+			nextDeadline = at
+		}
+	}
 	for _, doc := range state.space.Documents {
 		if !state.autoSaveEligible(doc) {
 			delete(state.autoSave.revisions, doc)
@@ -105,13 +113,15 @@ func (state *model) tickAutoSave() {
 		}
 		rev := uint64(0)
 		if doc.Editor != nil {
-			rev, _ = doc.Editor.LFLabelRevision()
+			editRev := doc.Editor.TrackEdits()
+			lfRev, _ := doc.Editor.LFLabelRevision()
+			rev = editRev ^ (lfRev * 0x9e3779b97f4a7c15)
 		}
 		prevRev, seen := state.autoSave.revisions[doc]
 		if !seen || prevRev != rev {
 			state.autoSave.revisions[doc] = rev
 			state.autoSave.lastEditAt[doc] = now
-			needTimer = true
+			recordDeadline(now.Add(delay))
 			continue
 		}
 		if now.Sub(state.autoSave.lastEditAt[doc]) >= delay {
@@ -119,13 +129,14 @@ func (state *model) tickAutoSave() {
 			delete(state.autoSave.revisions, doc)
 			delete(state.autoSave.lastEditAt, doc)
 		} else {
-			needTimer = true
+			recordDeadline(state.autoSave.lastEditAt[doc].Add(delay))
 		}
 	}
-	if needTimer && !now.Before(state.autoSave.wakeAt) {
+	if !nextDeadline.IsZero() && (!now.Before(state.autoSave.wakeAt) || nextDeadline.Before(state.autoSave.wakeAt)) {
 		// OnWake runs the maintenance pass, including this check, on the window thread.
-		state.autoSave.wakeAt = now.Add(delay)
-		time.AfterFunc(delay, state.invalidator.Invalidate)
+		wait := max(time.Millisecond, nextDeadline.Sub(now))
+		state.autoSave.wakeAt = nextDeadline
+		time.AfterFunc(wait, state.invalidator.Invalidate)
 	}
 }
 
@@ -133,7 +144,7 @@ func (state *model) paintAutoSavePreferenceRow(canvas *gfx.Canvas, row gfx.Rect)
 	modes := []string{"off", "afterDelay", "onFocusChange"}
 	labels := []string{
 		state.tr("Off", "关闭"),
-		state.tr("After Delay", "延迟 1.5s"),
+		state.tr("After Delay", "延迟保存"),
 		state.tr("On Blur", "失焦保存"),
 	}
 	selected := slices.Index(modes, state.autoSave.normalizedMode())
@@ -141,6 +152,23 @@ func (state *model) paintAutoSavePreferenceRow(canvas *gfx.Canvas, row gfx.Rect)
 		state.autoSave.mode = modes[index]
 		if state.autoSave.mode == "afterDelay" && state.autoSave.delayMs == 0 {
 			state.autoSave.delayMs = defaultAutoSaveDelayMs
+		}
+		state.saveGeneralPreferences()
+	}
+}
+
+func (state *model) paintAutoSaveDelayRow(canvas *gfx.Canvas, row gfx.Rect) {
+	delays := []int{500, 1500, 3000, 5000}
+	labels := []string{"0.5s", "1.5s", "3s", "5s"}
+	cur := state.autoSave.delayMs
+	if cur == 0 {
+		cur = defaultAutoSaveDelayMs
+	}
+	selected := slices.Index(delays, cur)
+	if index := state.settingsSegments(canvas, row, state.tr("Auto Save delay", "自动保存延迟"), autoSaveDelayScope, labels, labels, selected); index >= 0 {
+		state.autoSave.delayMs = delays[index]
+		if state.autoSave.normalizedMode() == "off" {
+			state.autoSave.mode = "afterDelay"
 		}
 		state.saveGeneralPreferences()
 	}

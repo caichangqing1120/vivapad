@@ -87,7 +87,11 @@ func (state *model) filteredTabPickerEntries() []tabPickerEntry {
 		state.tabPicker.offset = 0
 	}
 	tabs := state.space.Documents
-	out := make([]tabPickerEntry, 0, len(tabs))
+	type scoredEntry struct {
+		entry tabPickerEntry
+		score int
+	}
+	scored := make([]scoredEntry, 0, len(tabs))
 	for i, doc := range tabs {
 		if doc == nil {
 			continue
@@ -100,20 +104,36 @@ func (state *model) filteredTabPickerEntries() []tabPickerEntry {
 				dirHint = doc.Path
 			}
 		}
+		score := 0
 		if q != "" {
-			haystack := strings.ToLower(label + "\n" + doc.Name + "\n" + doc.Path)
-			if !strings.Contains(haystack, q) {
+			qRunes := []rune(q)
+			s1 := paletteMatch(qRunes, label+" "+doc.Name)
+			s2 := paletteMatch(qRunes, doc.Path)
+			if s1 <= 0 && s2 <= 0 {
 				continue
 			}
+			score = max(s1, s2)
 		}
-		out = append(out, tabPickerEntry{
-			index:   i,
-			doc:     doc,
-			label:   label,
-			dirHint: dirHint,
-			pinned:  state.isPinned(doc),
-			active:  i == state.space.Active,
+		scored = append(scored, scoredEntry{
+			entry: tabPickerEntry{
+				index:   i,
+				doc:     doc,
+				label:   label,
+				dirHint: dirHint,
+				pinned:  state.isPinned(doc),
+				active:  i == state.space.Active,
+			},
+			score: score,
 		})
+	}
+	if q != "" {
+		slices.SortStableFunc(scored, func(a, b scoredEntry) int {
+			return b.score - a.score
+		})
+	}
+	out := make([]tabPickerEntry, len(scored))
+	for i, s := range scored {
+		out[i] = s.entry
 	}
 	return out
 }
@@ -169,6 +189,18 @@ func (state *model) handleTabOverflowPickerKey(event gfx.KeyEvent) (gfx.EventRes
 			}
 		}
 		return gfx.EventResult{Handled: true, Repaint: true}, true
+	case gfx.KeyDelete:
+		if len(entries) > 0 && (event.Target != tabPickerInputID || event.Modifiers&gfx.ModifierAlt != 0 || state.ensureTabPickerQuery().String() == "") {
+			idx := min(max(0, state.tabPicker.selected), len(entries)-1)
+			chosen := entries[idx]
+			if !chosen.pinned {
+				state.closeTab(chosen.index)
+				if len(state.space.Documents) <= 1 {
+					state.closeTabOverflowPicker(true)
+				}
+			}
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		}
 	case gfx.KeyEnter:
 		if len(entries) > 0 {
 			idx := min(max(0, state.tabPicker.selected), len(entries)-1)

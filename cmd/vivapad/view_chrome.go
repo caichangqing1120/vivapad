@@ -34,16 +34,21 @@ type toolbarToggleItem struct {
 }
 
 func (state *model) activeToolbarContextModeItem(width float32) *toolbarToggleItem {
-	if width < 960 {
+	if width < 820 {
 		return nil
 	}
 	curDoc := state.space.Current()
 	if state.splitEnabled {
 		curDoc = state.paneDocument(state.activePane)
 	}
+	if curDoc == nil {
+		return nil
+	}
 	lang := state.languageFor(curDoc)
 	ext := strings.ToLower(filepath.Ext(curDoc.Name))
 	switch {
+	case ext == ".log" || ext == ".out" || ext == ".err" || (state.logFilter != nil && state.logFilter.open):
+		return &toolbarToggleItem{toolbarContextModeID, searchIcon, state.tr("Toggle Log Workbench", "切换日志过滤工作台"), filterLinesCommand, state.logFilter != nil && state.logFilter.open}
 	case lang == ".md" || ext == ".md" || ext == ".markdown":
 		return &toolbarToggleItem{toolbarContextModeID, eyeIcon, state.tr("Toggle Markdown Preview", "切换 Markdown 实时预览"), markdownPreviewCommand, state.markdownPreviewOpen}
 	case lang == ".csv" || ext == ".csv" || ext == ".tsv" || ext == ".jsonl" || ext == ".ndjson" || state.isCSVTableActive(curDoc):
@@ -82,12 +87,14 @@ func (state *model) paintCommandCenterPill(canvas *gfx.Canvas, pill gfx.Rect) {
 func (state *model) paintThemeAndSettingsButtons(canvas *gfx.Canvas, startX, btnY, buttonWidth, stride, viewportWidth float32) {
 	palette := state.palette()
 	bounds := gfx.Rect{X: startX, Y: btnY, Width: buttonWidth, Height: buttonWidth}
-	icon, label, command := moonIcon, state.tr("Switch to Modern Dark", "切换至现代深色"), "Theme: Modern Dark"
-	if state.renderTheme != syntax.ClassicLight {
-		icon, label, command = sunIcon, state.tr("Switch to Classic Light", "切换至经典浅色"), "Theme: Classic Light"
+	isDark := state.renderTheme != syntax.ClassicLight
+	icon := moonIcon
+	if isDark {
+		icon = sunIcon
 	}
+	label := state.nextToggleThemeLabelFor(isDark)
 	if palette.toolbarButton(canvas, toolbarThemeID, bounds, icon, label, palette.toolbarInk, true, false) {
-		state.command(command)
+		state.toggleLightDarkTheme()
 	}
 	if canvas.Hovered() == toolbarThemeID {
 		state.paintToolbarTooltip(canvas, bounds, label, viewportWidth)
@@ -172,7 +179,9 @@ func (state *model) paintToolbar(canvas *gfx.Canvas, width float32) {
 		}
 		label := state.tr(english, chinese)
 		tint := palette.toolbarTint(enabled)
-		selected := id == searchID && state.searchOpen
+		selected := (id == searchID && state.searchOpen) ||
+			(id == toolbarCompareID && state.comparison != nil) ||
+			(id == toolbarPipelineID && state.pipelineVisible())
 		if selected {
 			tint = palette.pin
 		}
@@ -205,7 +214,7 @@ func (state *model) paintToolbar(canvas *gfx.Canvas, width float32) {
 		x += 10
 	}
 	doc := state.space.Current()
-	editable := !state.isReadOnly(doc)
+	editable := !state.isReadOnlyForPaint(doc)
 	canUndo, canRedo := false, false
 	if doc.OverlayEditing() && !doc.OverlaySaving() {
 		_, canUndo = doc.Overlay().HistoryStart(false)
@@ -221,21 +230,23 @@ func (state *model) paintToolbar(canvas *gfx.Canvas, width float32) {
 		state.command("Redo")
 	}
 	separator()
-	if button(cutID, cutIcon, "Cut", "剪切", editable) {
-		state.command("Cut")
-	}
-	if button(copyID, copyIcon, "Copy", "复制", true) {
-		state.command("Copy")
-	}
-	if button(pasteID, pasteIcon, "Paste", "粘贴", editable) {
-		state.command("Paste")
-	}
-	separator()
 	if button(searchID, searchIcon, "Find", "查找", true) {
 		state.cancelMacroForCommand()
 		state.closeIncrementalSearch()
 		state.markDialogOpen = false
 		state.searchOpen, state.goToOpen = !state.searchOpen, false
+	}
+	if button(toolbarCompareID, diffIcon, "Compare", "文本对比", true) {
+		if state.comparison != nil {
+			state.command(clearCompareCommand)
+		} else if len(state.space.Documents) >= 2 {
+			state.command(compareSplitCommand)
+		} else {
+			state.command(scratchDiffCommand)
+		}
+	}
+	if button(toolbarPipelineID, terminalIcon, "Text Pipeline", "流式文本管道", true) {
+		state.command(textPipelineCommand)
 	}
 	rightStart := quickX
 	if extraRight > 0 {
@@ -455,8 +466,15 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 		showDirtyDot := doc.Dirty() && hovered != closeID && focused != closeID
 		showCloseIcon := !showDirtyDot && (tabSelected || tabHovered || focused == closeID)
 		showSeparator := !tabHovered && index+1 < len(state.space.Documents) && index-start+1 < visible && index+1 != state.space.Active
+		tip := ""
+		if tabHovered || focused == id {
+			tip = state.tabTooltipText(doc)
+		}
 		state.paintTabFace(canvas, doc, rect, id, pinID, closeID, label, tabSelected, showPin, showDirtyDot || showCloseIcon, showSeparator)
-		canvas.HitWithOptions(id, rect, label, gfx.HitOptions{Role: gfx.RoleTab, Selected: tabSelected})
+		canvas.HitWithOptions(id, rect, label, gfx.HitOptions{Role: gfx.RoleTab, Selected: tabSelected, Hint: tip})
+		if tip != "" {
+			canvas.HoverHint(page, rect, tip, id)
+		}
 		if canvas.Clicked(id) {
 			selected = index
 		}

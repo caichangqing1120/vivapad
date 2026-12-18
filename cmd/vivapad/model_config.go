@@ -135,7 +135,7 @@ func (state *model) handleCloseRequest(allow func()) {
 	state.closingDocs = append(state.closingDocs[:0], state.space.Documents...)
 	state.closingTabSettings = nil
 	state.closingActive = state.space.Current()
-	state.closingPaneDocs, state.closingSplit = state.paneDocs, state.splitEnabled
+	state.closingPaneDocs, state.closingSplit, state.closingSplitHorizontal = state.paneDocs, state.splitEnabled, state.splitHorizontal
 	state.closingActivePane, state.closingDivider = state.activePane, state.splitRatio
 	state.closingOwners = make(map[*document.Document]int, len(state.paneOwner))
 	for doc, pane := range state.paneOwner {
@@ -162,7 +162,10 @@ func (state *model) handleWake() {
 	state.consumeOpenSearch()
 	state.consumeLargeSearch()
 	state.consumeLogFilter()
+	state.consumePipelineResult()
 	state.consumeTimeSlice()
+	state.consumeLargeExtract()
+	state.consumeArchiveMerge()
 	state.consumeExtensionResult()
 	state.consumeLargeEnd()
 	state.consumeLargeCopy()
@@ -189,7 +192,10 @@ func (state *model) handleClosed() {
 		state.unregisterCrashHook = nil
 	}
 	state.cancelLogFilterJob()
+	state.cancelPipelineJob()
 	state.cancelTimeSliceJob()
+	state.cancelLargeExtract()
+	state.cancelArchiveMerge()
 	state.closeExtensionsRuntime()
 	state.shutdownOverlayJournals()
 	closingSave := state.largeSave
@@ -225,6 +231,7 @@ func (state *model) handleClosed() {
 	state.cleanupMergedLogTemps()
 	state.unwatchAppearance()
 	state.nativeThemeChoice = ""
+	state.nativeAppearanceMode = ""
 	state.cancelFileSearch()
 	state.cancelLargeSearch()
 	state.cancelLargeEnd()

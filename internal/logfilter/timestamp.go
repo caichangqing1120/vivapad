@@ -3,6 +3,7 @@ package logfilter
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"regexp"
 	"sort"
 	"strings"
@@ -118,8 +119,14 @@ func ParseJSONLine(line string) ([]JSONField, string, bool) {
 		return nil, "", false
 	}
 	candidate := trimmed[start : end+1]
+	dec := json.NewDecoder(strings.NewReader(candidate))
+	dec.UseNumber()
 	var obj map[string]any
-	if err := json.Unmarshal([]byte(candidate), &obj); err != nil || len(obj) == 0 {
+	if err := dec.Decode(&obj); err != nil || len(obj) == 0 {
+		return nil, "", false
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
 		return nil, "", false
 	}
 	keys := make([]string, 0, len(obj))

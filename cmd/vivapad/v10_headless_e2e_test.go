@@ -260,6 +260,12 @@ func TestV10HeadlessEndToEndAndVisualAudit(t *testing.T) {
 
 		// Click Extract Highlighted Lines on Large File!
 		clickID(t, driver, tokenMarkerExtractScope.At(0))
+		extractDeadline := time.Now().Add(3 * time.Second)
+		for state.largeExtract != nil && time.Now().Before(extractDeadline) {
+			state.consumeLargeExtract()
+			_ = driver.Pump()
+			time.Sleep(2 * time.Millisecond)
+		}
 		extractedDoc := state.space.Current()
 		if extractedDoc == doc || !strings.Contains(extractedDoc.Editor.String(), "trace_99") || strings.Contains(extractedDoc.Editor.String(), "healthy heartbeat") {
 			t.Fatalf("unexpected extracted lines tab content:\n%s", extractedDoc.Editor.String())
@@ -467,15 +473,22 @@ func TestV10HeadlessEndToEndAndVisualAudit(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Toggle Group Large-File Typing Undo in Preferences > Editing!
+		// Toggle Group Large-File Typing Undo in Preferences > Editing (default ON since P2-3)!
 		state.command("Preferences...")
 		if err := driver.Pump(); err != nil {
 			t.Fatal(err)
 		}
 		clickID(t, driver, preferencesEditingID)
+		if !state.groupLargeTypingUndo {
+			t.Fatal("expected groupLargeTypingUndo to default to true")
+		}
+		clickID(t, driver, preferencesLargeUndoID)
+		if state.groupLargeTypingUndo {
+			t.Fatal("preferencesLargeUndoID did not disable groupLargeTypingUndo")
+		}
 		clickID(t, driver, preferencesLargeUndoID)
 		if !state.groupLargeTypingUndo {
-			t.Fatal("preferencesLargeUndoID did not enable groupLargeTypingUndo")
+			t.Fatal("preferencesLargeUndoID did not re-enable groupLargeTypingUndo")
 		}
 		if problems := headless.CheckLayout(session.Snapshot()); len(problems) != 0 {
 			t.Fatalf("preferences editing with large undo toggle layout: %+v", problems)

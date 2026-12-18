@@ -346,13 +346,13 @@ func TestToolbarCutAndPasteKeepDuplicateLineBookmarkIdentity(t *testing.T) {
 	doc.GoToLine(2)
 	state.command("Toggle Bookmark")
 	doc.Editor.SetSelection(text.Range{Start: 0, End: 5})
-	clickID(t, driver, cutID)
+	state.command("Cut")
 	if doc.Editor.String() != "same" || !reflect.DeepEqual(state.bookmarkLines(doc), []int{0}) {
 		t.Fatalf("toolbar cut = %q, marks %v", doc.Editor.String(), state.bookmarkLines(doc))
 	}
 	driver.SetClipboard("new\n")
 	doc.Editor.MoveTo(0, false)
-	clickID(t, driver, pasteID)
+	state.command("Paste")
 	if doc.Editor.String() != "new\nsame" || !reflect.DeepEqual(state.bookmarkLines(doc), []int{1}) {
 		t.Fatalf("toolbar paste = %q, marks %v", doc.Editor.String(), state.bookmarkLines(doc))
 	}

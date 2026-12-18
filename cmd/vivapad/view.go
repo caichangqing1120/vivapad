@@ -9,6 +9,8 @@ import (
 
 var (
 	toolbarContextModeID = tree.ID(page, "toolbar-context-mode")
+	toolbarCompareID     = tree.ID(page, "toolbar-compare")
+	toolbarPipelineID    = tree.ID(page, "toolbar-pipeline")
 	winAppMenuButtonID   = tree.ID(page, "win-app-menu-button")
 	winAppMenuPanelID    = tree.ID(page, "win-app-menu-panel")
 )
@@ -57,6 +59,9 @@ func resultPaneHeight(windowHeight float32) float32 {
 
 func (state *model) activeResultPaneHeight(windowHeight float32) float32 {
 	if state.resultCustomHeight <= 0 {
+		if state.searchOpen && state.fileResultsVisible() {
+			return min(144, max(108, windowHeight*0.26))
+		}
 		return resultPaneHeight(windowHeight)
 	}
 	return min(max(110, state.resultCustomHeight), max(120, windowHeight*0.65))
@@ -219,6 +224,7 @@ func (state *model) menuBarHeight() float32 {
 }
 
 func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
+	state.paintFrame++
 	state.syncWinAppMenuState()
 	palette := state.palette()
 	if job := state.largeEnd; job != nil && (state.space.Current() != job.doc || state.activePane != job.pane) {
@@ -296,6 +302,20 @@ func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 	if state.crashBannerActive(postIt) {
 		crashBannerH = crashBannerHeight
 	}
+	panelWidth := state.folderPanelWidth(size.Width)
+	mapWidth := state.documentMapWidth(size.Width)
+	top := state.topChromeHeight()
+	if state.distractionFree {
+		panelWidth, mapWidth = 0, 0
+	}
+	if doc := state.nextExternalChange(); doc != nil {
+		state.paintExternalBar(canvas, gfx.Rect{Y: top, Width: size.Width, Height: externalBarHeight}, doc)
+		top += externalBarHeight
+	}
+	if state.hexOffer != nil {
+		state.paintHexOfferBar(canvas, gfx.Rect{Y: top, Width: size.Width, Height: externalBarHeight})
+		top += externalBarHeight
+	}
 	bottom := size.Height - status - crashBannerH
 	bottomDocks := state.activeBottomDocks()
 	activeDock := state.resolvedBottomDock()
@@ -312,35 +332,28 @@ func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 	case "pipeline":
 		dockBodyH = state.pipelinePanelHeight(size.Height)
 	}
-	bottom -= dockSwitcherH + dockBodyH
+	searchPanelH := float32(0)
 	if state.searchOpen {
-		bottom -= state.searchPanelHeight()
+		searchPanelH = state.searchPanelHeight()
 	} else if state.goToOpen {
-		bottom -= goToHeight
+		searchPanelH = goToHeight
 	} else if state.incrementOpen {
-		bottom -= state.incrementalHeight(size.Width)
+		searchPanelH = state.incrementalHeight(size.Width)
 	}
+	if dockBodyH > 0 {
+		maxDockH := bottom - dockSwitcherH - searchPanelH - top - 64
+		if maxDockH < dockBodyH {
+			dockBodyH = max(56, maxDockH)
+		}
+	}
+	bottom -= dockSwitcherH + dockBodyH + searchPanelH
 	if state.incrementOpen {
 		current := state.space.Current()
 		if state.incrementDocument != current || state.incrementValue != current.Editor.String() {
 			state.findIncremental(false, false)
 		}
 	}
-	panelWidth := state.folderPanelWidth(size.Width)
-	mapWidth := state.documentMapWidth(size.Width)
-	top := state.topChromeHeight()
-	if state.distractionFree {
-		panelWidth, mapWidth = 0, 0
-	}
-	if doc := state.nextExternalChange(); doc != nil {
-		state.paintExternalBar(canvas, gfx.Rect{Y: top, Width: size.Width, Height: externalBarHeight}, doc)
-		top += externalBarHeight
-	}
-	if state.hexOffer != nil {
-		state.paintHexOfferBar(canvas, gfx.Rect{Y: top, Width: size.Width, Height: externalBarHeight})
-		top += externalBarHeight
-	}
-	editorBounds := gfx.Rect{X: panelWidth, Y: top, Width: size.Width - panelWidth - mapWidth, Height: max(64, bottom-top)}
+	editorBounds := gfx.Rect{X: panelWidth, Y: top, Width: size.Width - panelWidth - mapWidth, Height: max(0, bottom-top)}
 	if panelWidth > 0 {
 		leftBounds := gfx.Rect{Y: editorBounds.Y, Width: panelWidth, Height: editorBounds.Height}
 		if count := state.leftDockCount(); count > 1 {
@@ -545,6 +558,7 @@ func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.paintToast(canvas, size, status)
 	state.paintEditorContextMenu(canvas, size)
 	state.paintTabContextMenu(canvas, size)
+	state.paintFolderContextMenu(canvas, size)
 	state.paintSearchAssistOverlay(canvas, size)
 	state.paintPendingFocusSettlements(canvas)
 }

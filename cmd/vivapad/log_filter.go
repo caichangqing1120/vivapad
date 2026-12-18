@@ -19,28 +19,37 @@ import (
 const filterLinesCommand = "Filter Lines..."
 
 var (
-	logFilterPaneID      = tree.ID(page, "log-filter-pane")
-	logFilterQueryID     = tree.ID(page, "log-filter-query")
-	logFilterRunID       = tree.ID(page, "log-filter-run")
-	logFilterInvertID    = tree.ID(page, "log-filter-invert")
-	logFilterCaseID      = tree.ID(page, "log-filter-case")
-	logFilterRegexID     = tree.ID(page, "log-filter-regex")
-	logFilterExportID    = tree.ID(page, "log-filter-export")
-	logFilterCloseID     = tree.ID(page, "log-filter-close")
-	logJSONCopyID        = tree.ID(page, "log-jsonl-copy")
-	logJSONTabID         = tree.ID(page, "log-jsonl-tab")
-	logFilterPresetScope = tree.Sub(page, tree.Name("log-filter-presets"))
-	logFilterRowScope    = tree.Sub(page, tree.Name("log-filter-rows"))
+	logFilterPaneID           = tree.ID(page, "log-filter-pane")
+	logFilterQueryID          = tree.ID(page, "log-filter-query")
+	logFilterExcludeID        = tree.ID(page, "log-filter-exclude")
+	logFilterRunID            = tree.ID(page, "log-filter-run")
+	logFilterInvertID         = tree.ID(page, "log-filter-invert")
+	logFilterCaseID           = tree.ID(page, "log-filter-case")
+	logFilterRegexID          = tree.ID(page, "log-filter-regex")
+	logFilterExportID         = tree.ID(page, "log-filter-export")
+	logFilterCloseID          = tree.ID(page, "log-filter-close")
+	logJSONPanelID            = tree.ID(page, "log-jsonl-panel")
+	logJSONCopyID             = tree.ID(page, "log-jsonl-copy")
+	logJSONTabID              = tree.ID(page, "log-jsonl-tab")
+	logJSONFilterID           = tree.ID(page, "log-jsonl-filter-field")
+	logJSONHighlightID        = tree.ID(page, "log-jsonl-highlight-field")
+	logJSONCopyValID          = tree.ID(page, "log-jsonl-copy-field")
+	logJSONFieldScope         = tree.Sub(page, tree.Name("log-jsonl-fields"))
+	logFilterPresetScope      = tree.Sub(page, tree.Name("log-filter-presets"))
+	logFilterRowScope         = tree.Sub(page, tree.Name("log-filter-rows"))
+	logFilterRuleSetBtnID     = tree.ID(page, "log-filter-ruleset-btn")
+	logFilterRuleSetDismissID = tree.ID(page, "log-filter-ruleset-dismiss")
 )
 
 var logFilterPresets = [...]struct {
 	label   string
+	bit     uint8
 	pattern string
 }{
-	{"ERROR", `\b(ERROR|FATAL|PANIC|CRITICAL|SEVERE)\b|\[ERR\]`},
-	{"WARN", `\b(WARN|WARNING)\b|\[WRN\]`},
-	{"INFO", `\bINFO\b|\[INF\]`},
-	{"DEBUG", `\b(DEBUG|TRACE)\b|\[DBG\]`},
+	{"ERROR", logfilter.LevelBitError, `\b(ERROR|FATAL|PANIC|CRITICAL|SEVERE)\b|\[ERR\]`},
+	{"WARN", logfilter.LevelBitWarn, `\b(WARN|WARNING)\b|\[WRN\]`},
+	{"INFO", logfilter.LevelBitInfo, `\bINFO\b|\[INF\]`},
+	{"DEBUG", logfilter.LevelBitDebug, `\b(DEBUG|TRACE)\b|\[DBG\]`},
 }
 
 type logFilterJob struct {
@@ -61,29 +70,46 @@ type logFilterReply struct {
 var logFilterExportLines = logfilter.ExportLines
 
 type logFilterState struct {
-	open      bool
-	doc       *document.Document
-	query     *text.Editor
-	invert    bool
-	matchCase bool
-	regex     bool
-	running   bool
-	errText   string
-	result    logfilter.Result
-	source    documentSnapshot
-	offset    int
-	selected  int
-	visible   int
-	focusPend bool
-	job       *logFilterJob
+	open              bool
+	doc               *document.Document
+	query             *text.Editor
+	excludeQuery      *text.Editor
+	levelMask         uint8
+	invert            bool
+	matchCase         bool
+	regex             bool
+	running           bool
+	errText           string
+	result            logfilter.Result
+	source            documentSnapshot
+	offset            int
+	selected          int
+	visible           int
+	jsonScroll        int
+	jsonVisible       int
+	jsonSelectedField int
+	inspectCacheValid bool
+	inspectCacheLine  string
+	inspectFields     []logfilter.JSONField
+	inspectPretty     string
+	inspectHasJSON    bool
+	jsonFieldCount    int
+	focusPend         bool
+	ruleSetMenuOpen   bool
+	job               *logFilterJob
 }
 
 func (state *model) ensureLogFilter() *logFilterState {
 	if state.logFilter == nil {
 		state.logFilter = &logFilterState{
-			query:    text.NewEditor(""),
-			selected: -1,
+			query:             text.NewEditor(""),
+			excludeQuery:      text.NewEditor(""),
+			selected:          -1,
+			jsonSelectedField: -1,
 		}
+	}
+	if state.logFilter.excludeQuery == nil {
+		state.logFilter.excludeQuery = text.NewEditor("")
 	}
 	return state.logFilter
 }
@@ -140,6 +166,7 @@ func (state *model) closeLogFilter() {
 	state.cancelLogFilterJob()
 	state.logFilter.open = false
 	state.logFilter.focusPend = false
+	state.logFilter.ruleSetMenuOpen = false
 	state.requestEditorCommandFocus()
 	state.invalidator.Invalidate()
 }
@@ -159,15 +186,20 @@ func (state *model) runLogFilter() {
 	lf := state.ensureLogFilter()
 	state.cancelLogFilterJob()
 	query := lf.query.String()
+	exclude := ""
+	if lf.excludeQuery != nil {
+		exclude = lf.excludeQuery.String()
+	}
 	doc := state.space.Current()
 	lf.doc = doc
 	lf.result = logfilter.Result{}
 	lf.offset, lf.selected = 0, -1
+	lf.jsonScroll, lf.jsonSelectedField = 0, -1
 	lf.source = captureDocumentSnapshot(doc)
-	if query == "" {
+	if query == "" && exclude == "" && lf.levelMask == 0 {
 		lf.result = logfilter.Result{}
 		lf.offset, lf.selected = 0, -1
-		lf.errText = state.tr("Enter a filter pattern", "请输入过滤关键词或正则表达式")
+		lf.errText = state.tr("Enter a filter pattern or toggle a severity level", "请输入过滤关键词或点击上方级别标签")
 		state.invalidator.Invalidate()
 		return
 	}
@@ -175,11 +207,13 @@ func (state *model) runLogFilter() {
 	lf.running = true
 
 	opts := logfilter.Options{
-		Pattern:   query,
-		Regex:     lf.regex,
-		MatchCase: lf.matchCase,
-		Invert:    lf.invert,
-		MaxLines:  logfilter.DefaultMaxLines,
+		Pattern:        query,
+		ExcludePattern: exclude,
+		LevelMask:      lf.levelMask,
+		Regex:          lf.regex,
+		MatchCase:      lf.matchCase,
+		Invert:         lf.invert,
+		MaxLines:       logfilter.DefaultMaxLines,
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -260,10 +294,14 @@ func (state *model) applyLogFilterPreset(index int) {
 		return
 	}
 	lf := state.ensureLogFilter()
-	lf.regex = true
-	lf.matchCase = false
-	lf.invert = false
-	lf.query = text.NewEditor(logFilterPresets[index].pattern)
+	lf.levelMask ^= logFilterPresets[index].bit
+	if lf.levelMask == 0 && lf.query.String() == "" && (lf.excludeQuery == nil || lf.excludeQuery.String() == "") {
+		lf.result = logfilter.Result{}
+		lf.offset, lf.selected = 0, -1
+		lf.errText = ""
+		state.invalidator.Invalidate()
+		return
+	}
 	state.runLogFilter()
 }
 
@@ -392,7 +430,16 @@ func (state *model) paintLogFilterPanel(canvas *gfx.Canvas, width, y, height flo
 		right -= 2
 	}
 
-	queryBounds := gfx.Rect{X: 8, Y: y + 6, Width: max(80, right-8), Height: 24}
+	queryAreaW := max(80, right-8)
+	showExcludeField := width >= 760 && queryAreaW >= 240
+	includeW := queryAreaW
+	var excludeBounds gfx.Rect
+	if showExcludeField {
+		exW := min(float32(160), max(float32(96), queryAreaW*0.36))
+		includeW = queryAreaW - exW - 6
+		excludeBounds = gfx.Rect{X: 8 + includeW + 6, Y: y + 6, Width: exW, Height: 24}
+	}
+	queryBounds := gfx.Rect{X: 8, Y: y + 6, Width: includeW, Height: 24}
 	fieldTheme := state.uiTheme()
 	fieldTheme.Metrics.ControlHeight, fieldTheme.Metrics.FontSizeM, fieldTheme.Metrics.RadiusControl = 24, 11, 5
 	fieldTheme.Border, fieldTheme.Ring = palette.border, palette.accent
@@ -402,23 +449,33 @@ func (state *model) paintLogFilterPanel(canvas *gfx.Canvas, width, y, height flo
 	}
 	components.PaintInput(canvas, fieldTheme, queryBounds, components.InputSnapshot{
 		ID: logFilterQueryID, Label: state.tr("Filter lines", "过滤日志行"),
-		Placeholder: state.tr("Filter pattern or regex...", "输入关键词或正则过滤行…"),
+		Placeholder: state.tr("Include pattern or regex…", "包含关键词或正则…"),
 		Value:       lf.query.String(), PlatformEditing: canvas.Focused() == logFilterQueryID,
 	})
+	if showExcludeField {
+		exTheme := fieldTheme
+		exTheme.Background = palette.inputBackground
+		components.PaintInput(canvas, exTheme, excludeBounds, components.InputSnapshot{
+			ID: logFilterExcludeID, Label: state.tr("Exclude lines", "排除日志行"),
+			Placeholder: state.tr("Exclude…", "同时排除…"),
+			Value:       lf.excludeQuery.String(), PlatformEditing: canvas.Focused() == logFilterExcludeID,
+		})
+	}
 
 	if showPresets {
 		for i, preset := range logFilterPresets {
 			id := logFilterPresetScope.At(i)
 			bounds := presetRects[i]
 			bg, border, ink := palette.toolbar, palette.border, palette.text
-			if lf.regex && lf.query.String() == preset.pattern && !lf.invert {
+			if lf.levelMask&preset.bit != 0 {
 				bg, border, ink = palette.selectedRow, palette.accent, palette.accent
 			} else if canvas.Hovered() == id {
 				bg = palette.hover
 			}
 			canvas.RoundedBorder(bounds, 11, 1, border, bg)
 			canvas.LabelCenter(preset.label, bounds, gfx.TextStyle{Size: 10, Weight: gfx.WeightSemibold, Color: ink})
-			if hitButton(canvas, id, bounds, preset.label) {
+			canvas.HitWithOptions(id, bounds, preset.label, gfx.HitOptions{Role: gfx.RoleButton, Checked: lf.levelMask&preset.bit != 0, SkipFocus: true})
+			if canvas.Clicked(id) {
 				state.applyLogFilterPreset(i)
 			}
 		}
@@ -439,19 +496,19 @@ func (state *model) paintLogFilterPanel(canvas *gfx.Canvas, width, y, height flo
 
 	if paintFilterToggle(logFilterInvertID, invertBounds, invertLabel, state.tr("Toggle include or exclude mode", "切换仅匹配或排除模式"), lf.invert) {
 		lf.invert = !lf.invert
-		if lf.query.String() != "" {
+		if lf.query.String() != "" || lf.levelMask != 0 || lf.excludeQuery.String() != "" {
 			state.runLogFilter()
 		}
 	}
 	if paintFilterToggle(logFilterCaseID, caseBounds, "Aa", state.preferenceText("Match case"), lf.matchCase) {
 		lf.matchCase = !lf.matchCase
-		if lf.query.String() != "" {
+		if lf.query.String() != "" || lf.levelMask != 0 || lf.excludeQuery.String() != "" {
 			state.runLogFilter()
 		}
 	}
 	if paintFilterToggle(logFilterRegexID, regexBounds, ".*", state.preferenceText("Regular expression"), lf.regex) {
 		lf.regex = !lf.regex
-		if lf.query.String() != "" {
+		if lf.query.String() != "" || lf.levelMask != 0 || lf.excludeQuery.String() != "" {
 			state.runLogFilter()
 		}
 	}
@@ -521,7 +578,50 @@ func (state *model) paintLogFilterPanel(canvas *gfx.Canvas, width, y, height flo
 			statusText += state.tr(" (capped at 5000)", "（已达 5000 行上限）")
 		}
 	}
-	smallLabel(canvas, canvas.FitLine(statusText, 11, gfx.WeightRegular, width-20), gfx.Rect{X: 10, Y: statusY, Width: width - 20, Height: 20}, statusColor, 11)
+	ruleRight := width - 8
+	var ruleSetBtnBounds gfx.Rect
+	if width >= 460 {
+		rsLabel := state.tr("Rule Sets ▾", "规则集 ▾")
+		rsW := max(float32(72), canvas.TextWidth(rsLabel, 10.5)+16)
+		ruleSetBtnBounds = gfx.Rect{X: ruleRight - rsW, Y: statusY + 1, Width: rsW, Height: 19}
+		ruleRight = ruleSetBtnBounds.X - 6
+		rsBg, rsBorder, rsInk := palette.toolbar, palette.border, palette.text
+		if lf.ruleSetMenuOpen {
+			rsBg, rsBorder, rsInk = palette.selectedRow, palette.accent, palette.accent
+		} else if canvas.Hovered() == logFilterRuleSetBtnID {
+			rsBg = palette.hover
+		}
+		canvas.RoundedBorder(ruleSetBtnBounds, 4, 1, rsBorder, rsBg)
+		canvas.LabelCenter(canvas.FitLine(rsLabel, 10.5, gfx.WeightMedium, ruleSetBtnBounds.Width-6), ruleSetBtnBounds, gfx.TextStyle{Size: 10.5, Weight: gfx.WeightMedium, Color: rsInk})
+		canvas.HitWithOptions(logFilterRuleSetBtnID, ruleSetBtnBounds, state.tr("Apply or manage log filter rule sets", "选择、导入或导出日志过滤规则集"), gfx.HitOptions{Role: gfx.RoleButton, Expanded: lf.ruleSetMenuOpen, SkipFocus: true})
+		if canvas.Clicked(logFilterRuleSetBtnID) {
+			lf.ruleSetMenuOpen = !lf.ruleSetMenuOpen
+		}
+
+		canSaveRule := strings.TrimSpace(lf.query.String()) != "" || (lf.excludeQuery != nil && strings.TrimSpace(lf.excludeQuery.String()) != "") || lf.levelMask != 0
+		saveLabel := state.tr("Save Rule", "存为规则")
+		saveW := max(float32(62), canvas.TextWidth(saveLabel, 10.5)+14)
+		saveBounds := gfx.Rect{X: ruleRight - saveW, Y: statusY + 1, Width: saveW, Height: 19}
+		ruleRight = saveBounds.X - 8
+		svBg, svBorder, svInk := palette.toolbar, palette.border, palette.muted
+		if canSaveRule {
+			svInk = palette.text
+			if canvas.Hovered() == ruleSetSaveID {
+				svBg, svBorder = palette.hover, palette.accent
+			}
+		}
+		canvas.RoundedBorder(saveBounds, 4, 1, svBorder, svBg)
+		canvas.LabelCenter(canvas.FitLine(saveLabel, 10.5, gfx.WeightRegular, saveBounds.Width-6), saveBounds, gfx.TextStyle{Size: 10.5, Color: svInk})
+		canvas.HitWithOptions(ruleSetSaveID, saveBounds, state.tr("Save current filter as rule set", "保存当前过滤条件为规则集"), gfx.HitOptions{Role: gfx.RoleButton, Disabled: !canSaveRule, SkipFocus: true})
+		if canSaveRule && canvas.Clicked(ruleSetSaveID) {
+			state.saveCurrentLogRuleSet("")
+		}
+	}
+	statusW := max(40, ruleRight-10)
+	smallLabel(canvas, canvas.FitLine(statusText, 11, gfx.WeightRegular, statusW), gfx.Rect{X: 10, Y: statusY, Width: statusW, Height: 20}, statusColor, 11)
+	if lf.ruleSetMenuOpen && ruleSetBtnBounds.Width > 0 {
+		state.paintLogRuleSetPopup(canvas, width, ruleSetBtnBounds)
+	}
 
 	listY := y + 58
 	listH := max(22, height-62)
@@ -529,13 +629,36 @@ func (state *model) paintLogFilterPanel(canvas *gfx.Canvas, width, y, height flo
 	if lf.selected >= 0 && lf.selected < len(lf.result.Matches) {
 		inspectLine = lf.result.Matches[lf.selected].Text
 	} else if doc := lf.doc; doc != nil && doc.Editor != nil && doc.LargeFile() == nil {
-		curLine, _ := doc.Position()
-		lines := strings.Split(doc.Editor.String(), "\n")
-		if curLine >= 1 && curLine <= len(lines) {
-			inspectLine = lines[curLine-1]
+		raw := state.cachedDocText(doc)
+		caretByte := doc.Editor.ByteOffset(doc.Editor.Caret())
+		if caretByte < 0 {
+			caretByte = 0
+		} else if caretByte > len(raw) {
+			caretByte = len(raw)
+		}
+		lineStart := strings.LastIndexByte(raw[:caretByte], '\n') + 1
+		lineEnd := len(raw)
+		if nl := strings.IndexByte(raw[caretByte:], '\n'); nl >= 0 {
+			lineEnd = caretByte + nl
+		}
+		inspectLine = strings.TrimSuffix(raw[lineStart:lineEnd], "\r")
+	}
+	var jsonFields []logfilter.JSONField
+	var prettyJSON string
+	var hasJSON bool
+	const maxInspectJSONBytes = 256 << 10
+	if len(inspectLine) <= maxInspectJSONBytes {
+		if lf.inspectCacheValid && lf.inspectCacheLine == inspectLine {
+			jsonFields, prettyJSON, hasJSON = lf.inspectFields, lf.inspectPretty, lf.inspectHasJSON
+		} else {
+			jsonFields, prettyJSON, hasJSON = logfilter.ParseJSONLine(inspectLine)
+			lf.inspectCacheValid = true
+			lf.inspectCacheLine = inspectLine
+			lf.inspectFields = jsonFields
+			lf.inspectPretty = prettyJSON
+			lf.inspectHasJSON = hasJSON
 		}
 	}
-	jsonFields, prettyJSON, hasJSON := logfilter.ParseJSONLine(inspectLine)
 	listWidth := width
 	var drawerBounds gfx.Rect
 	if hasJSON && width >= 560 && listH >= 64 {
@@ -603,17 +726,89 @@ func (state *model) paintLogFilterPanel(canvas *gfx.Canvas, width, y, height flo
 			state.invalidator.Invalidate()
 		}
 		canvas.Fill(gfx.Rect{X: drawerBounds.X + 8, Y: drawerBounds.Y + 30, Width: drawerBounds.Width - 16, Height: 1}, surface.divider)
-		fy := drawerBounds.Y + 34
-		maxRows := int((drawerBounds.Height - 38) / 18)
-		for idx, f := range jsonFields {
-			if idx >= maxRows {
-				break
-			}
-			keyW := min(drawerBounds.Width*0.38, canvas.TextWidth(f.Key, 10.5)+10)
-			canvas.Label(canvas.FitLine(f.Key, 10.5, gfx.WeightMedium, keyW), gfx.Rect{X: drawerBounds.X + 10, Y: fy, Width: keyW, Height: 18}, gfx.TextStyle{Size: 10.5, Weight: gfx.WeightMedium, Color: palette.accent, Mono: true})
-			valW := max(20, drawerBounds.Width-24-keyW)
-			canvas.Label(canvas.FitLine(f.Value, 10.5, gfx.WeightRegular, valW), gfx.Rect{X: drawerBounds.X + 14 + keyW, Y: fy, Width: valW, Height: 18}, gfx.TextStyle{Size: 10.5, Color: palette.text, Mono: true})
-			fy += 18
+		bodyRect := gfx.Rect{X: drawerBounds.X + 2, Y: drawerBounds.Y + 32, Width: drawerBounds.Width - 4, Height: max(18, drawerBounds.Height-34)}
+		canvas.HitWithOptions(logJSONPanelID, bodyRect, state.tr("JSON Inspector fields", "JSON 字段列表"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
+		rowH := float32(20)
+		lf.jsonFieldCount = len(jsonFields)
+		lf.jsonVisible = max(1, int(bodyRect.Height/rowH))
+		lf.jsonScroll = min(max(0, lf.jsonScroll), max(0, len(jsonFields)-lf.jsonVisible))
+		if lf.jsonSelectedField >= len(jsonFields) {
+			lf.jsonSelectedField = -1
 		}
+		canvas.Clip(bodyRect)
+		fy := bodyRect.Y + 2
+		for rIdx := 0; rIdx < lf.jsonVisible && lf.jsonScroll+rIdx < len(jsonFields); rIdx++ {
+			idx := lf.jsonScroll + rIdx
+			f := jsonFields[idx]
+			fid := logJSONFieldScope.At(idx)
+			rowRect := gfx.Rect{X: drawerBounds.X + 6, Y: fy, Width: drawerBounds.Width - 12, Height: rowH}
+			selected := lf.jsonSelectedField == idx
+			if selected {
+				canvas.Rounded(rowRect, 4, palette.selectedRow)
+			} else if canvas.Hovered() == fid {
+				canvas.Rounded(rowRect, 4, palette.hover)
+			}
+			keyW := min(drawerBounds.Width*0.34, canvas.TextWidth(f.Key, 10.5)+10)
+			canvas.Label(canvas.FitLine(f.Key, 10.5, gfx.WeightMedium, keyW), gfx.Rect{X: rowRect.X + 4, Y: fy, Width: keyW, Height: rowH}, gfx.TextStyle{Size: 10.5, Weight: gfx.WeightMedium, Color: palette.accent, Mono: true})
+			rightLimit := rowRect.X + rowRect.Width - 4
+			if selected && rowRect.Width >= 200 {
+				// Inline quick action pills: Filter / Highlight / Copy
+				pillBtn := func(id gfx.ID, label string) bool {
+					pw := canvas.TextWidthWeight(label, 9.5, gfx.WeightMedium) + 10
+					pr := gfx.Rect{X: rightLimit - pw, Y: fy + 2, Width: pw, Height: rowH - 4}
+					rightLimit = pr.X - 3
+					pbg := surface.btnBg
+					if canvas.Hovered() == id {
+						pbg = surface.accentSoft
+					}
+					canvas.RoundedBorder(pr, 4, 1, surface.border, pbg)
+					canvas.LabelCenter(label, pr, gfx.TextStyle{Size: 9.5, Weight: gfx.WeightMedium, Color: palette.accent})
+					return hitButton(canvas, id, pr, label+" "+f.Key)
+				}
+				valToken := strings.Trim(f.Value, `"`)
+				if pillBtn(logJSONCopyValID, state.tr("Copy", "复制")) {
+					_ = app.SetClipboardText(valToken)
+					msg := fmt.Sprintf(state.tr("Copied %s", "已复制字段值 %s"), f.Key)
+					state.notice = msg
+					state.showToast(msg)
+				}
+				if pillBtn(logJSONHighlightID, state.tr("Mark", "高亮")) && valToken != "" {
+					if targetDoc := state.space.Current(); targetDoc != nil {
+						if targetDoc.LargeFile() != nil {
+							if state.largeStyledTokens == nil {
+								state.largeStyledTokens = make(map[*document.Document][tokenStyleCount]string)
+							}
+							arr := state.largeStyledTokens[targetDoc]
+							arr[state.nextAutoTokenStyle%tokenStyleCount] = valToken
+							state.largeStyledTokens[targetDoc] = arr
+						} else {
+							state.styleTokenText(targetDoc, state.nextAutoTokenStyle%tokenStyleCount, valToken)
+						}
+						state.nextAutoTokenStyle = (state.nextAutoTokenStyle + 1) % tokenStyleCount
+						state.invalidator.Invalidate()
+					}
+				}
+				if pillBtn(logJSONFilterID, state.tr("Filter", "过滤")) && valToken != "" {
+					lf.regex = false
+					lf.invert = false
+					setSearchFieldText(lf.query, valToken)
+					state.runLogFilter()
+				}
+			}
+			valX := rowRect.X + 8 + keyW
+			valW := max(16, rightLimit-valX)
+			canvas.Label(canvas.FitLine(f.Value, 10.5, gfx.WeightRegular, valW), gfx.Rect{X: valX, Y: fy, Width: valW, Height: rowH}, gfx.TextStyle{Size: 10.5, Color: palette.text, Mono: true})
+			hitW := max(20, rightLimit-rowRect.X)
+			canvas.HitWithOptions(fid, gfx.Rect{X: rowRect.X, Y: rowRect.Y, Width: hitW, Height: rowRect.Height}, f.Key+": "+f.Value, gfx.HitOptions{Role: gfx.RoleButton, Selected: selected, SkipFocus: true})
+			if canvas.Clicked(fid) {
+				if lf.jsonSelectedField == idx {
+					lf.jsonSelectedField = -1
+				} else {
+					lf.jsonSelectedField = idx
+				}
+			}
+			fy += rowH
+		}
+		canvas.Unclip()
 	}
 }

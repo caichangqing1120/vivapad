@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	"vivapad/internal/crashguard"
 	"vivapad/internal/document"
 	"vivapad/internal/syntax"
@@ -34,20 +35,30 @@ type docTextCacheEntry struct {
 	value    string
 }
 
-const asyncFoldDebounce = 120 * time.Millisecond
+const (
+	asyncFoldDebounce = 120 * time.Millisecond
+	asyncFoldMaxBytes = 8 << 20
+)
 
 type asyncFoldEntry struct {
-	mu       sync.Mutex
-	doneRev  uint64
-	doneMode string
-	hasDone  bool
-	wantRev  uint64
-	wantMode string
-	wantText string
-	hasWant  bool
-	running  bool
-	closed   bool
-	regions  []syntax.FoldRegion
+	mu             sync.Mutex
+	doneRev        uint64
+	doneMode       string
+	hasDone        bool
+	intersectRev   uint64
+	intersectCount int
+	wantRev        uint64
+	wantMode       string
+	wantText       string
+	hasWant        bool
+	running        bool
+	closed         bool
+	regions        []syntax.FoldRegion
+	foldEditor     *text.Editor
+	foldCursor     uint64
+	foldPrevLen    int
+	foldPrevMode   string
+	foldTracked    bool
 }
 
 // cachedDocText returns doc.Editor.String() cached by doc.Editor.TrackEdits()
@@ -83,6 +94,22 @@ func (state *model) dropDocPerfCaches(doc *document.Document) {
 }
 
 func (state *model) asyncFoldRegions(doc *document.Document, mode, value string) []syntax.FoldRegion {
+	if doc == nil || doc.Editor == nil {
+		return nil
+	}
+	if len(value) > asyncFoldMaxBytes {
+		if entry := state.asyncFoldCache[doc]; entry != nil {
+			entry.mu.Lock()
+			entry.wantText = ""
+			entry.hasWant = false
+			entry.regions = nil
+			entry.hasDone = false
+			entry.foldTracked = false
+			entry.mu.Unlock()
+		}
+		delete(state.folded, doc)
+		return nil
+	}
 	rev := doc.Editor.TrackEdits()
 	if state.asyncFoldCache == nil {
 		state.asyncFoldCache = make(map[*document.Document]*asyncFoldEntry)
@@ -93,12 +120,59 @@ func (state *model) asyncFoldRegions(doc *document.Document, mode, value string)
 		state.asyncFoldCache[doc] = entry
 	}
 	entry.mu.Lock()
+	existing := entry.regions
+	if doc != nil && doc.Editor != nil {
+		if len(state.folded[doc]) > 0 {
+			if entry.foldTracked && entry.foldEditor == doc.Editor && entry.foldPrevMode == mode {
+				edits, next, complete := doc.Editor.LineEditsSince(entry.foldCursor, nil)
+				entry.foldCursor = next
+				if len(edits) > 0 || !complete {
+					migrated := migrateFoldedHeaders(state.folded[doc], existing, edits, complete, entry.foldPrevLen)
+					if len(migrated) == 0 {
+						delete(state.folded, doc)
+						entry.foldTracked = false
+					} else {
+						state.folded[doc] = migrated
+					}
+				}
+				entry.foldPrevLen = len(value)
+			} else {
+				if entry.foldTracked && entry.foldPrevMode != mode {
+					delete(state.folded, doc)
+					entry.foldTracked = false
+				}
+				if len(state.folded[doc]) > 0 {
+					entry.foldEditor = doc.Editor
+					entry.foldCursor = doc.Editor.TrackLineEdits()
+					entry.foldPrevLen = len(value)
+					entry.foldPrevMode = mode
+					entry.foldTracked = true
+				}
+			}
+		} else {
+			entry.foldTracked = false
+			entry.foldPrevMode = mode
+		}
+	}
 	if entry.hasDone && entry.doneRev == rev && entry.doneMode == mode {
 		regions := entry.regions
+		foldedCount := len(state.folded[doc])
+		needIntersect := foldedCount > 0 && (entry.intersectRev != rev || entry.intersectCount != foldedCount)
+		entry.intersectRev = rev
 		entry.mu.Unlock()
+		if needIntersect {
+			kept := intersectFoldedWithRegions(state.folded[doc], regions)
+			if len(kept) == 0 {
+				delete(state.folded, doc)
+			} else {
+				state.folded[doc] = kept
+			}
+			entry.mu.Lock()
+			entry.intersectCount = len(state.folded[doc])
+			entry.mu.Unlock()
+		}
 		return regions
 	}
-	existing := entry.regions
 	if !entry.hasWant || entry.wantRev != rev || entry.wantMode != mode {
 		entry.wantRev = rev
 		entry.wantMode = mode
@@ -140,16 +214,22 @@ func (state *model) asyncFoldRegions(doc *document.Document, mode, value string)
 					entry.mu.Unlock()
 					return
 				}
-				entry.regions = computed
-				entry.doneRev = targetRev
-				entry.doneMode = targetMode
-				entry.hasDone = true
-				more := entry.hasWant && (entry.wantRev != entry.doneRev || entry.wantMode != entry.doneMode)
+				stale := entry.hasWant && (entry.wantRev != targetRev || entry.wantMode != targetMode)
+				if !stale {
+					entry.regions = computed
+					entry.doneRev = targetRev
+					entry.doneMode = targetMode
+					entry.hasDone = true
+					entry.intersectCount = -1
+				}
+				more := entry.hasWant && (entry.wantRev != targetRev || entry.wantMode != targetMode)
 				if !more {
 					entry.running = false
 				}
 				entry.mu.Unlock()
-				inv.Invalidate()
+				if !stale {
+					inv.Invalidate()
+				}
 				if !more {
 					return
 				}

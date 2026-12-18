@@ -62,7 +62,9 @@ type Document struct {
 	lineCountValid  bool
 	lineCountEditor *text.Editor
 	lineCountRev    uint64
+	lineCountCursor uint64
 	lineCountVal    int
+	lineCountBuf    []text.LineEdit
 
 	posCacheValid  bool
 	posCacheEditor *text.Editor
@@ -104,12 +106,18 @@ func New(name string) *Document {
 // bindChangeHistory once the editor can no longer be replaced.
 func newDocument(name string, editor *text.Editor) *Document {
 	doc := &Document{Name: name, Editor: editor, newline: "\n", savedNewline: "\n"}
-	labels := bytes.Repeat([]byte{'L'}, strings.Count(editor.String(), "\n"))
+	lfCount := strings.Count(editor.String(), "\n")
+	labels := bytes.Repeat([]byte{'L'}, lfCount)
 	if editor.TrackLFLabels(labels, 'L', mapLFLineEndings) {
 		doc.eolEditor = editor
 	}
 	editor.SetSavePoint()
-	editor.TrackLineEdits()
+	cursor := editor.TrackLineEdits()
+	doc.lineCountValid = true
+	doc.lineCountEditor = editor
+	doc.lineCountRev = cursor
+	doc.lineCountCursor = cursor
+	doc.lineCountVal = lfCount + 1
 	return doc
 }
 
@@ -343,13 +351,13 @@ func (doc *Document) NewlineLabel() string {
 }
 
 func (doc *Document) Save(path string) error {
-	return doc.saveWithPermission(path, writeAtomic, nil)
+	return doc.saveWithPermission(path, nil, nil)
 }
 
 // SaveWithPermission retries an existing document through the OS authorization
 // flow only when its ordinary atomic write was denied.
 func (doc *Document) SaveWithPermission(path string, authorize func(string, []byte, []byte) error) error {
-	return doc.saveWithPermission(path, writeAtomic, authorize)
+	return doc.saveWithPermission(path, nil, authorize)
 }
 
 func (doc *Document) saveWithPermission(path string, write func(string, []byte) error, authorize func(string, []byte, []byte) error) error {
@@ -390,7 +398,25 @@ func (doc *Document) saveWithPermission(path string, write func(string, []byte) 
 	if err != nil {
 		return err
 	}
-	if err := write(absolute, data); err != nil {
+	commitWrite := func(target string, payload []byte) error {
+		if sameSource && write == nil {
+			return writeAtomicChecked(target, payload, func() error {
+				matches, checkErr := doc.diskMatchesSaved(target)
+				if checkErr != nil {
+					return checkErr
+				}
+				if !matches {
+					return fmt.Errorf("%s changed on disk; use Save As", doc.Name)
+				}
+				return nil
+			})
+		}
+		if write != nil {
+			return write(target, payload)
+		}
+		return writeAtomic(target, payload)
+	}
+	if err := commitWrite(absolute, data); err != nil {
 		if authorize == nil || !sameSource || !errors.Is(err, os.ErrPermission) {
 			return err
 		}
@@ -638,7 +664,11 @@ func (doc *Document) encodeForSave(value string) ([]byte, error) {
 	return encodeText(physical, doc.encoding)
 }
 
-func writeAtomic(path string, data []byte) (err error) {
+func writeAtomic(path string, data []byte) error {
+	return writeAtomicChecked(path, data, nil)
+}
+
+func writeAtomicChecked(path string, data []byte, preCommit func() error) (err error) {
 	mode := os.FileMode(0644)
 	if info, statErr := os.Stat(path); statErr == nil {
 		mode = info.Mode().Perm()
@@ -667,6 +697,11 @@ func writeAtomic(path string, data []byte) (err error) {
 	}
 	if err = file.Close(); err != nil {
 		return err
+	}
+	if preCommit != nil {
+		if err = preCommit(); err != nil {
+			return err
+		}
 	}
 	return os.Rename(file.Name(), path)
 }
@@ -733,13 +768,30 @@ func (doc *Document) LineCount() int {
 		return doc.LargeLineCount()
 	}
 	rev := doc.Editor.TrackEdits()
-	if doc.lineCountValid && doc.lineCountEditor == doc.Editor && doc.lineCountRev == rev {
-		return doc.lineCountVal
+	if doc.lineCountValid && doc.lineCountEditor == doc.Editor {
+		if doc.lineCountRev == rev {
+			return doc.lineCountVal
+		}
+		edits, next, complete := doc.Editor.LineEditsSince(doc.lineCountCursor, doc.lineCountBuf[:0])
+		doc.lineCountBuf = edits[:0]
+		if complete {
+			for _, edit := range edits {
+				doc.lineCountVal += edit.InsertedLines - edit.RemovedLines
+			}
+			if doc.lineCountVal < 1 {
+				doc.lineCountVal = 1
+			}
+			doc.lineCountCursor = next
+			doc.lineCountRev = rev
+			return doc.lineCountVal
+		}
 	}
+	cursor := doc.Editor.TrackLineEdits()
 	count := strings.Count(doc.Editor.String(), "\n") + 1
 	doc.lineCountValid = true
 	doc.lineCountEditor = doc.Editor
 	doc.lineCountRev = rev
+	doc.lineCountCursor = cursor
 	doc.lineCountVal = count
 	return count
 }

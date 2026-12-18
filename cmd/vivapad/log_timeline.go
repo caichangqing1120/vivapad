@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,6 +35,7 @@ var (
 
 type logTimelineCacheEntry struct {
 	rev      uint64
+	baseRev  uint64
 	size     int64
 	timeline logfilter.Timeline
 }
@@ -60,14 +63,15 @@ func (state *model) logTimelineFor(doc *document.Document) (logfilter.Timeline, 
 	if doc == nil {
 		return logfilter.Timeline{}, false
 	}
-	if lf := doc.LargeFile(); lf != nil {
-		prog := lf.Progress()
-		if s := state.docSession(doc); s != nil && s.hasLogTimeline && s.logTimeline.rev == prog.Revision && s.logTimeline.size == prog.Size {
+	if doc.LargeFile() != nil {
+		snap := captureDocumentSnapshot(doc)
+		if s := state.docSession(doc); s != nil && s.hasLogTimeline &&
+			s.logTimeline.rev == snap.revision && s.logTimeline.baseRev == snap.baseRevision && s.logTimeline.size == snap.size {
 			return s.logTimeline.timeline, true
 		}
-		tl := logfilter.BuildTimelineReaderAt(lf, prog.Size, 48)
+		tl := logfilter.BuildTimelineReaderAt(snap.reader(), snap.size, 48)
 		s := state.ensureDocSession(doc)
-		s.logTimeline = logTimelineCacheEntry{rev: prog.Revision, size: prog.Size, timeline: tl}
+		s.logTimeline = logTimelineCacheEntry{rev: snap.revision, baseRev: snap.baseRevision, size: snap.size, timeline: tl}
 		s.hasLogTimeline = true
 		return tl, true
 	}
@@ -135,7 +139,7 @@ func (state *model) paintLogTimeline(canvas *gfx.Canvas, bounds gfx.Rect, doc *d
 	canvas.Fill(gfx.Rect{X: bounds.X + 4, Y: metaY, Width: bounds.Width - 8, Height: 1}, palette.chromeLine)
 	metaY += 4
 
-	plotH := bounds.Y + bounds.Height - metaY - 22
+	plotH := bounds.Y + bounds.Height - metaY - 34
 	if plotH < 24 || len(tl.Buckets) == 0 {
 		return
 	}
@@ -210,7 +214,7 @@ func (state *model) paintLogTimeline(canvas *gfx.Canvas, bounds gfx.Rect, doc *d
 	}
 
 	// Footer readout for active drag brush, hovered bucket, or total errors.
-	footerY := bounds.Y + bounds.Height - 19
+	footerY := bounds.Y + bounds.Height - 31
 	footerText := ""
 	footerCol := palette.muted
 	if brushActive && brushLo >= 0 && brushHi < len(tl.Buckets) {
@@ -237,8 +241,12 @@ func (state *model) paintLogTimeline(canvas *gfx.Canvas, bounds gfx.Rect, doc *d
 		footerText = fmt.Sprintf("ERR %d · WARN %d", totE, totW)
 	}
 	canvas.Label(canvas.FitLine(footerText, 9.5, gfx.WeightMedium, bounds.Width-12),
-		gfx.Rect{X: bounds.X + 6, Y: footerY, Width: bounds.Width - 12, Height: 16},
+		gfx.Rect{X: bounds.X + 6, Y: footerY, Width: bounds.Width - 12, Height: 14},
 		gfx.TextStyle{Size: 9.5, Mono: true, Color: footerCol})
+	brushHint := state.tr("Drag to slice window", "拖拽框选时间段截取")
+	canvas.Label(canvas.FitLine(brushHint, 8.5, gfx.WeightRegular, bounds.Width-12),
+		gfx.Rect{X: bounds.X + 6, Y: footerY + 14, Width: bounds.Width - 12, Height: 13},
+		gfx.TextStyle{Size: 8.5, Color: palette.muted})
 }
 
 func (state *model) handleTimelineBrushPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
@@ -312,26 +320,17 @@ func (state *model) sliceTimelineBucketRange(doc *document.Document, lo, hi int)
 			MaxLines:  logfilter.DefaultSliceMaxLines,
 			MaxBytes:  logfilter.DefaultSliceMaxBytes,
 		}
-		overlayReader := doc.Overlay()
-		largeReader := doc.LargeFile()
-		largeSize := doc.LargeContentLen()
-		inMemText := ""
-		if largeReader == nil && doc.Editor != nil {
-			inMemText = state.cachedDocText(doc)
-		}
+		snap := captureDocumentSnapshot(doc)
 		ctx, cancel := context.WithCancel(context.Background())
 		job := &timeSliceJob{doc: doc, cancel: cancel, reply: make(chan timeSliceReply, 1)}
 		ui.job = job
 		wake := state.invalidator.Invalidate
 		crashguard.Go(func() {
 			var reply timeSliceReply
-			switch {
-			case overlayReader != nil:
-				reply.result, reply.err = logfilter.SliceTimeWindowReadAt(ctx, overlayReader, overlayReader.Len(), opts)
-			case largeReader != nil:
-				reply.result, reply.err = logfilter.SliceTimeWindowReadAt(ctx, largeReader, largeSize, opts)
-			default:
-				reply.result, reply.err = logfilter.SliceTimeWindow(ctx, strings.NewReader(inMemText), opts)
+			if snap.file != nil {
+				reply.result, reply.err = logfilter.SliceTimeWindowReadAt(ctx, snap.reader(), snap.size, opts)
+			} else {
+				reply.result, reply.err = logfilter.SliceTimeWindow(ctx, strings.NewReader(snap.value), opts)
 			}
 			job.reply <- reply
 			wake()
@@ -340,11 +339,13 @@ func (state *model) sliceTimelineBucketRange(doc *document.Document, lo, hi int)
 		return
 	}
 
-	// Fallback for un-timestamped logs: slice byte range across [lo .. hi].
+	// Fallback for un-timestamped logs: slice byte range across [lo .. hi] with
+	// UTF-8 and line-boundary trimming, reading through Overlay-aware documentSnapshot.
 	startOff := max(int64(0), b0.StartOffset)
 	var endOff int64
-	if lf := doc.LargeFile(); lf != nil {
-		total := doc.LargeContentLen()
+	if doc.LargeFile() != nil {
+		snap := captureDocumentSnapshot(doc)
+		total := snap.size
 		endOff = total
 		if hi+1 < len(tl.Buckets) {
 			endOff = min(total, tl.Buckets[hi+1].StartOffset)
@@ -354,16 +355,21 @@ func (state *model) sliceTimelineBucketRange(doc *document.Document, lo, hi int)
 			return
 		}
 		buf := make([]byte, span)
-		n, _ := lf.ReadAt(buf, startOff)
+		n, err := snap.reader().ReadAt(buf, startOff)
+		if err != nil && !errors.Is(err, io.EOF) {
+			state.notice = state.tr("Log slice failed: ", "日志截取失败：") + err.Error()
+			return
+		}
 		if n <= 0 {
 			return
 		}
-		state.openSlicedLogText(doc, string(buf[:n]))
+		state.openSlicedLogText(doc, trimLogSliceBoundaries(string(buf[:n]), startOff > 0, startOff+int64(n) < total))
 		return
 	}
 	if doc.Editor != nil {
 		raw := state.cachedDocText(doc)
-		endOff = int64(len(raw))
+		total := int64(len(raw))
+		endOff = total
 		if hi+1 < len(tl.Buckets) {
 			endOff = min(endOff, tl.Buckets[hi+1].StartOffset)
 		}
@@ -371,8 +377,33 @@ func (state *model) sliceTimelineBucketRange(doc *document.Document, lo, hi int)
 			return
 		}
 		span := min(endOff-startOff, int64(logfilter.DefaultSliceMaxBytes))
-		state.openSlicedLogText(doc, raw[startOff:startOff+span])
+		state.openSlicedLogText(doc, trimLogSliceBoundaries(raw[startOff:startOff+span], startOff > 0, startOff+span < total))
 	}
+}
+
+func trimLogSliceBoundaries(s string, trimHead, trimTail bool) string {
+	if s == "" {
+		return ""
+	}
+	if trimHead {
+		if nl := strings.IndexByte(s, '\n'); nl >= 0 && nl+1 < len(s) {
+			s = s[nl+1:]
+		} else {
+			for len(s) > 0 && !utf8.ValidString(s[:min(len(s), 4)]) {
+				s = s[1:]
+			}
+		}
+	}
+	if trimTail {
+		if nl := strings.LastIndexByte(s, '\n'); nl > 0 {
+			s = s[:nl+1]
+		} else {
+			for len(s) > 0 && !utf8.ValidString(s[max(0, len(s)-4):]) {
+				s = s[:len(s)-1]
+			}
+		}
+	}
+	return s
 }
 
 func (state *model) openSlicedLogText(srcDoc *document.Document, textBody string) {
@@ -467,16 +498,33 @@ func (state *model) applyLogRuleSet(rs logfilter.RuleSet) {
 	lf := state.ensureLogFilter()
 	lf.open = true
 	state.activeBottomDock = "logfilter"
-	pattern := rs.Include
+	lf.levelMask = rs.LevelMask
 	lf.invert = false
-	if pattern == "" && rs.Exclude != "" {
-		pattern = rs.Exclude
-		lf.invert = true
-	}
 	lf.regex = rs.Regex
 	lf.matchCase = rs.MatchCase
 	lf.query.SetSelection(text.Range{Start: 0, End: lf.query.RuneCount()})
-	lf.query.Insert(pattern)
+	lf.query.Insert(rs.Include)
+	if lf.excludeQuery != nil {
+		lf.excludeQuery.SetSelection(text.Range{Start: 0, End: lf.excludeQuery.RuneCount()})
+		lf.excludeQuery.Insert(rs.Exclude)
+	}
+	if rs.Invert && rs.Include != "" {
+		lf.query.SetSelection(text.Range{Start: 0, End: lf.query.RuneCount()})
+		lf.query.Insert(rs.Include)
+		if lf.excludeQuery != nil {
+			lf.excludeQuery.SetSelection(text.Range{Start: 0, End: lf.excludeQuery.RuneCount()})
+			lf.excludeQuery.Insert(rs.Exclude)
+		}
+		lf.invert = true
+	} else if rs.Include == "" && rs.Exclude != "" {
+		lf.query.SetSelection(text.Range{Start: 0, End: lf.query.RuneCount()})
+		lf.query.Insert(rs.Exclude)
+		if lf.excludeQuery != nil {
+			lf.excludeQuery.SetSelection(text.Range{Start: 0, End: lf.excludeQuery.RuneCount()})
+			lf.excludeQuery.Insert("")
+		}
+		lf.invert = true
+	}
 	// Also apply highlight tokens onto the active document (up to tokenStyleCount).
 	doc := state.space.Current()
 	if doc != nil && len(rs.Highlights) > 0 {
@@ -532,20 +580,49 @@ func (state *model) styleTokenText(doc *document.Document, style int, token stri
 func (state *model) saveCurrentLogRuleSet(name string) {
 	lf := state.ensureLogFilter()
 	q := strings.TrimSpace(lf.query.String())
-	if q == "" {
+	ex := ""
+	if lf.excludeQuery != nil {
+		ex = strings.TrimSpace(lf.excludeQuery.String())
+	}
+	if q == "" && ex == "" && lf.levelMask == 0 {
 		return
 	}
 	if strings.TrimSpace(name) == "" {
 		name = q
+		if name == "" && ex != "" {
+			name = "NOT " + ex
+		}
+		if name == "" && lf.levelMask != 0 {
+			var lvls []string
+			if lf.levelMask&logfilter.LevelBitError != 0 {
+				lvls = append(lvls, "ERROR")
+			}
+			if lf.levelMask&logfilter.LevelBitWarn != 0 {
+				lvls = append(lvls, "WARN")
+			}
+			if lf.levelMask&logfilter.LevelBitInfo != 0 {
+				lvls = append(lvls, "INFO")
+			}
+			if lf.levelMask&logfilter.LevelBitDebug != 0 {
+				lvls = append(lvls, "DEBUG")
+			}
+			name = strings.Join(lvls, "+")
+		}
 		if len(name) > 22 {
 			name = name[:22]
 		}
 	}
-	rs := logfilter.RuleSet{Name: name, Regex: lf.regex, MatchCase: lf.matchCase}
+	rs := logfilter.RuleSet{Name: name, Regex: lf.regex, MatchCase: lf.matchCase, LevelMask: lf.levelMask, Invert: lf.invert}
 	if lf.invert {
-		rs.Exclude = q
+		if ex != "" {
+			rs.Include = q
+			rs.Exclude = ex
+		} else {
+			rs.Exclude = q
+		}
 	} else {
 		rs.Include = q
+		rs.Exclude = ex
 	}
 	replaced := false
 	for i := range state.savedLogRuleSets {
@@ -559,7 +636,11 @@ func (state *model) saveCurrentLogRuleSet(name string) {
 		state.savedLogRuleSets = append(state.savedLogRuleSets, rs)
 	}
 	if p := state.logRuleSetsPath(); p != "" {
-		_ = logfilter.SaveRuleSets(p, state.savedLogRuleSets)
+		if err := logfilter.SaveRuleSets(p, state.savedLogRuleSets); err != nil {
+			state.notice = state.tr("Rule set not saved: ", "规则集保存失败：") + err.Error()
+			state.showToastKind(state.notice, toastError)
+			return
+		}
 	}
 	state.showToast(fmt.Sprintf(state.tr("Saved rule set: %s", "已保存规则集：%s"), rs.Name))
 }
@@ -570,13 +651,26 @@ func (state *model) exportLogRuleSetToFile(path string) error {
 		Name:      "VivaPad Filter",
 		Regex:     lf.regex,
 		MatchCase: lf.matchCase,
+		LevelMask: lf.levelMask,
+		Invert:    lf.invert,
+	}
+	q := strings.TrimSpace(lf.query.String())
+	ex := ""
+	if lf.excludeQuery != nil {
+		ex = strings.TrimSpace(lf.excludeQuery.String())
 	}
 	if lf.invert {
-		rs.Exclude = strings.TrimSpace(lf.query.String())
+		if ex != "" {
+			rs.Include = q
+			rs.Exclude = ex
+		} else {
+			rs.Exclude = q
+		}
 	} else {
-		rs.Include = strings.TrimSpace(lf.query.String())
+		rs.Include = q
+		rs.Exclude = ex
 	}
-	if rs.Include == "" && rs.Exclude == "" && len(state.savedLogRuleSets) > 0 {
+	if rs.Include == "" && rs.Exclude == "" && rs.LevelMask == 0 && len(state.savedLogRuleSets) > 0 {
 		rs = state.savedLogRuleSets[len(state.savedLogRuleSets)-1]
 	}
 	data, err := logfilter.ExportRuleSetJSON(rs)
@@ -643,4 +737,80 @@ func (state *model) requestExportLogRuleSet() {
 		return
 	}
 	state.showToast(state.tr("Rule set exported — share directly in chat!", "规则集已导出，可直接发群里共享"))
+}
+
+func (state *model) paintLogRuleSetPopup(canvas *gfx.Canvas, viewportW float32, anchor gfx.Rect) {
+	lf := state.logFilter
+	if lf == nil || !lf.ruleSetMenuOpen {
+		return
+	}
+	sets := state.allLogRuleSets()
+	palette := state.palette()
+	const rowH = float32(25)
+	const maxVisible = 10
+	shown := min(len(sets), maxVisible)
+	panelW := min(float32(256), max(float32(180), viewportW-16))
+	panelH := float32(shown)*rowH + 1 + 2*rowH + 10
+	x := min(max(8, anchor.X+anchor.Width-panelW), max(8, viewportW-panelW-8))
+	y := max(float32(12), anchor.Y-panelH-4)
+	panel := gfx.Rect{X: x, Y: y, Width: panelW, Height: panelH}
+
+	canvas.SetEscapeTarget(logFilterRuleSetDismissID)
+	canvas.PushLayer(7)
+	canvas.HitWithOptions(logFilterRuleSetDismissID, gfx.Rect{Width: viewportW, Height: max(anchor.Y+anchor.Height+200, 1200)},
+		state.tr("Close rule sets menu", "关闭规则集菜单"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
+	canvas.PushLayer(8)
+	state.paintElevatedSurface(canvas, panel, 8)
+	curY := panel.Y + 4
+	chosen := -1
+	for i := range shown {
+		rs := sets[i]
+		row := gfx.Rect{X: panel.X + 4, Y: curY, Width: panel.Width - 8, Height: rowH}
+		id := ruleSetPillScope.At(i)
+		if canvas.Hovered() == id {
+			canvas.Rounded(row, 5, palette.hover)
+		}
+		smallLabel(canvas, canvas.FitLine(rs.Name, 11, gfx.WeightMedium, row.Width-16), gfx.Rect{X: row.X + 8, Y: row.Y, Width: row.Width - 16, Height: row.Height}, palette.text, 11)
+		canvas.HitWithOptions(id, row, rs.Name, gfx.HitOptions{Role: gfx.RoleMenuItem, SkipFocus: true, Hint: rs.Include})
+		if canvas.Clicked(id) {
+			chosen = i
+		}
+		curY += rowH
+	}
+	canvas.Fill(gfx.Rect{X: panel.X + 10, Y: curY + 1, Width: panel.Width - 20, Height: 1}, palette.chromeLine)
+	curY += 3
+
+	impRow := gfx.Rect{X: panel.X + 4, Y: curY, Width: panel.Width - 8, Height: rowH}
+	if canvas.Hovered() == ruleSetImportID {
+		canvas.Rounded(impRow, 5, palette.hover)
+	}
+	impLabel := state.tr("Import Rule Set (.json)…", "导入规则集（.json）…")
+	smallLabel(canvas, canvas.FitLine(impLabel, 11, gfx.WeightRegular, impRow.Width-16), gfx.Rect{X: impRow.X + 8, Y: impRow.Y, Width: impRow.Width - 16, Height: impRow.Height}, palette.accent, 11)
+	clickedImport := hitButton(canvas, ruleSetImportID, impRow, impLabel)
+	curY += rowH
+
+	expRow := gfx.Rect{X: panel.X + 4, Y: curY, Width: panel.Width - 8, Height: rowH}
+	if canvas.Hovered() == ruleSetExportID {
+		canvas.Rounded(expRow, 5, palette.hover)
+	}
+	expLabel := state.tr("Export Current Rule Set (.json)…", "导出当前规则集（.json）…")
+	smallLabel(canvas, canvas.FitLine(expLabel, 11, gfx.WeightRegular, expRow.Width-16), gfx.Rect{X: expRow.X + 8, Y: expRow.Y, Width: expRow.Width - 16, Height: expRow.Height}, palette.text, 11)
+	clickedExport := hitButton(canvas, ruleSetExportID, expRow, expLabel)
+
+	canvas.PopLayer()
+	canvas.PopLayer()
+
+	switch {
+	case chosen >= 0:
+		lf.ruleSetMenuOpen = false
+		state.applyLogRuleSet(sets[chosen])
+	case clickedImport:
+		lf.ruleSetMenuOpen = false
+		canvas.AfterPaint(state.requestImportLogRuleSet)
+	case clickedExport:
+		lf.ruleSetMenuOpen = false
+		canvas.AfterPaint(state.requestExportLogRuleSet)
+	case canvas.Clicked(logFilterRuleSetDismissID):
+		lf.ruleSetMenuOpen = false
+	}
 }

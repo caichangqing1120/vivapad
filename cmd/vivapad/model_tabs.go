@@ -5,8 +5,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/vivaui/viva/text"
 	"vivapad/internal/document"
 	"vivapad/internal/logfilter"
+	"vivapad/internal/pipeline"
 	"vivapad/internal/searchfiles"
 	"vivapad/internal/workspace"
 )
@@ -44,10 +46,54 @@ func (state *model) releaseDocument(doc *document.Document) {
 	}
 	if state.logFilter != nil && state.logFilter.doc == doc {
 		state.cancelLogFilterJob()
+		state.logFilter.doc = nil
+		state.logFilter.source = documentSnapshot{}
 		state.logFilter.result = logfilter.Result{}
+	}
+	if state.pipelineUI != nil && (state.pipelineUI.lastDoc == doc || (state.pipelineUI.fullJob != nil && state.pipelineUI.fullJob.doc == doc) || (state.pipelineUI.job != nil && state.pipelineUI.job.doc == doc)) {
+		state.cancelPipelineJob()
+		state.pipelineUI.lastDoc = nil
+		state.pipelineUI.lines = nil
+		state.pipelineUI.srcLines = nil
+		state.pipelineUI.diffRows = nil
+		state.pipelineUI.result = pipeline.Result{}
+	}
+	if state.searchEngineCache.doc == doc {
+		state.searchEngineCache = searchEngineCache{}
+	}
+	if state.liveSearchDoc == doc {
+		state.liveSearchDoc = nil
+		state.liveSearchMark = text.Span{}
+	}
+	if state.searchSelectionScope.doc == doc {
+		state.searchSelectionScope = searchSelectionBounds{}
+	}
+	if state.outlineCacheDoc == doc {
+		state.outlineCacheDoc = nil
+		state.outlineNodes = nil
+		state.outlineFlat = nil
+	}
+	if state.timeSliceUI != nil && state.timeSliceUI.doc == doc {
+		state.cancelTimeSliceJob()
+		state.timeSliceUI.doc = nil
+	}
+	if state.timelineBrush.doc == doc {
+		state.timelineBrush = timelineBrushState{}
+	}
+	if state.localHistoryUI != nil && state.localHistoryUI.doc == doc {
+		state.localHistoryUI.open = false
+		state.localHistoryUI.doc = nil
+		state.localHistoryUI.preview = ""
+		state.localHistoryUI.diffRows = nil
+	}
+	if state.comparison != nil && (state.comparison.docs[0] == doc || state.comparison.docs[1] == doc) {
+		state.clearComparison()
 	}
 	if state.largeCopy != nil && state.largeCopy.doc == doc {
 		state.cancelLargeCopy()
+	}
+	if state.largeExtract != nil && state.largeExtract.doc == doc {
+		state.cancelLargeExtract()
 	}
 	if err := state.removeOverlayJournal(doc); err != nil {
 		state.notice = err.Error()

@@ -1,13 +1,19 @@
 package main
 
 import (
+	"bufio"
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
+	"vivapad/internal/crashguard"
 	"vivapad/internal/document"
 	"vivapad/internal/pipeline"
 )
@@ -20,6 +26,9 @@ var (
 	pipelineApplyID     = tree.ID(page, "text-pipeline-apply")
 	pipelineNewTabID    = tree.ID(page, "text-pipeline-new-tab")
 	pipelineCopyID      = tree.ID(page, "text-pipeline-copy")
+	pipelineHelpBtnID   = tree.ID(page, "text-pipeline-help")
+	pipelineDiffBtnID   = tree.ID(page, "text-pipeline-diff")
+	pipelineFullLargeID = tree.ID(page, "text-pipeline-full-large")
 	pipelineCloseID     = tree.ID(page, "text-pipeline-close")
 	pipelineRecipeScope = tree.Sub(page, tree.Name("text-pipeline-recipes"))
 )
@@ -43,35 +52,309 @@ const (
 	pipelineScopeViewport
 )
 
-const pipelineMaxFullBytes = 8 << 20
+const (
+	pipelineMaxFullBytes   = 8 << 20
+	pipelineAsyncThreshold = 64 << 10
+	pipelineDebounceDelay  = 120 * time.Millisecond
+)
+
+type pipelineAsyncJob struct {
+	gen      uint64
+	doc      *document.Document
+	editor   *text.Editor
+	srcRev   uint64
+	baseRev  uint64
+	largeTop int
+	spec     string
+	selA     int
+	selB     int
+	scope    pipelineScopeKind
+	full     bool
+	cancel   context.CancelFunc
+	reply    chan pipelineAsyncReply
+}
+
+type pipelineAsyncReply struct {
+	gen    uint64
+	result pipeline.Result
+	err    error
+	full   bool
+	capped bool
+}
 
 type pipelineUIState struct {
-	open       bool
-	query      *text.Editor
-	focusPend  bool
-	offset     int
-	visible    int
-	lastDoc    *document.Document
-	lastSigLen int
-	lastSigH   uint64
-	lastSpec   string
-	lastSelA   int
-	lastSelB   int
-	scope      pipelineScopeKind
-	scopeLines int
-	result     pipeline.Result
-	errText    string
-	lines      []string
+	open         bool
+	query        *text.Editor
+	focusPend    bool
+	offset       int
+	visible      int
+	lastDoc      *document.Document
+	lastEditor   *text.Editor
+	lastSrcRev   uint64
+	lastBaseRev  uint64
+	lastLargeTop int
+	lastSigLen   int
+	lastSigH     uint64
+	lastSpec     string
+	lastSelA     int
+	lastSelB     int
+	scope        pipelineScopeKind
+	scopeLines   int
+	result       pipeline.Result
+	errText      string
+	lines        []string
+	srcLines     []string
+	diffRows     []historyDiffRow
+	diffPreview  bool
+	helpOpen     bool
+	history      []string
+	historyIdx   int
+	generation   uint64
+	resultValid  bool
+	resultGen    uint64
+	running      bool
+	job          *pipelineAsyncJob
+	fullJob      *pipelineAsyncJob
+}
+
+func (state *model) pipelineSourceIdentity(doc *document.Document) (*text.Editor, uint64, uint64, int) {
+	if doc == nil {
+		return nil, 0, 0, 0
+	}
+	if doc.LargeFile() != nil {
+		snap := captureDocumentSnapshot(doc)
+		top := 0
+		if lv := state.largeView(doc, state.activePane); lv != nil {
+			top = lv.top
+		}
+		return nil, snap.revision, snap.baseRevision, top
+	}
+	if doc.Editor == nil {
+		return nil, 0, 0, 0
+	}
+	return doc.Editor, doc.Editor.TrackEdits(), 0, 0
 }
 
 func (state *model) ensurePipelineUI() *pipelineUIState {
 	if state.pipelineUI == nil {
 		state.pipelineUI = &pipelineUIState{
-			query:    text.NewEditor(""),
-			lastSpec: "\x00",
+			query:      text.NewEditor(""),
+			lastSpec:   "\x00",
+			historyIdx: -1,
 		}
 	}
 	return state.pipelineUI
+}
+
+func (state *model) cancelPipelineJob() {
+	ui := state.pipelineUI
+	if ui == nil {
+		return
+	}
+	if ui.job != nil {
+		if ui.job.cancel != nil {
+			ui.job.cancel()
+		}
+		ui.job = nil
+	}
+	if ui.fullJob != nil {
+		if ui.fullJob.cancel != nil {
+			ui.fullJob.cancel()
+		}
+		ui.fullJob = nil
+	}
+	ui.generation++
+	ui.running = false
+	ui.resultValid = false
+	ui.lastDoc = nil
+	ui.lastSpec = "\x00"
+}
+
+func (state *model) recordPipelineHistory(spec string) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" {
+		return
+	}
+	ui := state.ensurePipelineUI()
+	updated, changed := recordMRUHistory(ui.history, spec)
+	if changed {
+		ui.history = updated
+	}
+	ui.historyIdx = -1
+}
+
+func (ui *pipelineUIState) applyPipelineResult(src string, res pipeline.Result, err error) {
+	if err != nil {
+		ui.errText = err.Error()
+		ui.resultValid = false
+		ui.diffRows = nil
+		return
+	}
+	ui.errText = ""
+	ui.result = res
+	ui.resultValid = true
+	ui.resultGen = ui.generation
+	trimmed := strings.TrimSuffix(res.Output, "\n")
+	if trimmed == "" && res.OutputLines == 0 {
+		ui.lines = nil
+	} else {
+		ui.lines = strings.Split(trimmed, "\n")
+	}
+	srcTrimmed := strings.TrimSuffix(strings.ReplaceAll(strings.ReplaceAll(src, "\r\n", "\n"), "\r", "\n"), "\n")
+	if srcTrimmed == "" {
+		ui.srcLines = nil
+	} else {
+		ui.srcLines = strings.Split(srcTrimmed, "\n")
+	}
+	if ui.diffPreview {
+		ui.diffRows, _, _ = buildLocalHistoryDiffRows(srcTrimmed, trimmed)
+	} else {
+		ui.diffRows = nil
+	}
+}
+
+func (state *model) consumePipelineResult() {
+	ui := state.pipelineUI
+	if ui == nil {
+		return
+	}
+	if job := ui.job; job != nil {
+		select {
+		case reply := <-job.reply:
+			if ui.job == job {
+				ui.job = nil
+				ui.running = false
+			}
+			if job.cancel != nil {
+				job.cancel()
+			}
+			if reply.gen != ui.generation || errors.Is(reply.err, context.Canceled) {
+				return
+			}
+			curEd, curRev, curBaseRev, curTop := state.pipelineSourceIdentity(job.doc)
+			if curEd != job.editor || curRev != job.srcRev || curBaseRev != job.baseRev || curTop != job.largeTop ||
+				ui.query.String() != job.spec {
+				ui.resultValid = false
+				ui.lastSpec = "\x00"
+				state.invalidator.Invalidate()
+				return
+			}
+			src, selA, selB, scope, ok := state.pipelineSource(job.doc)
+			if !ok || selA != job.selA || selB != job.selB || scope != job.scope {
+				ui.resultValid = false
+				ui.lastSpec = "\x00"
+				state.invalidator.Invalidate()
+				return
+			}
+			ui.applyPipelineResult(src, reply.result, reply.err)
+			state.invalidator.Invalidate()
+		default:
+		}
+	}
+	if fjob := ui.fullJob; fjob != nil {
+		select {
+		case reply := <-fjob.reply:
+			ui.fullJob = nil
+			if fjob.cancel != nil {
+				fjob.cancel()
+			}
+			if errors.Is(reply.err, context.Canceled) {
+				state.notice = state.tr("Full-file pipeline canceled", "已取消大文件管道执行")
+				state.invalidator.Invalidate()
+				return
+			}
+			if reply.err != nil {
+				ui.errText = reply.err.Error()
+				state.notice = reply.err.Error()
+				state.invalidator.Invalidate()
+				return
+			}
+			created := state.space.NewDocument()
+			created.Editor.Insert(reply.result.Output)
+			created.Editor.ClearHistory()
+			state.showInActivePane(created)
+			msg := fmt.Sprintf(state.tr("Full-file pipeline output (%d lines)", "大文件管道执行完成（%d 行）"), reply.result.OutputLines)
+			if reply.capped {
+				msg += state.tr(" (capped at 16 MiB input)", "（输入已截断至 16 MiB）")
+			}
+			state.notice = msg
+			state.showToast(msg)
+			state.invalidator.Invalidate()
+		default:
+		}
+	}
+}
+
+func (state *model) runPipelineOnFullLargeFile(doc *document.Document) {
+	ui := state.ensurePipelineUI()
+	if ui.fullJob != nil {
+		if ui.fullJob.cancel != nil {
+			ui.fullJob.cancel()
+		}
+		ui.fullJob = nil
+		state.notice = state.tr("Full-file pipeline canceled", "已取消大文件管道执行")
+		state.invalidator.Invalidate()
+		return
+	}
+	if doc == nil || doc.LargeFile() == nil {
+		return
+	}
+	spec := strings.TrimSpace(ui.query.String())
+	if spec == "" {
+		ui.errText = state.tr("Enter pipeline stages first", "请先输入管道阶段")
+		return
+	}
+	state.recordPipelineHistory(spec)
+	snap := captureDocumentSnapshot(doc)
+	totalLen := snap.size
+	readLen := min(totalLen, int64(pipeline.MaxOutputBytes))
+	capped := totalLen > int64(pipeline.MaxOutputBytes)
+	srcReader := io.NewSectionReader(snap.reader(), 0, readLen)
+	ctx, cancel := context.WithCancel(context.Background())
+	job := &pipelineAsyncJob{doc: doc, full: true, cancel: cancel, reply: make(chan pipelineAsyncReply, 1)}
+	ui.fullJob = job
+	wake := state.invalidator.Invalidate
+	crashguard.Go(func() {
+		const maxLines = 200_000
+		br := bufio.NewReaderSize(srcReader, 128<<10)
+		var b strings.Builder
+		lines := 0
+		for lines < maxLines {
+			if lines&255 == 0 {
+				if err := ctx.Err(); err != nil {
+					job.reply <- pipelineAsyncReply{err: err, full: true}
+					wake()
+					return
+				}
+			}
+			chunk, err := br.ReadString('\n')
+			if len(chunk) > 0 {
+				b.WriteString(chunk)
+				lines++
+			}
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				job.reply <- pipelineAsyncReply{err: err, full: true}
+				wake()
+				return
+			}
+		}
+		if lines >= maxLines {
+			capped = true
+		}
+		if !snap.currentFile() {
+			job.reply <- pipelineAsyncReply{err: errors.New("document changed while running pipeline; run again"), full: true}
+			wake()
+			return
+		}
+		res, err := pipeline.ExecuteContext(ctx, b.String(), spec)
+		job.reply <- pipelineAsyncReply{result: res, err: err, full: true, capped: capped}
+		wake()
+	})
+	state.notice = state.tr("Running pipeline on large file…", "正在后台对大文件运行管道…")
+	state.invalidator.Invalidate()
 }
 
 func (state *model) pipelineVisible() bool {
@@ -205,6 +488,24 @@ func (state *model) pipelineSource(doc *document.Document) (src string, selStart
 		if lv == nil {
 			return "", 0, 0, pipelineScopeNone, false
 		}
+		if lv.selectAll {
+			return "", 0, 0, pipelineScopeNone, false
+		}
+		if lv.rangeActive && lv.rangeAnchor != lv.rangeCaret {
+			lo, hi := min(lv.rangeAnchor, lv.rangeCaret), max(lv.rangeAnchor, lv.rangeCaret)
+			span := hi - lo
+			if span <= 0 || span > int64(pipelineMaxFullBytes) {
+				return "", 0, 0, pipelineScopeNone, false
+			}
+			snap := captureDocumentSnapshot(doc)
+			buf := make([]byte, int(span))
+			n, err := io.ReadFull(io.NewSectionReader(snap.reader(), lo, span), buf)
+			if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+				return "", 0, 0, pipelineScopeNone, false
+			}
+			sel := string(buf[:n])
+			return sel, 0, len(sel), pipelineScopeSelection, true
+		}
 		if sel := lv.selectedText(); sel != "" {
 			return sel, 0, len(sel), pipelineScopeSelection, true
 		}
@@ -235,54 +536,124 @@ func (state *model) pipelineSource(doc *document.Document) (src string, selStart
 }
 
 func (state *model) syncPipelinePreview(doc *document.Document) {
+	state.syncPipelinePreviewMode(doc, false)
+}
+
+func (state *model) syncPipelinePreviewNow(doc *document.Document) {
+	state.syncPipelinePreviewMode(doc, true)
+}
+
+func (state *model) syncPipelinePreviewMode(doc *document.Document, forceSync bool) {
 	ui := state.ensurePipelineUI()
+	state.consumePipelineResult()
 	src, selA, selB, scope, ok := state.pipelineSource(doc)
 	if !ok {
+		if ui.job != nil && ui.job.cancel != nil {
+			ui.job.cancel()
+		}
+		ui.job, ui.running = nil, false
 		ui.scope = pipelineScopeNone
 		ui.scopeLines = 0
 		ui.lastDoc = nil
 		ui.errText = state.tr("Document is too large; select a region or use Large-File viewport", "文档过大，请先框选一段区域再执行流式管道")
 		ui.lines = nil
+		ui.diffRows = nil
 		return
 	}
+	ed, srcRev, baseRev, largeTop := state.pipelineSourceIdentity(doc)
 	sigLen, sigH := contentSignature(src)
 	spec := ui.query.String()
-	if ui.lastDoc == doc && ui.lastSigLen == sigLen && ui.lastSigH == sigH &&
+	if ui.lastDoc == doc && ui.lastEditor == ed && ui.lastSrcRev == srcRev &&
+		ui.lastBaseRev == baseRev && ui.lastLargeTop == largeTop &&
+		ui.lastSigLen == sigLen && ui.lastSigH == sigH &&
 		ui.lastSpec == spec && ui.lastSelA == selA && ui.lastSelB == selB && ui.scope == scope {
+		if forceSync && (!ui.resultValid || ui.running || ui.resultGen != ui.generation) {
+			if ui.job != nil && ui.job.cancel != nil {
+				ui.job.cancel()
+			}
+			ui.job, ui.running = nil, false
+			ui.generation++
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			res, err := pipeline.ExecuteContext(ctx, src, spec)
+			ui.applyPipelineResult(src, res, err)
+		}
 		return
 	}
-	ui.lastDoc, ui.lastSigLen, ui.lastSigH = doc, sigLen, sigH
+	ui.lastDoc, ui.lastEditor, ui.lastSrcRev, ui.lastBaseRev, ui.lastLargeTop = doc, ed, srcRev, baseRev, largeTop
+	ui.lastSigLen, ui.lastSigH = sigLen, sigH
 	ui.lastSpec, ui.lastSelA, ui.lastSelB = spec, selA, selB
 	ui.scope = scope
 	ui.scopeLines = pipelineInputLineCount(src)
 	ui.offset = 0
+	ui.resultValid = false
 
-	res, err := pipeline.Execute(src, spec)
-	if err != nil {
-		ui.errText = err.Error()
+	if ui.job != nil && ui.job.cancel != nil {
+		ui.job.cancel()
+	}
+	ui.job = nil
+	ui.generation++
+	gen := ui.generation
+
+	if forceSync || len(src) <= pipelineAsyncThreshold {
+		ui.running = false
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		res, err := pipeline.ExecuteContext(ctx, src, spec)
+		ui.applyPipelineResult(src, res, err)
 		return
 	}
-	ui.errText = ""
-	ui.result = res
-	trimmed := strings.TrimSuffix(res.Output, "\n")
-	if trimmed == "" && res.OutputLines == 0 {
-		ui.lines = nil
-	} else {
-		ui.lines = strings.Split(trimmed, "\n")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	job := &pipelineAsyncJob{
+		gen:      gen,
+		doc:      doc,
+		editor:   ed,
+		srcRev:   srcRev,
+		baseRev:  baseRev,
+		largeTop: largeTop,
+		spec:     spec,
+		selA:     selA,
+		selB:     selB,
+		scope:    scope,
+		cancel:   cancel,
+		reply:    make(chan pipelineAsyncReply, 1),
 	}
+	ui.job = job
+	ui.running = true
+	wake := state.invalidator.Invalidate
+	crashguard.Go(func() {
+		timer := time.NewTimer(pipelineDebounceDelay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			job.reply <- pipelineAsyncReply{gen: gen, err: ctx.Err()}
+			return
+		case <-timer.C:
+		}
+		res, err := pipeline.ExecuteContext(ctx, src, spec)
+		job.reply <- pipelineAsyncReply{gen: gen, result: res, err: err}
+		wake()
+	})
 }
 
 func (state *model) applyPipelineToDocument() {
 	ui := state.ensurePipelineUI()
+	if strings.TrimSpace(ui.query.String()) == "" {
+		return
+	}
 	doc := state.space.Current()
 	if state.splitEnabled {
 		doc = state.paneDocument(state.activePane)
 	}
-	state.syncPipelinePreview(doc)
-	if ui.errText != "" {
-		state.notice = ui.errText
+	state.syncPipelinePreviewNow(doc)
+	if ui.errText != "" || !ui.resultValid || ui.running {
+		if ui.errText != "" {
+			state.notice = ui.errText
+		}
 		return
 	}
+	state.recordPipelineHistory(ui.query.String())
 	if doc == nil || doc.LargeFile() != nil || doc.Lightweight() || state.isReadOnly(doc) {
 		state.openPipelineInNewTab()
 		return
@@ -303,15 +674,21 @@ func (state *model) applyPipelineToDocument() {
 
 func (state *model) openPipelineInNewTab() {
 	ui := state.ensurePipelineUI()
+	if strings.TrimSpace(ui.query.String()) == "" {
+		return
+	}
 	doc := state.space.Current()
 	if state.splitEnabled {
 		doc = state.paneDocument(state.activePane)
 	}
-	state.syncPipelinePreview(doc)
-	if ui.errText != "" {
-		state.notice = ui.errText
+	state.syncPipelinePreviewNow(doc)
+	if ui.errText != "" || !ui.resultValid || ui.running {
+		if ui.errText != "" {
+			state.notice = ui.errText
+		}
 		return
 	}
+	state.recordPipelineHistory(ui.query.String())
 	created := state.space.NewDocument()
 	created.Editor.Insert(ui.result.Output)
 	created.Editor.ClearHistory()
@@ -328,14 +705,43 @@ func (state *model) handlePipelineKey(event gfx.KeyEvent) (gfx.EventResult, bool
 	if event.Target != pipelineQueryID && event.Target != pipelinePaneID {
 		return gfx.EventResult{}, false
 	}
+	ui := state.ensurePipelineUI()
 	switch event.Key {
 	case gfx.KeyEscape:
 		if event.Release {
 			return gfx.EventResult{Handled: true}, true
 		}
+		if ui.helpOpen {
+			ui.helpOpen = false
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		}
+		state.cancelPipelineJob()
 		state.pipelineUI.open = false
 		state.activeBottomDock = ""
 		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}, true
+	case gfx.KeyUp, gfx.KeyDown:
+		if event.Target == pipelineQueryID && event.Modifiers == 0 && len(ui.history) > 0 {
+			if event.Release {
+				return gfx.EventResult{Handled: true}, true
+			}
+			if event.Key == gfx.KeyUp {
+				if ui.historyIdx < len(ui.history)-1 {
+					ui.historyIdx++
+				}
+			} else {
+				if ui.historyIdx > 0 {
+					ui.historyIdx--
+				} else {
+					ui.historyIdx = -1
+				}
+			}
+			if ui.historyIdx >= 0 && ui.historyIdx < len(ui.history) {
+				setSearchFieldText(ui.query, ui.history[ui.historyIdx])
+			} else {
+				setSearchFieldText(ui.query, "")
+			}
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		}
 	case gfx.KeyEnter:
 		if event.Release {
 			return gfx.EventResult{Handled: true}, true
@@ -356,7 +762,11 @@ func (state *model) scrollPipelinePanel(event gfx.ScrollEvent) gfx.EventResult {
 	if event.StepY(20) < 0 {
 		step = -2
 	}
-	ui.offset = min(max(0, ui.offset+step), max(0, len(ui.lines)-max(1, ui.visible)))
+	total := len(ui.lines)
+	if ui.diffPreview {
+		total = len(ui.diffRows)
+	}
+	ui.offset = min(max(0, ui.offset+step), max(0, total-max(1, ui.visible)))
 	return gfx.EventResult{Handled: true, Repaint: true}
 }
 
@@ -392,6 +802,7 @@ func (state *model) paintPipelinePanel(canvas *gfx.Canvas, width, y, height floa
 	}
 	canvas.DrawIcon(closeIcon, closeBtn.Inset(gfx.All(4)), palette.muted)
 	if hitButton(canvas, pipelineCloseID, closeBtn, state.tr("Close Text Pipeline", "关闭流式管道")) {
+		state.cancelPipelineJob()
 		ui.open = false
 		state.activeBottomDock = ""
 		canvas.RequestFocus(state.commandEditorFocusID())
@@ -406,30 +817,63 @@ func (state *model) paintPipelinePanel(canvas *gfx.Canvas, width, y, height floa
 		return state.settingsButton(canvas, id, b, label, primary)
 	}
 	canApply := ui.errText == "" && ui.query.String() != "" && doc != nil && doc.LargeFile() == nil && !doc.Lightweight() && !state.isReadOnly(doc)
-	if canApply {
-		if actionBtn(pipelineApplyID, state.tr("Apply", "写回文档"), true) {
+	{
+		lbl := state.tr("Apply", "写回文档")
+		w := max(float32(52), canvas.TextWidth(lbl, 11)+18)
+		b := gfx.Rect{X: rx - w, Y: y + 6, Width: w, Height: 24}
+		rx = b.X - 5
+		if state.paintDialogButton(canvas, pipelineApplyID, b, lbl, canApply, !canApply) {
 			state.applyPipelineToDocument()
 		}
 	}
 	if actionBtn(pipelineNewTabID, state.tr("New Tab", "新标签"), !canApply) {
 		state.openPipelineInNewTab()
 	}
+	if doc != nil && doc.LargeFile() != nil && width >= 660 {
+		fullLbl := state.tr("Full File → Tab", "完整大文件 → 新标签")
+		if ui.fullJob != nil {
+			fullLbl = state.tr("Cancel Full", "取消大文件运行")
+		}
+		if actionBtn(pipelineFullLargeID, fullLbl, ui.fullJob != nil) {
+			state.runPipelineOnFullLargeFile(doc)
+		}
+	}
 	if width >= 720 {
 		if actionBtn(pipelineCopyID, state.tr("Copy", "复制"), false) {
-			if ui.errText == "" {
-				_ = app.SetClipboardText(ui.result.Output)
-				state.recordClipboardHistory(ui.result.Output)
-				msg := state.tr("Copied pipeline output", "已复制管道结果")
-				state.notice = msg
-				state.showToast(msg)
+			if strings.TrimSpace(ui.query.String()) != "" {
+				state.syncPipelinePreviewNow(doc)
+				if ui.errText == "" && ui.resultValid && !ui.running {
+					_ = app.SetClipboardText(ui.result.Output)
+					state.recordClipboardHistory(ui.result.Output)
+					msg := state.tr("Copied pipeline output", "已复制管道结果")
+					state.notice = msg
+					state.showToast(msg)
+				}
 			}
 		}
+	}
+	if width >= 640 {
+		if actionBtn(pipelineDiffBtnID, state.tr("Diff", "差异"), ui.diffPreview) {
+			ui.diffPreview = !ui.diffPreview
+			ui.offset = 0
+			if ui.diffPreview && ui.errText == "" {
+				ui.diffRows, _, _ = buildLocalHistoryDiffRows(strings.Join(ui.srcLines, "\n"), strings.TrimSuffix(ui.result.Output, "\n"))
+			}
+		}
+	}
+	helpBtnRect := gfx.Rect{X: rx - 24, Y: y + 6, Width: 24, Height: 24}
+	rx = helpBtnRect.X - 5
+	if state.settingsButton(canvas, pipelineHelpBtnID, helpBtnRect, "?", ui.helpOpen) {
+		ui.helpOpen = !ui.helpOpen
 	}
 
 	// Metrics badge
 	if width >= 620 {
-		us := max(50, ui.result.Elapsed.Microseconds())
-		metric := fmt.Sprintf("%d → %dL · %.1fms", ui.result.InputLines, ui.result.OutputLines, float64(us)/1000.0)
+		metric := state.tr("Running…", "计算中…")
+		if !ui.running {
+			us := max(50, ui.result.Elapsed.Microseconds())
+			metric = fmt.Sprintf("%d → %dL · %.1fms", ui.result.InputLines, ui.result.OutputLines, float64(us)/1000.0)
+		}
 		mw := canvas.TextWidth(metric, 10.5) + 14
 		mb := gfx.Rect{X: rx - mw, Y: y + 8, Width: mw, Height: 20}
 		if mb.X > 220 {
@@ -448,7 +892,7 @@ func (state *model) paintPipelinePanel(canvas *gfx.Canvas, width, y, height floa
 	inputTheme.Background, inputTheme.Foreground = palette.inputBackground, palette.text
 	components.PaintInput(canvas, inputTheme, gfx.Rect{X: 54, Y: y + 6, Width: inputW, Height: 25}, components.InputSnapshot{
 		ID: pipelineQueryID, Label: state.tr("Pipeline stages", "流式变换管道"),
-		Placeholder:     state.tr("e.g. grep ERROR | jq .msg | uniq -c | sort -rn   (Enter apply, Cmd/Ctrl+Enter new tab)", "输入阶段，如：grep ERROR | jq .msg | uniq -c | sort -rn"),
+		Placeholder:     state.tr("e.g. grep ERROR | jq .msg | uniq -c   (↑↓ history · Enter apply · Cmd/Ctrl+Enter tab)", "如：grep ERROR | jq .msg | uniq -c（↑↓ 历史 · Enter 写回 · Cmd/Ctrl+Enter 新标签）"),
 		Value:           ui.query.String(),
 		PlatformEditing: canvas.Focused() == pipelineQueryID,
 	})
@@ -512,8 +956,59 @@ func (state *model) paintPipelinePanel(canvas *gfx.Canvas, width, y, height floa
 	bodyH := max(24, y+height-bodyTop)
 	body := gfx.Rect{Y: bodyTop, Width: width, Height: bodyH}
 	canvas.Fill(body, palette.editorBackground)
+	if ui.helpOpen {
+		canvas.Clip(body)
+		cheatLines := []string{
+			state.tr("Stages (chain with |):  grep [-i] [-v] <regex>  ·  jq <.field.sub[]>", "可用阶段（用 | 串联）：grep [-i] [-v] <正则>  ·  jq <.field.sub[]>"),
+			state.tr("Columns & regex:        col 1,3 / cut -d, -f2  ·  extract <regex>  ·  replace <re> <to>", "列与正则处理：          col 1,3 / cut -d, -f2  ·  extract <正则>  ·  replace <正则> <目标>"),
+			state.tr("Order & dedup:          sort [-r] [-n]  ·  uniq [-c]  ·  head <N>  ·  tail <N>", "排序与去重：            sort [-r] [-n]  ·  uniq [-c]  ·  head <N>  ·  tail <N>"),
+			state.tr("Cleanup & JSON:         trim  ·  nonempty  ·  upper  ·  lower  ·  unescape  ·  pretty", "清洗与格式化：          trim  ·  nonempty  ·  upper  ·  lower  ·  unescape  ·  pretty"),
+		}
+		for i, cl := range cheatLines {
+			ry := bodyTop + 8 + float32(i)*20
+			if ry+20 > bodyTop+bodyH {
+				break
+			}
+			canvas.Label(canvas.FitLine(cl, 11.5, gfx.WeightRegular, max(40, width-24)),
+				gfx.Rect{X: 12, Y: ry, Width: max(40, width-24), Height: 20},
+				gfx.TextStyle{Size: 11.5, Color: palette.text, Mono: true, MonoFace: state.editorMonoFace()})
+		}
+		canvas.Unclip()
+		return
+	}
 	if ui.errText != "" {
 		smallLabel(canvas, state.tr("Pipeline syntax: ", "管道语法提示：")+ui.errText, body.Inset(gfx.All(12)), palette.danger, 11.5)
+		return
+	}
+	if ui.diffPreview {
+		rowH := float32(19)
+		ui.visible = max(1, int((bodyH-6)/rowH))
+		ui.offset = min(ui.offset, max(0, len(ui.diffRows)-ui.visible))
+		monoFace := state.editorMonoFace()
+		canvas.Clip(body)
+		for i := 0; i < ui.visible && ui.offset+i < len(ui.diffRows); i++ {
+			dr := ui.diffRows[ui.offset+i]
+			ry := bodyTop + 3 + float32(i)*rowH
+			rowRect := gfx.Rect{X: 0, Y: ry, Width: width, Height: rowH}
+			fg := palette.editorForeground
+			mark := " "
+			switch dr.kind {
+			case -1:
+				canvas.Fill(rowRect, gfx.RGBA(239, 68, 68, 0.13))
+				fg = palette.danger
+				mark = "-"
+			case 1:
+				canvas.Fill(rowRect, gfx.RGBA(34, 197, 94, 0.13))
+				fg = palette.changeSaved
+				mark = "+"
+			}
+			canvas.Label(dr.lineNo, gfx.Rect{X: 4, Y: ry, Width: 38, Height: rowH}, gfx.TextStyle{Size: 10.5, Color: palette.muted, Mono: true, MonoFace: monoFace})
+			lineTxt := strings.ReplaceAll(mark+" "+dr.text, "\t", "    ")
+			canvas.Label(canvas.FitLine(lineTxt, 11.5, gfx.WeightRegular, max(40, width-52)),
+				gfx.Rect{X: 46, Y: ry, Width: max(40, width-52), Height: rowH},
+				gfx.TextStyle{Size: 11.5, Color: fg, Mono: true, MonoFace: monoFace})
+		}
+		canvas.Unclip()
 		return
 	}
 	if len(ui.lines) == 0 {

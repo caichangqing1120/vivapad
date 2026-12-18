@@ -143,6 +143,13 @@ func (state *model) rebindReloadedDocument(previous, current *document.Document)
 		delete(state.monitors, previous)
 		state.monitors[current] = watcher
 	}
+	if state.monitorPaused[previous] {
+		delete(state.monitorPaused, previous)
+		if state.monitorPaused == nil {
+			state.monitorPaused = make(map[*document.Document]bool)
+		}
+		state.monitorPaused[current] = true
+	}
 	if color := state.tabColors[previous]; color > 0 {
 		state.tabColors[current] = color
 	}
