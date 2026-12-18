@@ -488,6 +488,24 @@ func (state *model) pipelineSource(doc *document.Document) (src string, selStart
 		if lv == nil {
 			return "", 0, 0, pipelineScopeNone, false
 		}
+		if lv.selectAll {
+			return "", 0, 0, pipelineScopeNone, false
+		}
+		if lv.rangeActive && lv.rangeAnchor != lv.rangeCaret {
+			lo, hi := min(lv.rangeAnchor, lv.rangeCaret), max(lv.rangeAnchor, lv.rangeCaret)
+			span := hi - lo
+			if span <= 0 || span > int64(pipelineMaxFullBytes) {
+				return "", 0, 0, pipelineScopeNone, false
+			}
+			snap := captureDocumentSnapshot(doc)
+			buf := make([]byte, int(span))
+			n, err := io.ReadFull(io.NewSectionReader(snap.reader(), lo, span), buf)
+			if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+				return "", 0, 0, pipelineScopeNone, false
+			}
+			sel := string(buf[:n])
+			return sel, 0, len(sel), pipelineScopeSelection, true
+		}
 		if sel := lv.selectedText(); sel != "" {
 			return sel, 0, len(sel), pipelineScopeSelection, true
 		}

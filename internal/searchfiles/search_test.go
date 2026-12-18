@@ -448,4 +448,35 @@ func TestFindRespectsRootAnchoredAndNestedGitignore(t *testing.T) {
 	if !got["other/generated/keep.txt"] {
 		t.Fatalf("nested src/.gitignore must not exclude sibling other/generated/keep.txt, matches=%v", got)
 	}
+
+	// Directory-only rule "out/" must skip directory out/ without skipping a regular file named "out".
+	dirRoot := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(dirRoot); err == nil {
+		dirRoot = resolved
+	}
+	writeTestFile(t, filepath.Join(dirRoot, ".gitignore"), []byte("out/\n"))
+	writeTestFile(t, filepath.Join(dirRoot, "out"), []byte("needle"))
+	writeTestFile(t, filepath.Join(dirRoot, "sub", "out", "drop.txt"), []byte("needle"))
+	res2, err := Find(context.Background(), dirRoot, "needle", document.SearchOptions{}, Options{
+		Pattern:          "*",
+		Recursive:        true,
+		RespectGitignore: true,
+	})
+	if err != nil {
+		t.Fatalf("Find dir-only failed: %v", err)
+	}
+	got2 := make(map[string]bool, len(res2.Matches))
+	for _, m := range res2.Matches {
+		rel, err := filepath.Rel(dirRoot, m.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got2[filepath.ToSlash(rel)] = true
+	}
+	if !got2["out"] {
+		t.Fatalf("directory-only out/ must not exclude regular file named out, matches=%v", got2)
+	}
+	if got2["sub/out/drop.txt"] {
+		t.Fatalf("directory-only out/ should have excluded sub/out/drop.txt, matches=%v", got2)
+	}
 }

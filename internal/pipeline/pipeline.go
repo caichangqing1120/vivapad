@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"vivapad/internal/texttools"
 )
@@ -407,14 +408,57 @@ func stageReplace(ctx context.Context, lines []string, args []string) ([]string,
 	out := make([]string, len(lines))
 	totalBytes := 0
 	var lineBuf strings.Builder
+	hasContextAnchor := strings.Contains(pat, "^") || strings.Contains(pat, `\A`) || strings.Contains(pat, `\b`) || strings.Contains(pat, `\B`)
+	const maxAnchoredMatchesPerLine = 262144
 	for i, l := range lines {
 		if i&63 == 0 {
 			if cerr := ctx.Err(); cerr != nil {
 				return nil, cerr
 			}
 		}
-		matches := re.FindAllStringSubmatchIndex(l, -1)
-		if len(matches) == 0 {
+		if hasContextAnchor {
+			matches := re.FindAllStringSubmatchIndex(l, maxAnchoredMatchesPerLine)
+			if len(matches) == maxAnchoredMatchesPerLine {
+				return nil, fmt.Errorf("regex replace exceeded %d matches on a single line", maxAnchoredMatchesPerLine)
+			}
+			if len(matches) == 0 {
+				totalBytes += len(l) + 1
+				if totalBytes > MaxOutputBytes {
+					return nil, fmt.Errorf("output exceeds %d MiB safety limit", MaxOutputBytes>>20)
+				}
+				out[i] = l
+				continue
+			}
+			lineBuf.Reset()
+			last := 0
+			for mi, m := range matches {
+				if mi&1023 == 0 {
+					if cerr := ctx.Err(); cerr != nil {
+						return nil, cerr
+					}
+				}
+				lineBuf.WriteString(l[last:m[0]])
+				expanded := re.ExpandString(nil, repl, l, m)
+				if totalBytes+lineBuf.Len()+len(expanded)+1 > MaxOutputBytes {
+					return nil, fmt.Errorf("output exceeds %d MiB safety limit", MaxOutputBytes>>20)
+				}
+				lineBuf.Write(expanded)
+				last = m[1]
+			}
+			lineBuf.WriteString(l[last:])
+			built := lineBuf.String()
+			totalBytes += len(built) + 1
+			if totalBytes > MaxOutputBytes {
+				return nil, fmt.Errorf("output exceeds %d MiB safety limit", MaxOutputBytes>>20)
+			}
+			out[i] = built
+			continue
+		}
+
+		// Incremental match iteration avoids materializing millions of match indices
+		// on long single-line inputs before enforcing MaxOutputBytes.
+		first := re.FindStringSubmatchIndex(l)
+		if first == nil {
 			totalBytes += len(l) + 1
 			if totalBytes > MaxOutputBytes {
 				return nil, fmt.Errorf("output exceeds %d MiB safety limit", MaxOutputBytes>>20)
@@ -424,26 +468,66 @@ func stageReplace(ctx context.Context, lines []string, args []string) ([]string,
 		}
 		lineBuf.Reset()
 		last := 0
-		for mi, m := range matches {
-			if mi&1023 == 0 {
+		pos := 0
+		lastNonEmptyEnd := -1
+		matchCount := 0
+		for {
+			var m []int
+			if matchCount == 0 {
+				m = first
+			} else {
+				if pos > len(l) {
+					break
+				}
+				m = re.FindStringSubmatchIndex(l[pos:])
+				if m == nil {
+					break
+				}
+				for k := range m {
+					if m[k] >= 0 {
+						m[k] += pos
+					}
+				}
+			}
+			matchCount++
+			if matchCount&1023 == 0 {
 				if cerr := ctx.Err(); cerr != nil {
 					return nil, cerr
 				}
 			}
-			lineBuf.WriteString(l[last:m[0]])
+			if m[0] == m[1] && m[0] == lastNonEmptyEnd {
+				if pos >= len(l) {
+					break
+				}
+				_, sz := utf8.DecodeRuneInString(l[pos:])
+				pos += max(1, sz)
+				continue
+			}
+			segLen := m[0] - last
 			expanded := re.ExpandString(nil, repl, l, m)
-			if totalBytes+lineBuf.Len()+len(expanded)+1 > MaxOutputBytes {
+			if totalBytes+lineBuf.Len()+segLen+len(expanded)+1 > MaxOutputBytes {
 				return nil, fmt.Errorf("output exceeds %d MiB safety limit", MaxOutputBytes>>20)
 			}
+			lineBuf.WriteString(l[last:m[0]])
 			lineBuf.Write(expanded)
 			last = m[1]
+			if m[0] == m[1] {
+				if pos >= len(l) {
+					break
+				}
+				_, sz := utf8.DecodeRuneInString(l[pos:])
+				pos = m[1] + max(1, sz)
+			} else {
+				lastNonEmptyEnd = m[1]
+				pos = m[1]
+			}
+		}
+		if totalBytes+lineBuf.Len()+(len(l)-last)+1 > MaxOutputBytes {
+			return nil, fmt.Errorf("output exceeds %d MiB safety limit", MaxOutputBytes>>20)
 		}
 		lineBuf.WriteString(l[last:])
 		built := lineBuf.String()
 		totalBytes += len(built) + 1
-		if totalBytes > MaxOutputBytes {
-			return nil, fmt.Errorf("output exceeds %d MiB safety limit", MaxOutputBytes>>20)
-		}
 		out[i] = built
 	}
 	return out, nil

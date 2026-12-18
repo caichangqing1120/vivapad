@@ -390,12 +390,12 @@ func indexPaletteWorkspace(ctx context.Context, roots []string, seen map[string]
 				rel, _ := filepath.Rel(root, path)
 				relSlash := filepath.ToSlash(rel)
 				if entry.IsDir() {
-					if strings.HasPrefix(name, ".") || paletteSkipDirs[name] || searchfiles.MatchesAnyExclude(relSlash, name, excludes) {
+					if strings.HasPrefix(name, ".") || paletteSkipDirs[name] || searchfiles.MatchesAnyExcludeEntry(relSlash, name, excludes, true) {
 						return fs.SkipDir
 					}
 					return nil
 				}
-				if searchfiles.MatchesAnyExclude(relSlash, name, excludes) {
+				if searchfiles.MatchesAnyExcludeEntry(relSlash, name, excludes, false) {
 					return nil
 				}
 			}

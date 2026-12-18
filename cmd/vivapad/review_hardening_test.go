@@ -788,4 +788,39 @@ func TestCodexBotRound2P2Findings(t *testing.T) {
 	if allocs := testing.AllocsPerRun(20, func() { state.rebuildDraftTrashFilter() }); allocs > 2 {
 		t.Fatalf("repeated rebuildDraftTrashFilter allocated %.0f times per paint, want cached fast path", allocs)
 	}
+
+	// 4. Reversed multi-line selection + Alt+Shift+I must add cursors at each selected line end.
+	revDoc := state.space.NewDocument()
+	state.space.Select(len(state.space.Documents) - 1)
+	state.paneDocs[0] = revDoc
+	revDoc.Editor.Insert("line1\nline2\nline3")
+	// Reverse selection from line3 back up to line1 (Start > End).
+	revDoc.Editor.SetSelection(text.Range{Start: revDoc.Editor.RuneCount(), End: 0})
+	state.addCursorsToLineEnds()
+	if !state.multiSelections[0].active || len(state.multiSelections[0].ranges) != 3 {
+		t.Fatalf("reversed Alt+Shift+I failed: active=%v ranges=%+v", state.multiSelections[0].active, state.multiSelections[0].ranges)
+	}
+
+	// 5. Large-file cross-viewport logical selection must read full byte range in pipelineSource.
+	bigPipePath := filepath.Join(dir, "big_pipe.txt")
+	fullPayload := "HEAD-START\n" + strings.Repeat("middle line content\n", 80) + "TAIL-END\n"
+	if err := os.WriteFile(bigPipePath, []byte(fullPayload), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	origThr2 := document.LargeFileThreshold
+	document.LargeFileThreshold = 1
+	t.Cleanup(func() { document.LargeFileThreshold = origThr2 })
+	if err := state.space.Open(bigPipePath); err != nil {
+		t.Fatal(err)
+	}
+	bpDoc := state.space.Current()
+	state.paneDocs[0] = bpDoc
+	lv := state.largeView(bpDoc, 0)
+	lv.rangeActive = true
+	lv.rangeAnchor = 0
+	lv.rangeCaret = int64(len(fullPayload))
+	src, _, _, scope, ok := state.pipelineSource(bpDoc)
+	if !ok || scope != pipelineScopeSelection || !strings.HasPrefix(src, "HEAD-START") || !strings.HasSuffix(src, "TAIL-END\n") {
+		t.Fatalf("large-file logical selection pipelineSource failed: ok=%v scope=%v len=%d", ok, scope, len(src))
+	}
 }

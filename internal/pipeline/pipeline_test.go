@@ -46,3 +46,27 @@ func TestExecuteJQPreservesValidNullJSONLRecords(t *testing.T) {
 		t.Fatalf("jq . output = %q, want %q", res.Output, want)
 	}
 }
+
+func TestExecuteReplaceIncrementalBoundsAndZeroWidth(t *testing.T) {
+	// Zero-width regex behavior matches Go regexp.ReplaceAllString.
+	zw, err := Execute("ab", `replace "" -`)
+	if err != nil {
+		t.Fatalf("zero-width replace failed: %v", err)
+	}
+	if zw.Output != "-a-b-" {
+		t.Fatalf("zero-width replace = %q, want %q", zw.Output, "-a-b-")
+	}
+	star, err := Execute("a", `replace a* X`)
+	if err != nil {
+		t.Fatalf("a* replace failed: %v", err)
+	}
+	if star.Output != "X" {
+		t.Fatalf("a* replace = %q, want %q", star.Output, "X")
+	}
+
+	// Single 9 MiB line expanded 2x exceeds 16 MiB MaxOutputBytes and must fail fast incrementally.
+	hugeLine := strings.Repeat("a", 9<<20)
+	if _, err := Execute(hugeLine, `replace . xx`); err == nil || !strings.Contains(err.Error(), "safety limit") {
+		t.Fatalf("expected safety limit error on oversized single-line regex replace, got %v", err)
+	}
+}

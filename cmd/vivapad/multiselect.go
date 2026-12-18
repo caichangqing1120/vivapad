@@ -387,8 +387,9 @@ func (state *model) addCursorsToLineEnds() {
 		return
 	}
 	value := doc.Editor.String()
-	startByte := doc.Editor.ByteOffset(sel.Start)
-	endByte := doc.Editor.ByteOffset(sel.End)
+	r0, r1 := min(sel.Start, sel.End), max(sel.Start, sel.End)
+	startByte := doc.Editor.ByteOffset(r0)
+	endByte := doc.Editor.ByteOffset(r1)
 	if endByte > startByte && value[endByte-1] == '\n' {
 		endByte--
 	}

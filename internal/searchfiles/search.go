@@ -42,7 +42,15 @@ func parseExcludePatterns(raw string) []string {
 	for _, f := range fields {
 		f = strings.TrimSpace(f)
 		if f != "" {
-			out = append(out, filepath.ToSlash(strings.TrimSuffix(f, "/")))
+			dirOnly := strings.HasSuffix(f, "/")
+			f = strings.TrimSuffix(f, "/")
+			if f != "" {
+				norm := filepath.ToSlash(f)
+				if dirOnly {
+					norm += "/"
+				}
+				out = append(out, norm)
+			}
 		}
 	}
 	return out
@@ -60,12 +68,16 @@ func loadRootGitignorePatterns(root string) []string {
 			continue
 		}
 		anchored := strings.HasPrefix(line, "/")
+		dirOnly := strings.HasSuffix(line, "/")
 		line = strings.TrimPrefix(line, "/")
 		line = strings.TrimSuffix(line, "/")
 		if line != "" {
 			norm := filepath.ToSlash(line)
 			if anchored {
 				norm = "/" + norm
+			}
+			if dirOnly {
+				norm += "/"
 			}
 			out = append(out, norm)
 		}
@@ -78,7 +90,7 @@ type gitignoreLayer struct {
 	patterns []string
 }
 
-func matchesGitignoreLayers(relSlash, baseName string, layers []gitignoreLayer) bool {
+func matchesGitignoreLayers(relSlash, baseName string, layers []gitignoreLayer, isDir bool) bool {
 	for _, layer := range layers {
 		localRel := relSlash
 		if layer.baseDir != "" {
@@ -88,14 +100,14 @@ func matchesGitignoreLayers(relSlash, baseName string, layers []gitignoreLayer) 
 			}
 			localRel = relSlash[len(prefix):]
 		}
-		if matchesAnyExclude(localRel, baseName, layer.patterns) {
+		if matchesAnyExcludeEntry(localRel, baseName, layer.patterns, isDir) {
 			return true
 		}
 	}
 	return false
 }
 
-func matchesAnyExclude(relSlash, baseName string, excludes []string) bool {
+func matchesAnyExcludeEntry(relSlash, baseName string, excludes []string, isDir bool) bool {
 	if len(excludes) == 0 {
 		return false
 	}
@@ -103,12 +115,25 @@ func matchesAnyExclude(relSlash, baseName string, excludes []string) bool {
 		if pat == "" {
 			continue
 		}
+		dirOnly := strings.HasSuffix(pat, "/")
+		if dirOnly {
+			pat = strings.TrimSuffix(pat, "/")
+			if pat == "" {
+				continue
+			}
+		}
 		if strings.HasPrefix(pat, "/") {
 			anchored := strings.TrimPrefix(pat, "/")
 			if anchored == "" {
 				continue
 			}
-			if relSlash == anchored || strings.HasPrefix(relSlash, anchored+"/") {
+			if strings.HasPrefix(relSlash, anchored+"/") {
+				return true
+			}
+			if dirOnly && !isDir {
+				continue
+			}
+			if relSlash == anchored {
 				return true
 			}
 			if ok, _ := filepath.Match(anchored, relSlash); ok {
@@ -117,7 +142,13 @@ func matchesAnyExclude(relSlash, baseName string, excludes []string) bool {
 			continue
 		}
 		if strings.Contains(pat, "/") {
-			if relSlash == pat || strings.HasPrefix(relSlash, pat+"/") {
+			if strings.HasPrefix(relSlash, pat+"/") {
+				return true
+			}
+			if dirOnly && !isDir {
+				continue
+			}
+			if relSlash == pat {
 				return true
 			}
 			if ok, _ := filepath.Match(pat, relSlash); ok {
@@ -125,10 +156,13 @@ func matchesAnyExclude(relSlash, baseName string, excludes []string) bool {
 			}
 			continue
 		}
-		if baseName == pat || relSlash == pat {
+		if strings.HasPrefix(relSlash, pat+"/") || strings.Contains(relSlash, "/"+pat+"/") {
 			return true
 		}
-		if strings.HasPrefix(relSlash, pat+"/") {
+		if dirOnly && !isDir {
+			continue
+		}
+		if baseName == pat || relSlash == pat {
 			return true
 		}
 		if ok, _ := filepath.Match(pat, baseName); ok {
@@ -146,9 +180,14 @@ func LoadRootGitignorePatterns(root string) []string {
 	return loadRootGitignorePatterns(root)
 }
 
-// MatchesAnyExclude reports whether relSlash or baseName matches any exclusion pattern.
+// MatchesAnyExclude reports whether a regular file matches any exclusion pattern.
 func MatchesAnyExclude(relSlash, baseName string, excludes []string) bool {
-	return matchesAnyExclude(relSlash, baseName, excludes)
+	return matchesAnyExcludeEntry(relSlash, baseName, excludes, false)
+}
+
+// MatchesAnyExcludeEntry reports whether a file or directory entry matches any exclusion pattern.
+func MatchesAnyExcludeEntry(relSlash, baseName string, excludes []string, isDir bool) bool {
+	return matchesAnyExcludeEntry(relSlash, baseName, excludes, isDir)
 }
 
 func (options Options) fileByteLimit() int64 {
@@ -314,7 +353,7 @@ func find(ctx context.Context, root, query string, search document.SearchOptions
 				if !options.Recursive {
 					return filepath.SkipDir
 				}
-				if matchesAnyExclude(relSlash, entry.Name(), excludes) || matchesGitignoreLayers(relSlash, entry.Name(), gitLayers) {
+				if matchesAnyExcludeEntry(relSlash, entry.Name(), excludes, true) || matchesGitignoreLayers(relSlash, entry.Name(), gitLayers, true) {
 					return filepath.SkipDir
 				}
 				if options.RespectGitignore {
@@ -325,7 +364,7 @@ func find(ctx context.Context, root, query string, search document.SearchOptions
 			}
 			return nil
 		}
-		if matchesAnyExclude(relSlash, entry.Name(), excludes) || matchesGitignoreLayers(relSlash, entry.Name(), gitLayers) {
+		if matchesAnyExcludeEntry(relSlash, entry.Name(), excludes, false) || matchesGitignoreLayers(relSlash, entry.Name(), gitLayers, false) {
 			return nil
 		}
 		matched := false
