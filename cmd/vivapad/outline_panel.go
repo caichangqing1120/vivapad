@@ -278,7 +278,8 @@ func (state *model) paintOutlinePanel(canvas *gfx.Canvas, bounds gfx.Rect) {
 		subBg = palette.hover
 	}
 	canvas.RoundedBorder(subBtn, 5, 1, palette.border, subBg)
-	canvas.LabelCenter(canvas.FitLine(state.tr("Copy Subtree", "复制子树"), 10, gfx.WeightRegular, subBtn.Width-6), subBtn, gfx.TextStyle{Size: 10, Color: subFg})
+	subLabel := state.tr("Subtree", "复制子树")
+	canvas.LabelCenter(canvas.FitLine(subLabel, 10, gfx.WeightRegular, subBtn.Width-6), subBtn, gfx.TextStyle{Size: 10, Color: subFg})
 	canvas.HitWithOptions(outlineCopySubtreeID, subBtn, state.tr("Copy Subtree", "复制子树"), gfx.HitOptions{Role: gfx.RoleButton, Disabled: !subEnabled, SkipFocus: true})
 	if subEnabled && canvas.Clicked(outlineCopySubtreeID) {
 		sub := ""

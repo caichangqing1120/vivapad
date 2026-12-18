@@ -5,6 +5,7 @@ import (
 
 	"github.com/vivaui/viva/text"
 	"vivapad/internal/document"
+	"vivapad/internal/shortcuts"
 )
 
 var (
@@ -246,6 +247,8 @@ func (state *model) handleViewAndSearchCommand(doc *document.Document, command s
 	case "Replace in Files...":
 		state.openFilesDialog()
 		state.filesReplaceMode = true
+	case shortcuts.CommandPalette, shortcuts.QuickSwitcher:
+		state.openCommandPalette(command, state.commandEditorFocusID())
 	case "Go to Line...":
 		state.closeIncrementalSearch()
 		state.goToOpen, state.searchOpen = true, false

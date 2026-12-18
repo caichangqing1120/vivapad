@@ -55,11 +55,18 @@ var quickIndentChoices = []string{
 
 func (state *model) statusIndentLabel(doc *document.Document) string {
 	useTabs := state.indentMode == "tabs"
-	if state.indentMode == "language" && doc != nil {
-		lang := state.languageFor(doc)
-		useTabs = lang == ".go" || lang == ".makefile" || strings.EqualFold(doc.Name, "Makefile")
-	}
 	width := state.tabWidth
+	if doc != nil && doc.Editor != nil {
+		if opts, ok := doc.Editor.Code(); ok {
+			useTabs = opts.HardTabs
+			if opts.TabWidth > 0 {
+				width = opts.TabWidth
+			}
+		} else if state.indentMode == "language" {
+			lang := state.languageFor(doc)
+			useTabs = lang == ".go" || lang == ".makefile" || strings.EqualFold(doc.Name, "Makefile")
+		}
+	}
 	if width <= 0 {
 		width = 4
 	}

@@ -263,7 +263,7 @@ func (state *model) paintFolderContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 	if isRoot {
 		menu.AddItem(components.ContextMenuItem{
 			ID:    removeRootID,
-			Label: state.tr("Remove Folder from Workspace", "从工作区移除此根目录"),
+			Label: state.tr("Remove from Workspace", "从工作区移除此根目录"),
 			Icon:  closeIcon,
 		})
 	}

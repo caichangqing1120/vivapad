@@ -79,8 +79,8 @@ func (state *model) paintOverviewRuler(
 	canvas.Fill(bounds, palette.gutter)
 	canvas.Fill(gfx.Rect{X: bounds.X, Y: bounds.Y, Width: 1, Height: bounds.Height}, palette.border)
 
-	lineStarts, totalLines := state.overviewRulerLines(doc, value)
-	denom := float32(max(1, totalLines))
+	totalLines := max(1, doc.LineCount())
+	denom := float32(totalLines)
 	yForLine := func(line int) float32 {
 		if line < 0 {
 			line = 0
@@ -125,11 +125,21 @@ func (state *model) paintOverviewRuler(
 	}
 	if len(searchSpans) > 0 {
 		col := palette.accent
-		if len(searchSpans) > 0 {
-			step := max(1, len(searchSpans)/256)
+		step := max(1, len(searchSpans)/256)
+		const exactLineScanLimit = 512 * 1024
+		if len(value) <= exactLineScanLimit {
+			lineStarts, _ := state.overviewRulerLines(doc, value)
 			for i := 0; i < len(searchSpans); i += step {
 				ln := offsetToOverviewLine(lineStarts, searchSpans[i].Start)
 				y := yForLine(ln)
+				canvas.Fill(gfx.Rect{X: bounds.X + 3, Y: y, Width: max(2, bounds.Width-4), Height: 2.5}, col)
+			}
+		} else {
+			byteDenom := float32(max(1, len(value)))
+			spanH := max(1, bounds.Height-3)
+			for i := 0; i < len(searchSpans); i += step {
+				off := min(max(0, searchSpans[i].Start), len(value))
+				y := bounds.Y + (float32(off)/byteDenom)*spanH
 				canvas.Fill(gfx.Rect{X: bounds.X + 3, Y: y, Width: max(2, bounds.Width-4), Height: 2.5}, col)
 			}
 		}
@@ -145,8 +155,8 @@ func (state *model) paintOverviewRuler(
 	}
 
 	// 5. Current caret indicator line.
-	caretLine := offsetToOverviewLine(lineStarts, snapshot.Caret)
-	caretY := yForLine(caretLine)
+	caretLine, _ := doc.Position()
+	caretY := yForLine(caretLine - 1)
 	canvas.Fill(gfx.Rect{X: bounds.X + 1, Y: caretY, Width: bounds.Width - 2, Height: 2}, palette.text)
 
 	state.overviewRulerBounds[pane] = bounds
@@ -201,18 +211,17 @@ func (state *model) jumpOverviewRulerY(pane int, y float32) {
 	} else if ratio > 1 {
 		ratio = 1
 	}
-	val := state.cachedDocText(doc)
-	lineStarts, totalLines := state.overviewRulerLines(doc, val)
+	totalLines := max(1, doc.LineCount())
 	targetIdx := int(ratio * float32(max(0, totalLines-1)))
 	if targetIdx < 0 {
 		targetIdx = 0
-	} else if targetIdx >= len(lineStarts) {
-		targetIdx = len(lineStarts) - 1
+	} else if targetIdx >= totalLines {
+		targetIdx = totalLines - 1
 	}
 	state.activatePane(pane)
 	doc.GoToLine(targetIdx + 1)
 	if ed := state.codeEditorForPane(pane); ed != nil {
-		ed.Reveal(lineStarts[targetIdx])
+		ed.Reveal(doc.Editor.ByteOffset(doc.Editor.Caret()))
 	}
 	state.syncScrollFrom(pane)
 }

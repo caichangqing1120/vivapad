@@ -566,7 +566,7 @@ func (state *model) toggleComparisonSemanticPreview(view *compareView) {
 	view.semanticNormalized = true
 	view.forceRefresh = true
 	view.refresh()
-	msg := state.tr("Semantic JSON/XML preview active (original buffers unchanged)", "已启用 JSON/XML 语义归一化视图（原文档未修改）")
+	msg := state.tr("Semantic preview active (buffers unchanged)", "已启用 JSON/XML 语义归一化视图（原文档未修改）")
 	state.notice = msg
 	state.showToast(msg)
 }
