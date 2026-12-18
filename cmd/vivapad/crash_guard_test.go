@@ -114,3 +114,52 @@ func TestRecoveryFlushCompletesWithinOneSecond(t *testing.T) {
 		t.Fatalf("recovery flush took %s, want <= 1s", elapsed)
 	}
 }
+
+func TestInitCrashGuardReplacesStaleEmergencyHook(t *testing.T) {
+	var exited atomic.Int32
+	prevExit := crashguard.SetExitFunc(func(code int) { exited.Store(int32(code)) })
+	t.Cleanup(func() { crashguard.SetExitFunc(prevExit) })
+
+	// Simulate earlier startup models whose unregisterCrashHook was not called.
+	staleDir := t.TempDir()
+	stale := newStartupModelMode(nil, filepath.Join(staleDir, "session.json"), false)
+	stale.space.Current().Editor.Insert("stale-draft")
+
+	activeDir := t.TempDir()
+	activeSession := filepath.Join(activeDir, "session.json")
+	active := newStartupModelMode(nil, activeSession, false)
+	t.Cleanup(func() {
+		if active.unregisterCrashHook != nil {
+			active.unregisterCrashHook()
+		}
+	})
+	want := "active-emergency-draft"
+	active.space.Current().Editor.Insert(want)
+
+	cfg := wrapConfigWithCrashGuard(newConfig(active))
+	cfg.OnWake = func() { panic("synthetic replacement hook test") }
+	cfg = wrapConfigWithCrashGuard(cfg)
+	cfg.OnWake()
+	if exited.Load() != 2 {
+		t.Fatalf("expected crashguard exit code 2, got %d", exited.Load())
+	}
+
+	reopened := newStartupModelMode(nil, activeSession, false)
+	t.Cleanup(func() {
+		if reopened.unregisterCrashHook != nil {
+			reopened.unregisterCrashHook()
+		}
+	})
+	if got := reopened.space.Current().Editor.String(); got != want {
+		t.Fatalf("active recovered text = %q, want %q", got, want)
+	}
+	staleReopened := newStartupModelMode(nil, filepath.Join(staleDir, "session.json"), false)
+	t.Cleanup(func() {
+		if staleReopened.unregisterCrashHook != nil {
+			staleReopened.unregisterCrashHook()
+		}
+	})
+	if got := staleReopened.space.Current().Editor.String(); got != "" {
+		t.Fatalf("stale hook should have been replaced and not flushed, got %q", got)
+	}
+}

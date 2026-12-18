@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/vivaui/viva/app"
@@ -20,6 +21,10 @@ var (
 	crashBannerCopyID    = tree.ID(page, "crash-banner-copy")
 	crashBannerFolderID  = tree.ID(page, "crash-banner-folder")
 	crashBannerDismissID = tree.ID(page, "crash-banner-dismiss")
+
+	crashSnapshotHookMu    sync.Mutex
+	crashSnapshotHookID    uint64
+	crashSnapshotHookUnreg func()
 )
 
 type crashBannerState struct {
@@ -63,7 +68,22 @@ func (state *model) initCrashGuard() {
 	if state.unregisterCrashHook != nil {
 		state.unregisterCrashHook()
 	}
+	// Each process owns a single active crash-guard session (mirroring
+	// crashguard.Install and SetWorkerPanicHandler). Replacing any prior
+	// emergency-snapshot hook prevents abandoned test/session models from
+	// leaking memory or exhausting the 2s panic flush budget ahead of the
+	// active window.
+	crashSnapshotHookMu.Lock()
+	if crashSnapshotHookUnreg != nil {
+		crashSnapshotHookUnreg()
+		crashSnapshotHookUnreg = nil
+	}
 	unregHook := crashguard.RegisterEmergencyHook("emergency-snapshot", state.emergencySnapshot)
+	crashSnapshotHookID++
+	myHookID := crashSnapshotHookID
+	crashSnapshotHookUnreg = unregHook
+	crashSnapshotHookMu.Unlock()
+
 	inv := &state.invalidator
 	prevWorker := crashguard.SetWorkerPanicHandler(func(summary, reportPath string) {
 		if reportPath != "" {
@@ -78,6 +98,11 @@ func (state *model) initCrashGuard() {
 	})
 	state.unregisterCrashHook = func() {
 		unregHook()
+		crashSnapshotHookMu.Lock()
+		if crashSnapshotHookID == myHookID {
+			crashSnapshotHookUnreg = nil
+		}
+		crashSnapshotHookMu.Unlock()
 		crashguard.SetWorkerPanicHandler(prevWorker)
 	}
 	state.refreshCrashBanner()
