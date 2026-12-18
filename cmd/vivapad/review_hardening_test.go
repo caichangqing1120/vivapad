@@ -167,8 +167,9 @@ func TestReviewB05AndM07LargeOverlayIdentityAndStreamingPreserveCase(t *testing.
 		t.Fatal(err)
 	}
 	defer lf.Close()
-	// Because the match ends with lowercase 'b', it is MIXED case, NOT all-upper!
-	// Prefix sampling of first 4096 bytes would wrongly upper-case replacement to "HELLO".
+	// Because the match ends with lowercase 'b' after byte 4096, it is UpperFirst mixed case,
+	// NOT all-upper! Prefix sampling of the first 4096 bytes would wrongly upper-case to "HELLO",
+	// whereas full streaming aligns with in-memory PreserveCase ("Hello").
 	n, err := lf.ReplaceAll(context.Background(), longUpper, "hello", largefile.SearchOptions{MatchCase: true, PreserveCase: true})
 	if err != nil || n != 1 {
 		t.Fatalf("largefile ReplaceAll failed: n=%d err=%v", n, err)
@@ -177,8 +178,8 @@ func TestReviewB05AndM07LargeOverlayIdentityAndStreamingPreserveCase(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(afterBytes) != "head hello tail\n" {
-		t.Fatalf("streaming PreserveCase misclassified >4096 mixed-case match: got %q", string(afterBytes))
+	if string(afterBytes) != "head Hello tail\n" {
+		t.Fatalf("streaming PreserveCase misclassified >4096 mixed-case match: got %q, want %q", string(afterBytes), "head Hello tail\n")
 	}
 }
 
