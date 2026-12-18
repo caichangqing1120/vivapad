@@ -88,6 +88,11 @@ type logFilterState struct {
 	jsonScroll        int
 	jsonVisible       int
 	jsonSelectedField int
+	inspectCacheValid bool
+	inspectCacheLine  string
+	inspectFields     []logfilter.JSONField
+	inspectPretty     string
+	inspectHasJSON    bool
 	jsonFieldCount    int
 	focusPend         bool
 	ruleSetMenuOpen   bool
@@ -593,7 +598,7 @@ func (state *model) paintLogFilterPanel(canvas *gfx.Canvas, width, y, height flo
 			lf.ruleSetMenuOpen = !lf.ruleSetMenuOpen
 		}
 
-		canSaveRule := strings.TrimSpace(lf.query.String()) != "" || (lf.excludeQuery != nil && strings.TrimSpace(lf.excludeQuery.String()) != "")
+		canSaveRule := strings.TrimSpace(lf.query.String()) != "" || (lf.excludeQuery != nil && strings.TrimSpace(lf.excludeQuery.String()) != "") || lf.levelMask != 0
 		saveLabel := state.tr("Save Rule", "存为规则")
 		saveW := max(float32(62), canvas.TextWidth(saveLabel, 10.5)+14)
 		saveBounds := gfx.Rect{X: ruleRight - saveW, Y: statusY + 1, Width: saveW, Height: 19}
@@ -638,7 +643,22 @@ func (state *model) paintLogFilterPanel(canvas *gfx.Canvas, width, y, height flo
 		}
 		inspectLine = strings.TrimSuffix(raw[lineStart:lineEnd], "\r")
 	}
-	jsonFields, prettyJSON, hasJSON := logfilter.ParseJSONLine(inspectLine)
+	var jsonFields []logfilter.JSONField
+	var prettyJSON string
+	var hasJSON bool
+	const maxInspectJSONBytes = 256 << 10
+	if len(inspectLine) <= maxInspectJSONBytes {
+		if lf.inspectCacheValid && lf.inspectCacheLine == inspectLine {
+			jsonFields, prettyJSON, hasJSON = lf.inspectFields, lf.inspectPretty, lf.inspectHasJSON
+		} else {
+			jsonFields, prettyJSON, hasJSON = logfilter.ParseJSONLine(inspectLine)
+			lf.inspectCacheValid = true
+			lf.inspectCacheLine = inspectLine
+			lf.inspectFields = jsonFields
+			lf.inspectPretty = prettyJSON
+			lf.inspectHasJSON = hasJSON
+		}
+	}
 	listWidth := width
 	var drawerBounds gfx.Rect
 	if hasJSON && width >= 560 && listH >= 64 {

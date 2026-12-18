@@ -48,6 +48,7 @@ type largeView struct {
 	columnBase                                    int
 	clipped                                       bool
 	targetLine                                    int
+	targetColumn                                  int
 	jump                                          bool
 	preserveTop                                   bool
 	end                                           bool
@@ -269,9 +270,13 @@ func (view *largeView) move(top int) {
 }
 
 func (state *model) jumpLarge(doc *document.Document, line int, hit largefile.Match) {
+	state.jumpLargeCol(doc, line, 1, hit)
+}
+
+func (state *model) jumpLargeCol(doc *document.Document, line, col int, hit largefile.Match) {
 	state.cancelLargeEnd()
 	view := state.largeView(doc, state.activePane)
-	view.targetLine, view.jump, view.end = line, true, false
+	view.targetLine, view.targetColumn, view.jump, view.end = line, max(1, col), true, false
 	view.preserveTop = false
 	view.hit, view.selectHit = hit, hit.Line != 0
 	view.hitHasIdentity = false
@@ -375,9 +380,20 @@ func (state *model) refreshLargeWindow(doc *document.Document, pane int) largefi
 				view.anchor, view.caret = view.starts[index]+offset, view.starts[index]+end
 				view.columnBase = view.windowFocus.Column - utf8.RuneCountInString(line.Text[:offset])
 				code.Reveal(view.caret)
+			} else if view.targetColumn > 1 {
+				line := view.lines[index]
+				targetRune := view.targetColumn - 1
+				offset := 0
+				for rIdx := 0; rIdx < targetRune && offset < len(line.Text); rIdx++ {
+					_, sz := utf8.DecodeRuneInString(line.Text[offset:])
+					offset += sz
+				}
+				view.anchor, view.caret = view.starts[index]+offset, view.starts[index]+offset
+				code.Reveal(view.caret)
 			} else {
 				code.SetScrollX(0)
 			}
+			view.targetColumn = 0
 			view.jump, view.selectHit, view.preserveTop = false, false, false
 		}
 	}

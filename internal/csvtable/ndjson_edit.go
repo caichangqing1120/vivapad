@@ -15,13 +15,13 @@ var (
 )
 
 type jsonObjectProp struct {
-	key        string
-	keyStart   int
-	keyEnd     int
-	valStart   int
-	valEnd     int
-	valRaw     string
-	valKind    byte // '"', 'n' (number), 'b' (bool), '0' (null), '{', '['
+	key      string
+	keyStart int
+	keyEnd   int
+	valStart int
+	valEnd   int
+	valRaw   string
+	valKind  byte // '"', 'n' (number), 'b' (bool), '0' (null), '{', '['
 }
 
 // UpdateNDJSONLine updates a single field on the targetRow-th (0-based) non-empty
@@ -46,7 +46,7 @@ func UpdateNDJSONLine(src string, targetRow int, key, newValue string) (string, 
 		body := strings.TrimSuffix(rawLine, "\r")
 		trimmed := strings.TrimSpace(body)
 		if trimmed != "" {
-			var obj map[string]any
+			var obj map[string]json.RawMessage
 			if err := json.Unmarshal([]byte(trimmed), &obj); err == nil && obj != nil {
 				if rowIdx == targetRow {
 					updatedBody, err := patchJSONObjectLine(body, key, newValue)

@@ -15,6 +15,7 @@ import (
 	"vivapad/internal/drafttrash"
 	"vivapad/internal/largefile"
 	"vivapad/internal/logfilter"
+	"vivapad/internal/outline"
 	"vivapad/internal/pipeline"
 	"vivapad/internal/recent"
 )
@@ -426,5 +427,232 @@ func TestReviewN02N04N05N08MinorHardening(t *testing.T) {
 	state.openFolderFileInSplit(filepath.Join(t.TempDir(), "does-not-exist.txt"))
 	if state.splitEnabled || state.activePane != 0 {
 		t.Fatalf("openFolderFileInSplit leaked split state on failure: split=%v pane=%d", state.splitEnabled, state.activePane)
+	}
+}
+
+func TestCodexBotP2Findings(t *testing.T) {
+	// 1. selectCSVCell must sync editOriginal so keyboard-initiated edits can clear or write matching values.
+	state, drv := startDriver(t)
+	doc := state.space.Current()
+	doc.Name = "events.ndjson"
+	doc.Editor.Insert("{\"a\":\"one\",\"b\":\"two\"}\n")
+	state.toggleCSVTable()
+	if err := drv.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	st := state.csvTables[doc]
+	if st == nil {
+		t.Fatal("expected csvTable state")
+	}
+	st.editOriginal = "stale"
+	state.selectCSVTableCell(st, 0, 0)
+	if st.editOriginal != "one" {
+		t.Fatalf("selectCSVCell did not sync editOriginal: got %q, want %q", st.editOriginal, "one")
+	}
+	st.cellEditor = text.NewEditor("")
+	state.applyCSVCellEdit(doc, st)
+	if !strings.Contains(doc.Editor.String(), `"a":""`) {
+		t.Fatalf("clearing cell after keyboard select was skipped: %q", doc.Editor.String())
+	}
+
+	// 2. Severity-only log filter can be saved as rule set, and inverted + extra exclude preserves both predicates.
+	lf := state.ensureLogFilter()
+	lf.query = text.NewEditor("")
+	lf.excludeQuery = text.NewEditor("")
+	lf.levelMask = logfilter.LevelBitError | logfilter.LevelBitWarn
+	lf.invert = false
+	beforeRules := len(state.savedLogRuleSets)
+	state.saveCurrentLogRuleSet("")
+	if len(state.savedLogRuleSets) != beforeRules+1 {
+		t.Fatalf("severity-only rule set was not saved (count=%d)", len(state.savedLogRuleSets))
+	}
+	savedSev := state.savedLogRuleSets[len(state.savedLogRuleSets)-1]
+	if savedSev.LevelMask != lf.levelMask || savedSev.Name != "ERROR+WARN" {
+		t.Fatalf("unexpected severity-only rule set: %+v", savedSev)
+	}
+
+	lf.query = text.NewEditor("health")
+	lf.excludeQuery = text.NewEditor("metrics")
+	lf.invert = true
+	state.saveCurrentLogRuleSet("invert-combo")
+	combo := state.savedLogRuleSets[len(state.savedLogRuleSets)-1]
+	if !combo.Invert || combo.Include != "health" || combo.Exclude != "metrics" {
+		t.Fatalf("inverted+exclude rule set lost predicate: %+v", combo)
+	}
+	lf.invert = false
+	lf.query = text.NewEditor("")
+	lf.excludeQuery = text.NewEditor("")
+	state.applyLogRuleSet(combo)
+	if !lf.invert || lf.query.String() != "health" || lf.excludeQuery.String() != "metrics" {
+		t.Fatalf("applyLogRuleSet did not restore inverted+exclude: invert=%v q=%q ex=%q", lf.invert, lf.query.String(), lf.excludeQuery.String())
+	}
+
+	// 3. Reversed multi-selection vertical cursor addition must use active caret endpoint (base.Start).
+	doc2 := state.space.NewDocument()
+	doc2.Editor.Insert("abcdef\n123456\n")
+	state.space.Select(len(state.space.Documents) - 1)
+	state.paneDocs[0] = doc2
+	doc2.Editor.SetSelection(text.Range{Start: 1, End: 4})
+	state.multiSelections[0] = multiSelectionState{
+		doc:      doc2,
+		value:    doc2.Editor.String(),
+		ranges:   []text.Range{{Start: 1, End: 4}},
+		reversed: []bool{true},
+		active:   true,
+	}
+	state.addCursorVertical(false)
+	if len(state.multiSelections[0].ranges) != 2 {
+		t.Fatalf("expected 2 cursors, got %d", len(state.multiSelections[0].ranges))
+	}
+	// Line 2 starts at rune 7; col of Start=1 is 1 -> expected caret at rune 8 (not 11 from End=4).
+	if got := state.multiSelections[0].ranges[1].Start; got != 8 {
+		t.Fatalf("vertical cursor on reversed selection landed at rune %d, want 8", got)
+	}
+
+	// 4. Dragging the only tab out of a split pane collapses the empty source pane instead of duplicating it.
+	state2, _ := startDriver(t)
+	dLeft := state2.space.Current()
+	dRight := state2.space.NewDocument()
+	state2.splitEnabled = true
+	state2.paneOwner = map[*document.Document]int{dLeft: 0, dRight: 1}
+	state2.paneDocs = [2]*document.Document{dLeft, dRight}
+	state2.activePane = 0
+	state2.paneTabBounds[1] = gfx.Rect{X: 300, Y: 0, Width: 300, Height: 32}
+	state2.tabDragDoc = dLeft
+	state2.tabDragPane = 0
+	state2.tabDragging = true
+	state2.handlePointer(gfx.PointerEvent{Kind: gfx.PointerUp, X: 350, Y: 10})
+	if state2.splitEnabled {
+		t.Fatal("dragging the sole tab out of source pane left an empty duplicated split pane open")
+	}
+
+	// 5. Large-file :line:col jump honors column offset.
+	lfPath := filepath.Join(t.TempDir(), "large_col.txt")
+	if err := os.WriteFile(lfPath, []byte("first line\n0123456789abcdef\nthird line\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lfDoc, err := document.OpenLarge(lfPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lfDoc.LargeFile().Close()
+	state3, drv3 := startDriver(t)
+	state3.space.Documents = []*document.Document{lfDoc}
+	state3.space.Select(0)
+	state3.goToField = text.NewEditor("2:6")
+	state3.goToLine()
+	if err := drv3.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	lv := state3.largeView(lfDoc, 0)
+	_, col, _ := lv.position()
+	if col != 6 {
+		t.Fatalf("large-file :2:6 jump landed on col %d, want 6", col)
+	}
+}
+
+func TestRound2CodexClaudeFindings(t *testing.T) {
+	// B-01: Pipeline must not reuse stale cached output after equal-length middle edit beyond 4 KiB signature prefix.
+	state, _ := startDriver(t)
+	doc := state.space.Current()
+	prefix := strings.Repeat("a", 5000)
+	suffix := strings.Repeat("b", 5000)
+	doc.Editor.Insert(prefix + "midold" + suffix)
+	state.toggleTextPipeline()
+	ui := state.ensurePipelineUI()
+	ui.query = text.NewEditor("upper")
+	state.syncPipelinePreviewNow(doc)
+	if !ui.resultValid || !strings.Contains(ui.result.Output, "MIDOLD") {
+		t.Fatalf("expected initial pipeline output with MIDOLD, valid=%v", ui.resultValid)
+	}
+	// Replace "midold" with equal-length "midnew" in the middle (prefix 4096 and suffix 256 bytes unchanged!).
+	doc.Editor.SetSelection(text.Range{Start: 5000, End: 5006})
+	doc.Editor.Insert("midnew")
+	doc.Editor.MoveTo(0, false)
+	state.applyPipelineToDocument()
+	if got := doc.Editor.String(); !strings.Contains(got, "MIDNEW") || strings.Contains(got, "MIDOLD") {
+		t.Fatal("B-01 regression: Pipeline Apply overwrote middle equal-length edit with stale cached output")
+	}
+
+	// B-02: NDJSON row with huge float64-overflow number (1e400) must match parse row index on edit.
+	ndjsonSrc := "{\"id\":1,\"value\":1e400}\n{\"id\":2,\"value\":100}\n"
+	tbl, _ := csvtable.ParseNDJSONReader(strings.NewReader(ndjsonSrc), 10, 100)
+	if tbl == nil || len(tbl.Rows) != 2 {
+		t.Fatalf("expected 2 parsed NDJSON rows, got %+v", tbl)
+	}
+	patched, err := csvtable.UpdateNDJSONLine(ndjsonSrc, 0, "id", "99")
+	if err != nil {
+		t.Fatalf("UpdateNDJSONLine on 1e400 row 0 failed: %v", err)
+	}
+	if !strings.HasPrefix(patched, `{"id":99,"value":1e400}`) || !strings.Contains(patched, `{"id":2,"value":100}`) {
+		t.Fatalf("B-02 regression: row 0 edit drifted to row 1: %q", patched)
+	}
+
+	// B-03 & M-09: In Selection + Alt+Enter (selectAllFindMatchesAsMultiCursors) must stay inside selection bounds.
+	docSel := state.space.NewDocument()
+	state.space.Select(len(state.space.Documents) - 1)
+	state.paneDocs[0] = docSel
+	docSel.Editor.Insert("foo bar foo\noutside foo\n")
+	docSel.Editor.SetSelection(text.Range{Start: 0, End: 11}) // "foo bar foo"
+	state.searchOpen = true
+	state.setSearchInSelection(true)
+	state.query = text.NewEditor("foo")
+	if !state.selectAllFindMatchesAsMultiCursors() {
+		t.Fatal("expected selectAllFindMatchesAsMultiCursors to succeed inside selection")
+	}
+	if got := len(state.multiSelections[0].ranges); got != 2 {
+		t.Fatalf("B-03 regression: Alt+Enter under In Selection created %d cursors (escaped selection), want 2", got)
+	}
+
+	// M-01: Medium file (>512 KiB) restore fold headers must validate instead of failing on empty async cache.
+	medDoc := state.space.NewDocument()
+	medDoc.Name = "medium.go"
+	var sb strings.Builder
+	sb.WriteString("package main\nfunc alpha() {\n\tx := 1\n\t_ = x\n}\n")
+	pad := "// padding line for medium file threshold\n"
+	for sb.Len() < asyncFoldThresholdBytes+4096 {
+		sb.WriteString(pad)
+	}
+	medDoc.Editor.Insert(sb.String())
+	if err := state.applyFoldHeaders(medDoc, []int{1}); err != nil {
+		t.Fatalf("M-01 regression: applyFoldHeaders failed on >512KiB file: %v", err)
+	}
+	if !state.folded[medDoc][1] {
+		t.Fatal("M-01 regression: header line 1 was not folded")
+	}
+
+	// M-08: Outline JSONPath must preserve 64-bit integers beyond float64 precision.
+	qRes, err := outline.Query(`{"orderId":9007199254740993}`, ".json", "$.orderId")
+	if err != nil {
+		t.Fatalf("outline.Query failed: %v", err)
+	}
+	if strings.TrimSpace(qRes.Formatted) != "9007199254740993" {
+		t.Fatalf("M-08 regression: JSONPath rounded 64-bit int to %q", qRes.Formatted)
+	}
+
+	// M-07: trimLogSliceBoundaries must preserve valid UTF-8 and clean line starts/ends.
+	sliced := trimLogSliceBoundaries("半行\n中文日志第二行\n截断尾", true, true)
+	if sliced != "中文日志第二行\n" {
+		t.Fatalf("M-07 regression: trimLogSliceBoundaries got %q, want %q", sliced, "中文日志第二行\n")
+	}
+
+	// PERF-05: Local-window multi-cursor backspace handles multibyte/emoji cleanly without full-doc scan.
+	emoDoc := state.space.NewDocument()
+	state.space.Select(len(state.space.Documents) - 1)
+	state.paneDocs[0] = emoDoc
+	emoDoc.Editor.Insert("hi👍x\nlo👍y\n")
+	// Put carets right after each thumbs-up emoji (runes 3 and 8).
+	emoDoc.Editor.SetSelection(text.Range{Start: 8, End: 8})
+	state.multiSelections[0] = multiSelectionState{
+		doc:    emoDoc,
+		value:  emoDoc.Editor.String(),
+		ranges: []text.Range{{Start: 3, End: 3}, {Start: 8, End: 8}},
+		active: true,
+	}
+	if ok, err := state.editMultiSelection(0, "", multiDeleteBackward); !ok || err != nil {
+		t.Fatalf("multiDeleteBackward failed: ok=%v err=%v", ok, err)
+	}
+	if got := emoDoc.Editor.String(); got != "hix\nloy\n" {
+		t.Fatalf("PERF-05 regression: local grapheme backspace got %q, want %q", got, "hix\nloy\n")
 	}
 }

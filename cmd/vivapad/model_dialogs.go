@@ -144,7 +144,7 @@ func (state *model) goToLine() {
 			state.notice = fmt.Sprintf(state.tr("Enter a line from 1 to %d", "请输入 1 到 %d 之间的行号"), progress.Lines)
 			return
 		}
-		state.jumpLarge(doc, line, largefile.Match{})
+		state.jumpLargeCol(doc, line, col, largefile.Match{})
 		state.goToOpen, state.notice = false, ""
 		if line > progress.Lines {
 			state.notice = fmt.Sprintf(state.tr("Indexing to line %d...", "正在索引至第 %d 行…"), line)

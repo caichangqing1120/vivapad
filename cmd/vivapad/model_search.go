@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"sort"
 
 	"github.com/vivaui/viva/text"
 	"vivapad/internal/document"
@@ -58,6 +59,15 @@ func (state *model) captureSearchSelectionScope(doc *document.Document) {
 		startByte: doc.Editor.ByteOffset(r0),
 		endByte:   doc.Editor.ByteOffset(r1),
 		active:    true,
+	}
+}
+
+func (state *model) setSearchInSelection(enabled bool) {
+	state.searchInSelection = enabled
+	if enabled {
+		state.captureSearchSelectionScope(state.space.Current())
+	} else {
+		state.searchSelectionScope = searchSelectionBounds{}
 	}
 }
 
@@ -203,6 +213,19 @@ func (state *model) searchMatchCount() (current, total int, ok bool) {
 		}
 	}
 	spans := state.searchMarks()
+	if state.searchInSelection {
+		fromByte, toByte, ok := state.activeSearchSelectionBounds(doc)
+		if !ok {
+			return 0, 0, true
+		}
+		filtered := make([]text.Span, 0, len(spans))
+		for _, sp := range spans {
+			if sp.Start >= fromByte && sp.End <= toByte {
+				filtered = append(filtered, sp)
+			}
+		}
+		spans = filtered
+	}
 	total = len(spans)
 	sel := doc.Editor.Selection()
 	selStart, selEnd := doc.Editor.ByteOffset(sel.Start), doc.Editor.ByteOffset(sel.End)
@@ -210,9 +233,15 @@ func (state *model) searchMatchCount() (current, total int, ok bool) {
 		selStart, selEnd = selEnd, selStart
 	}
 	caret := doc.Editor.ByteOffset(doc.Editor.Caret())
-	for index, span := range spans {
-		if selStart == span.Start && selEnd == span.End || selStart == selEnd && caret >= span.Start && caret <= span.End {
-			current = index + 1
+	targetPos := selStart
+	if selStart == selEnd {
+		targetPos = caret
+	}
+	idx := sort.Search(len(spans), func(i int) bool { return spans[i].End >= targetPos })
+	for j := max(0, idx-1); j < len(spans) && j <= idx+1; j++ {
+		sp := spans[j]
+		if selStart == sp.Start && selEnd == sp.End || selStart == selEnd && caret >= sp.Start && caret <= sp.End {
+			current = j + 1
 			break
 		}
 	}
@@ -376,6 +405,20 @@ func (state *model) selectAllFindMatchesAsMultiCursors() bool {
 	if err != nil {
 		state.notice = err.Error()
 		return false
+	}
+	if state.searchInSelection {
+		fromByte, toByte, ok := state.activeSearchSelectionBounds(doc)
+		if !ok {
+			state.notice = state.tr("Select a range first for In Selection", "请先选中一段文本后再启用“仅在选区内”")
+			return false
+		}
+		inRange := make([]text.Span, 0, len(spans))
+		for _, sp := range spans {
+			if sp.Start >= fromByte && sp.End <= toByte {
+				inRange = append(inRange, sp)
+			}
+		}
+		spans = inRange
 	}
 	if len(spans) == 0 {
 		state.notice = "Text not found"

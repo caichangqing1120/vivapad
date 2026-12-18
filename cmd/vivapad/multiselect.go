@@ -339,8 +339,13 @@ func (state *model) addCursorVertical(up bool) {
 		return doc.Editor.RuneIndex(sb), doc.Editor.RuneIndex(eb)
 	}
 	var base text.Range
+	baseReversed := false
 	if selected.active && len(selected.ranges) > 0 {
-		base = selected.ranges[len(selected.ranges)-1]
+		last := len(selected.ranges) - 1
+		base = selected.ranges[last]
+		if last < len(selected.reversed) {
+			baseReversed = selected.reversed[last]
+		}
 	} else {
 		c := doc.Editor.Caret()
 		base = text.Range{Start: c, End: c}
@@ -349,6 +354,9 @@ func (state *model) addCursorVertical(up bool) {
 		*selected = multiSelectionState{doc: doc, value: value, ranges: []text.Range{base}, reversed: []bool{false}, active: true}
 	}
 	caret := base.End
+	if baseReversed {
+		caret = base.Start
+	}
 	bOff := doc.Editor.ByteOffset(caret)
 	line := strings.Count(value[:bOff], "\n")
 	curStart, _ := lineRuneBounds(line)
@@ -435,7 +443,7 @@ func (state *model) handleMultiCursorKey(pane int, event gfx.KeyEvent) bool {
 		state.addCursorVertical(event.Key == gfx.KeyUp)
 		return true
 	}
-	if event.Modifiers == (gfx.ModifierAlt|gfx.ModifierShift) {
+	if event.Modifiers == (gfx.ModifierAlt | gfx.ModifierShift) {
 		if r, ok := normalizedAltRune(event); ok && r == 'i' {
 			doc := state.paneDocument(pane)
 			if doc != nil && doc.Editor != nil && doc.Editor.Selection().Start != doc.Editor.Selection().End {

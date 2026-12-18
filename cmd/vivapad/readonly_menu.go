@@ -25,6 +25,36 @@ func (state *model) isReadOnly(doc *document.Document) bool {
 	return readonly
 }
 
+// isReadOnlyForPaint caches disk read-only metadata per paint frame so repeated
+// UI checks during a single paint never execute redundant os.Stat syscalls.
+func (state *model) isReadOnlyForPaint(doc *document.Document) bool {
+	if doc == nil {
+		return false
+	}
+	if state.readOnly[doc] || state.monitors[doc] != nil {
+		return true
+	}
+	if doc.LargeFile() != nil && (!doc.OverlayEditing() || doc.OverlaySaving()) {
+		return true
+	}
+	if doc.Path == "" {
+		return false
+	}
+	if state.paintFrame > 0 {
+		if s := state.docSession(doc); s != nil && s.fileROFrame == state.paintFrame && s.fileROPath == doc.Path {
+			return s.fileROVal
+		}
+		readonly, _ := document.FileReadOnly(doc.Path)
+		s := state.ensureDocSession(doc)
+		s.fileROFrame = state.paintFrame
+		s.fileROPath = doc.Path
+		s.fileROVal = readonly
+		return readonly
+	}
+	readonly, _ := document.FileReadOnly(doc.Path)
+	return readonly
+}
+
 func fileReadOnlyLabel() string {
 	if runtime.GOOS == "windows" {
 		return "Read-Only Attribute in Windows"

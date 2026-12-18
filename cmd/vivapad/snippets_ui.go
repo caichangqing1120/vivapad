@@ -20,14 +20,14 @@ var snippetClipboardRead = app.ClipboardText
 const snippetsCommand = "Insert Snippet..."
 
 var (
-	snippetsPanelID     = tree.ID(page, "snippets-panel")
-	snippetsFilterID    = tree.ID(page, "snippets-filter")
-	snippetsListID      = tree.ID(page, "snippets-list")
-	snippetsInsertID    = tree.ID(page, "snippets-insert")
-	snippetsNewBtnID    = tree.ID(page, "snippets-new")
-	snippetsEditID      = tree.ID(page, "snippets-edit")
-	snippetsDeleteID    = tree.ID(page, "snippets-delete")
-	snippetsCloseID     = tree.ID(page, "snippets-close")
+	snippetsPanelID      = tree.ID(page, "snippets-panel")
+	snippetsFilterID     = tree.ID(page, "snippets-filter")
+	snippetsListID       = tree.ID(page, "snippets-list")
+	snippetsInsertID     = tree.ID(page, "snippets-insert")
+	snippetsNewBtnID     = tree.ID(page, "snippets-new")
+	snippetsEditID       = tree.ID(page, "snippets-edit")
+	snippetsDeleteID     = tree.ID(page, "snippets-delete")
+	snippetsCloseID      = tree.ID(page, "snippets-close")
 	snippetsNameID       = tree.ID(page, "snippets-name")
 	snippetsPrefixID     = tree.ID(page, "snippets-prefix")
 	snippetsLangID       = tree.ID(page, "snippets-lang")

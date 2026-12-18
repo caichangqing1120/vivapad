@@ -21,18 +21,34 @@ type markdownASTCache struct {
 }
 
 type outlineSessionCache struct {
-	revision    uint64
-	size        int
-	mode        string
-	nodes       []outline.Node
-	err         error
-	totalNodes  int
-	maxDepth    int
-	hasStats    bool
-	flatQuery   string
-	flatGen     uint64
-	flat        []outline.FlatNode
-	hasFlat     bool
+	revision   uint64
+	baseRev    uint64
+	size       int64
+	mode       string
+	nodes      []outline.Node
+	err        error
+	totalNodes int
+	maxDepth   int
+	hasStats   bool
+	flatQuery  string
+	flatGen    uint64
+	flat       []outline.FlatNode
+	hasFlat    bool
+	pathRev    uint64
+	pathMode   string
+	pathExpr   string
+	pathRes    outline.QueryResult
+	pathErr    error
+	hasPath    bool
+}
+
+type statusSelectionCache struct {
+	revision  uint64
+	start     int
+	end       int
+	chineseUI bool
+	summary   string
+	valid     bool
 }
 
 // docSession aggregates per-document auxiliary caches and lightweight UI state
@@ -60,6 +76,10 @@ type docSession struct {
 	hasMarkdownAST             bool
 	outline                    outlineSessionCache
 	hasOutline                 bool
+	fileROFrame                uint64
+	fileROPath                 string
+	fileROVal                  bool
+	statusSel                  statusSelectionCache
 	pendingFollowBottom        bool
 	largeUnlockBannerShown     bool
 	largeUnlockBannerDismissed bool

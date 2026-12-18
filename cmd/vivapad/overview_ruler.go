@@ -80,6 +80,27 @@ func (state *model) paintOverviewRuler(
 	canvas.Fill(bounds, palette.gutter)
 	canvas.Fill(gfx.Rect{X: bounds.X, Y: bounds.Y, Width: 1, Height: bounds.Height}, palette.border)
 
+	// 1. Change history ticks (cached via changeDecorations; kept separate from compare bars).
+	var changeLines []components.CodeEditorGutterBar
+	if state.changeHistoryView != "off" {
+		changeLines = state.changeMarginLines(doc)
+	}
+	var compareBars []components.CodeEditorGutterBar
+	if view := state.activeComparison(); view != nil && view.docs[pane] == doc {
+		compareBars = view.bars[pane]
+	}
+
+	var searchSpans []text.Span
+	switch {
+	case state.incrementOpen && state.incrementHighlight && doc == state.space.Current():
+		searchSpans = state.incrementMatches
+	case state.searchOpen && doc == state.space.Current():
+		searchSpans = state.searchMarks()
+	case state.markedDocument == doc:
+		searchSpans = state.markedSpans
+	}
+
+	const exactLineScanLimit = 512 * 1024
 	totalLines := max(1, doc.LineCount())
 	denom := float32(totalLines)
 	yForLine := func(line int) float32 {
@@ -92,10 +113,8 @@ func (state *model) paintOverviewRuler(
 		return bounds.Y + (float32(line)/denom)*max(1, bounds.Height-3)
 	}
 
-	// 1. Change history ticks (left 3px lane).
-	changeLines := state.changeMarginLines(doc)
 	if len(changeLines) > 0 {
-		step := max(1, len(changeLines)/256)
+		step := max(1, (len(changeLines)+255)/256)
 		for i := 0; i < len(changeLines); i += step {
 			cl := changeLines[i]
 			y := yForLine(cl.Line)
@@ -104,30 +123,19 @@ func (state *model) paintOverviewRuler(
 	}
 
 	// 2. Compare diff ticks (full inner lane).
-	if view := state.activeComparison(); view != nil && view.docs[pane] == doc && len(view.bars[pane]) > 0 {
-		bars := view.bars[pane]
-		step := max(1, len(bars)/256)
-		for i := 0; i < len(bars); i += step {
-			b := bars[i]
+	if len(compareBars) > 0 {
+		step := max(1, (len(compareBars)+255)/256)
+		for i := 0; i < len(compareBars); i += step {
+			b := compareBars[i]
 			y := yForLine(b.Line)
 			canvas.Fill(gfx.Rect{X: bounds.X + 1, Y: y, Width: bounds.Width - 2, Height: 2.5}, b.Fill)
 		}
 	}
 
 	// 3. Search / Find-Mark ticks (center/right lane).
-	var searchSpans []text.Span
-	switch {
-	case state.incrementOpen && state.incrementHighlight && doc == state.space.Current():
-		searchSpans = state.incrementMatches
-	case state.searchOpen && doc == state.space.Current():
-		searchSpans = state.searchMarks()
-	case state.markedDocument == doc:
-		searchSpans = state.markedSpans
-	}
 	if len(searchSpans) > 0 {
 		col := palette.accent
-		step := max(1, len(searchSpans)/256)
-		const exactLineScanLimit = 512 * 1024
+		step := max(1, (len(searchSpans)+255)/256)
 		if len(value) <= exactLineScanLimit {
 			lineStarts, _ := state.overviewRulerLines(doc, value)
 			for i := 0; i < len(searchSpans); i += step {
@@ -148,14 +156,14 @@ func (state *model) paintOverviewRuler(
 
 	// 4. Bookmarks (right bright tick).
 	if len(bookmarks) > 0 {
-		step := max(1, len(bookmarks)/256)
+		step := max(1, (len(bookmarks)+255)/256)
 		for i := 0; i < len(bookmarks); i += step {
 			y := yForLine(bookmarks[i])
 			canvas.Fill(gfx.Rect{X: bounds.X + 2, Y: y, Width: bounds.Width - 3, Height: 3}, palette.bookmark)
 		}
 	}
 
-	// 5. Current caret indicator line.
+	// 5. Current caret indicator line (consistent line coordinate model with click-to-jump).
 	caretLine, _ := doc.Position()
 	caretY := yForLine(caretLine - 1)
 	canvas.Fill(gfx.Rect{X: bounds.X + 1, Y: caretY, Width: bounds.Width - 2, Height: 2}, palette.text)

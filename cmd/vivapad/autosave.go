@@ -99,7 +99,12 @@ func (state *model) tickAutoSave() {
 		state.autoSave.revisions = make(map[*document.Document]uint64)
 		state.autoSave.lastEditAt = make(map[*document.Document]time.Time)
 	}
-	needTimer := false
+	var nextDeadline time.Time
+	recordDeadline := func(at time.Time) {
+		if nextDeadline.IsZero() || at.Before(nextDeadline) {
+			nextDeadline = at
+		}
+	}
 	for _, doc := range state.space.Documents {
 		if !state.autoSaveEligible(doc) {
 			delete(state.autoSave.revisions, doc)
@@ -116,7 +121,7 @@ func (state *model) tickAutoSave() {
 		if !seen || prevRev != rev {
 			state.autoSave.revisions[doc] = rev
 			state.autoSave.lastEditAt[doc] = now
-			needTimer = true
+			recordDeadline(now.Add(delay))
 			continue
 		}
 		if now.Sub(state.autoSave.lastEditAt[doc]) >= delay {
@@ -124,13 +129,14 @@ func (state *model) tickAutoSave() {
 			delete(state.autoSave.revisions, doc)
 			delete(state.autoSave.lastEditAt, doc)
 		} else {
-			needTimer = true
+			recordDeadline(state.autoSave.lastEditAt[doc].Add(delay))
 		}
 	}
-	if needTimer && !now.Before(state.autoSave.wakeAt) {
+	if !nextDeadline.IsZero() && (!now.Before(state.autoSave.wakeAt) || nextDeadline.Before(state.autoSave.wakeAt)) {
 		// OnWake runs the maintenance pass, including this check, on the window thread.
-		state.autoSave.wakeAt = now.Add(delay)
-		time.AfterFunc(delay, state.invalidator.Invalidate)
+		wait := max(time.Millisecond, nextDeadline.Sub(now))
+		state.autoSave.wakeAt = nextDeadline
+		time.AfterFunc(wait, state.invalidator.Invalidate)
 	}
 }
 

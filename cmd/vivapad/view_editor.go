@@ -186,7 +186,8 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 		return
 	}
 	palette := state.palette()
-	if state.isReadOnly(doc) {
+	paneReadOnly := state.isReadOnlyForPaint(doc)
+	if paneReadOnly {
 		state.cancelDocumentComposition(doc)
 	}
 	theme := state.editorTheme()
@@ -228,7 +229,7 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 	snapshot := components.CodeEditorSnapshot{
 		ID: id, Label: "Text editor", Value: value,
 		ShapedBidi: state.shouldUseShapedEditor(doc, value), Direction: editorDirection(doc),
-		ReadOnly:       state.isReadOnly(doc),
+		ReadOnly:       paneReadOnly,
 		MarkerGutter:   true,
 		ShowCaret:      selection.Start == selection.End,
 		Caret:          doc.Editor.ByteOffset(doc.Editor.Caret()),

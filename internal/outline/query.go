@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 )
@@ -74,9 +75,14 @@ func decodeStructuredValue(src, lang string) (any, error) {
 	mode := strings.ToLower(strings.TrimSpace(lang))
 	if mode == ".json" || mode == ".json5" || mode == "json" || mode == "json5" ||
 		(strings.HasPrefix(strings.TrimSpace(src), "{") || strings.HasPrefix(strings.TrimSpace(src), "[")) {
+		dec := json.NewDecoder(strings.NewReader(src))
+		dec.UseNumber()
 		var v any
-		if err := json.Unmarshal([]byte(src), &v); err == nil {
-			return v, nil
+		if err := dec.Decode(&v); err == nil {
+			var extra any
+			if err := dec.Decode(&extra); errors.Is(err, io.EOF) {
+				return v, nil
+			}
 		}
 		if mode == ".json" || mode == "json" {
 			return nil, errors.New("invalid JSON document")

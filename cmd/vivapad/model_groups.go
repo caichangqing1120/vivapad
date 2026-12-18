@@ -84,22 +84,22 @@ type modelLargeFileState struct {
 // Document-keyed maps (cleaned on releaseDocument):
 // lineHighlighters, asyncHighlighters, ansiBackgrounds, styledMarks.
 type modelSyntaxThemeState struct {
-	styles             preferences.Styles
-	editorStyle        *editorStyleCache
-	udlPath            string
-	udls               []syntax.UDL
-	languageFilter     *text.Editor
-	showMoreLanguages  bool
-	syntax             syntax.Highlighter
-	lineHighlighters   map[*document.Document]syntax.LineHighlighter
-	asyncHighlighters  map[*document.Document]*syntax.AsyncLineHighlighter
-	ansiBackgrounds    map[*document.Document]*syntax.ANSIBackground
-	incrementHighlight bool
-	styledMarks        map[*document.Document]*styleMarkState
-	nextAutoTokenStyle int
-	languageOffset     int
-	languageVisible    int
-	styleMenuMode      string
+	styles               preferences.Styles
+	editorStyle          *editorStyleCache
+	udlPath              string
+	udls                 []syntax.UDL
+	languageFilter       *text.Editor
+	showMoreLanguages    bool
+	syntax               syntax.Highlighter
+	lineHighlighters     map[*document.Document]syntax.LineHighlighter
+	asyncHighlighters    map[*document.Document]*syntax.AsyncLineHighlighter
+	ansiBackgrounds      map[*document.Document]*syntax.ANSIBackground
+	incrementHighlight   bool
+	styledMarks          map[*document.Document]*styleMarkState
+	nextAutoTokenStyle   int
+	languageOffset       int
+	languageVisible      int
+	styleMenuMode        string
 	themeChoice          preferences.Theme
 	nativeThemeChoice    preferences.Theme
 	nativeAppearanceMode string
@@ -702,4 +702,5 @@ type modelEditorAuxState struct {
 	csvStatsPending  chan string
 	csvStatsTitle    string
 	sharePackUI      sharePackDialogState
+	paintFrame       uint64
 }

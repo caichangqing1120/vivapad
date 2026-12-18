@@ -81,7 +81,7 @@ func (state *model) handleSearchFieldOptionChord(event gfx.KeyEvent) (gfx.EventR
 		return gfx.EventResult{Handled: true, Repaint: true}, true
 	case 'l':
 		if inInlineSearch {
-			state.searchInSelection = !state.searchInSelection
+			state.setSearchInSelection(!state.searchInSelection)
 			return gfx.EventResult{Handled: true, Repaint: true}, true
 		}
 	}

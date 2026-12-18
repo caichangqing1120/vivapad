@@ -115,7 +115,7 @@ func Default() State {
 		NPCMode: "abbreviation", ChangeHistoryView: "margin",
 		RainbowCSV: true, AutoDetectLanguage: true, EditorConfigEnabled: true,
 		GroupLargeTypingUndo: true,
-		Print: printing.DefaultSettings(),
+		Print:                printing.DefaultSettings(),
 	}
 }
 

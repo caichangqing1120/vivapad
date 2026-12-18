@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,6 +35,7 @@ var (
 
 type logTimelineCacheEntry struct {
 	rev      uint64
+	baseRev  uint64
 	size     int64
 	timeline logfilter.Timeline
 }
@@ -60,14 +63,15 @@ func (state *model) logTimelineFor(doc *document.Document) (logfilter.Timeline, 
 	if doc == nil {
 		return logfilter.Timeline{}, false
 	}
-	if lf := doc.LargeFile(); lf != nil {
-		prog := lf.Progress()
-		if s := state.docSession(doc); s != nil && s.hasLogTimeline && s.logTimeline.rev == prog.Revision && s.logTimeline.size == prog.Size {
+	if doc.LargeFile() != nil {
+		snap := captureDocumentSnapshot(doc)
+		if s := state.docSession(doc); s != nil && s.hasLogTimeline &&
+			s.logTimeline.rev == snap.revision && s.logTimeline.baseRev == snap.baseRevision && s.logTimeline.size == snap.size {
 			return s.logTimeline.timeline, true
 		}
-		tl := logfilter.BuildTimelineReaderAt(lf, prog.Size, 48)
+		tl := logfilter.BuildTimelineReaderAt(snap.reader(), snap.size, 48)
 		s := state.ensureDocSession(doc)
-		s.logTimeline = logTimelineCacheEntry{rev: prog.Revision, size: prog.Size, timeline: tl}
+		s.logTimeline = logTimelineCacheEntry{rev: snap.revision, baseRev: snap.baseRevision, size: snap.size, timeline: tl}
 		s.hasLogTimeline = true
 		return tl, true
 	}
@@ -335,11 +339,13 @@ func (state *model) sliceTimelineBucketRange(doc *document.Document, lo, hi int)
 		return
 	}
 
-	// Fallback for un-timestamped logs: slice byte range across [lo .. hi].
+	// Fallback for un-timestamped logs: slice byte range across [lo .. hi] with
+	// UTF-8 and line-boundary trimming, reading through Overlay-aware documentSnapshot.
 	startOff := max(int64(0), b0.StartOffset)
 	var endOff int64
-	if lf := doc.LargeFile(); lf != nil {
-		total := doc.LargeContentLen()
+	if doc.LargeFile() != nil {
+		snap := captureDocumentSnapshot(doc)
+		total := snap.size
 		endOff = total
 		if hi+1 < len(tl.Buckets) {
 			endOff = min(total, tl.Buckets[hi+1].StartOffset)
@@ -349,16 +355,21 @@ func (state *model) sliceTimelineBucketRange(doc *document.Document, lo, hi int)
 			return
 		}
 		buf := make([]byte, span)
-		n, _ := lf.ReadAt(buf, startOff)
+		n, err := snap.reader().ReadAt(buf, startOff)
+		if err != nil && !errors.Is(err, io.EOF) {
+			state.notice = state.tr("Log slice failed: ", "日志截取失败：") + err.Error()
+			return
+		}
 		if n <= 0 {
 			return
 		}
-		state.openSlicedLogText(doc, string(buf[:n]))
+		state.openSlicedLogText(doc, trimLogSliceBoundaries(string(buf[:n]), startOff > 0, startOff+int64(n) < total))
 		return
 	}
 	if doc.Editor != nil {
 		raw := state.cachedDocText(doc)
-		endOff = int64(len(raw))
+		total := int64(len(raw))
+		endOff = total
 		if hi+1 < len(tl.Buckets) {
 			endOff = min(endOff, tl.Buckets[hi+1].StartOffset)
 		}
@@ -366,8 +377,33 @@ func (state *model) sliceTimelineBucketRange(doc *document.Document, lo, hi int)
 			return
 		}
 		span := min(endOff-startOff, int64(logfilter.DefaultSliceMaxBytes))
-		state.openSlicedLogText(doc, raw[startOff:startOff+span])
+		state.openSlicedLogText(doc, trimLogSliceBoundaries(raw[startOff:startOff+span], startOff > 0, startOff+span < total))
 	}
+}
+
+func trimLogSliceBoundaries(s string, trimHead, trimTail bool) string {
+	if s == "" {
+		return ""
+	}
+	if trimHead {
+		if nl := strings.IndexByte(s, '\n'); nl >= 0 && nl+1 < len(s) {
+			s = s[nl+1:]
+		} else {
+			for len(s) > 0 && !utf8.ValidString(s[:min(len(s), 4)]) {
+				s = s[1:]
+			}
+		}
+	}
+	if trimTail {
+		if nl := strings.LastIndexByte(s, '\n'); nl > 0 {
+			s = s[:nl+1]
+		} else {
+			for len(s) > 0 && !utf8.ValidString(s[max(0, len(s)-4):]) {
+				s = s[:len(s)-1]
+			}
+		}
+	}
+	return s
 }
 
 func (state *model) openSlicedLogText(srcDoc *document.Document, textBody string) {
@@ -472,7 +508,15 @@ func (state *model) applyLogRuleSet(rs logfilter.RuleSet) {
 		lf.excludeQuery.SetSelection(text.Range{Start: 0, End: lf.excludeQuery.RuneCount()})
 		lf.excludeQuery.Insert(rs.Exclude)
 	}
-	if rs.Include == "" && rs.Exclude != "" {
+	if rs.Invert && rs.Include != "" {
+		lf.query.SetSelection(text.Range{Start: 0, End: lf.query.RuneCount()})
+		lf.query.Insert(rs.Include)
+		if lf.excludeQuery != nil {
+			lf.excludeQuery.SetSelection(text.Range{Start: 0, End: lf.excludeQuery.RuneCount()})
+			lf.excludeQuery.Insert(rs.Exclude)
+		}
+		lf.invert = true
+	} else if rs.Include == "" && rs.Exclude != "" {
 		lf.query.SetSelection(text.Range{Start: 0, End: lf.query.RuneCount()})
 		lf.query.Insert(rs.Exclude)
 		if lf.excludeQuery != nil {
@@ -540,21 +584,42 @@ func (state *model) saveCurrentLogRuleSet(name string) {
 	if lf.excludeQuery != nil {
 		ex = strings.TrimSpace(lf.excludeQuery.String())
 	}
-	if q == "" && ex == "" {
+	if q == "" && ex == "" && lf.levelMask == 0 {
 		return
 	}
 	if strings.TrimSpace(name) == "" {
 		name = q
-		if name == "" {
+		if name == "" && ex != "" {
 			name = "NOT " + ex
+		}
+		if name == "" && lf.levelMask != 0 {
+			var lvls []string
+			if lf.levelMask&logfilter.LevelBitError != 0 {
+				lvls = append(lvls, "ERROR")
+			}
+			if lf.levelMask&logfilter.LevelBitWarn != 0 {
+				lvls = append(lvls, "WARN")
+			}
+			if lf.levelMask&logfilter.LevelBitInfo != 0 {
+				lvls = append(lvls, "INFO")
+			}
+			if lf.levelMask&logfilter.LevelBitDebug != 0 {
+				lvls = append(lvls, "DEBUG")
+			}
+			name = strings.Join(lvls, "+")
 		}
 		if len(name) > 22 {
 			name = name[:22]
 		}
 	}
-	rs := logfilter.RuleSet{Name: name, Regex: lf.regex, MatchCase: lf.matchCase, LevelMask: lf.levelMask}
+	rs := logfilter.RuleSet{Name: name, Regex: lf.regex, MatchCase: lf.matchCase, LevelMask: lf.levelMask, Invert: lf.invert}
 	if lf.invert {
-		rs.Exclude = q
+		if ex != "" {
+			rs.Include = q
+			rs.Exclude = ex
+		} else {
+			rs.Exclude = q
+		}
 	} else {
 		rs.Include = q
 		rs.Exclude = ex
@@ -587,14 +652,23 @@ func (state *model) exportLogRuleSetToFile(path string) error {
 		Regex:     lf.regex,
 		MatchCase: lf.matchCase,
 		LevelMask: lf.levelMask,
+		Invert:    lf.invert,
+	}
+	q := strings.TrimSpace(lf.query.String())
+	ex := ""
+	if lf.excludeQuery != nil {
+		ex = strings.TrimSpace(lf.excludeQuery.String())
 	}
 	if lf.invert {
-		rs.Exclude = strings.TrimSpace(lf.query.String())
-	} else {
-		rs.Include = strings.TrimSpace(lf.query.String())
-		if lf.excludeQuery != nil {
-			rs.Exclude = strings.TrimSpace(lf.excludeQuery.String())
+		if ex != "" {
+			rs.Include = q
+			rs.Exclude = ex
+		} else {
+			rs.Exclude = q
 		}
+	} else {
+		rs.Include = q
+		rs.Exclude = ex
 	}
 	if rs.Include == "" && rs.Exclude == "" && rs.LevelMask == 0 && len(state.savedLogRuleSets) > 0 {
 		rs = state.savedLogRuleSets[len(state.savedLogRuleSets)-1]

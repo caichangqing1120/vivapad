@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
@@ -39,6 +40,8 @@ type archiveMergeJob struct {
 	archivePath string
 	cancel      context.CancelFunc
 	reply       chan archiveMergeReply
+	mu          sync.Mutex
+	canceled    bool
 }
 
 type archiveExplorerState struct {
@@ -145,6 +148,9 @@ func (state *model) scrollArchivePanel(event gfx.ScrollEvent) gfx.EventResult {
 func (state *model) cancelArchiveMerge() {
 	if job := state.archiveExplorer.mergeJob; job != nil {
 		state.archiveExplorer.mergeJob = nil
+		job.mu.Lock()
+		job.canceled = true
+		job.mu.Unlock()
 		if job.cancel != nil {
 			job.cancel()
 		}
@@ -253,15 +259,18 @@ func (state *model) mergeSelectedArchiveEntries(meta *compressedDocMeta) {
 			wake()
 			return
 		}
-		if err := ctx.Err(); err != nil {
+		job.mu.Lock()
+		aborted := job.canceled || ctx.Err() != nil
+		if !aborted {
+			job.reply <- archiveMergeReply{outPath: outPath, stats: stats}
+		}
+		job.mu.Unlock()
+		if aborted {
 			if outPath != "" {
 				_ = os.Remove(outPath)
 			}
-			job.reply <- archiveMergeReply{err: err}
-			wake()
 			return
 		}
-		job.reply <- archiveMergeReply{outPath: outPath, stats: stats}
 		wake()
 	})
 	state.invalidator.Invalidate()

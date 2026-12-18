@@ -212,7 +212,7 @@ func (state *model) paintToolbar(canvas *gfx.Canvas, width float32) {
 		x += 10
 	}
 	doc := state.space.Current()
-	editable := !state.isReadOnly(doc)
+	editable := !state.isReadOnlyForPaint(doc)
 	canUndo, canRedo := false, false
 	if doc.OverlayEditing() && !doc.OverlaySaving() {
 		_, canUndo = doc.Overlay().HistoryStart(false)
@@ -464,7 +464,10 @@ func (state *model) paintTabs(canvas *gfx.Canvas, width float32) {
 		showDirtyDot := doc.Dirty() && hovered != closeID && focused != closeID
 		showCloseIcon := !showDirtyDot && (tabSelected || tabHovered || focused == closeID)
 		showSeparator := !tabHovered && index+1 < len(state.space.Documents) && index-start+1 < visible && index+1 != state.space.Active
-		tip := state.tabTooltipText(doc)
+		tip := ""
+		if tabHovered || focused == id {
+			tip = state.tabTooltipText(doc)
+		}
 		state.paintTabFace(canvas, doc, rect, id, pinID, closeID, label, tabSelected, showPin, showDirtyDot || showCloseIcon, showSeparator)
 		canvas.HitWithOptions(id, rect, label, gfx.HitOptions{Role: gfx.RoleTab, Selected: tabSelected, Hint: tip})
 		if tip != "" {

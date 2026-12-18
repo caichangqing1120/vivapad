@@ -161,7 +161,7 @@ func (state *model) currentPreferences() preferences.State {
 		CustomTheme:         customThemeName,
 		PreferredLightTheme: state.preferredLightTheme,
 		PreferredDarkTheme:  state.preferredDarkTheme,
-		FontSize: state.fontSize, SubFontSize: state.subFontSize, ZoomSync: state.zoomSync, TabWidth: state.tabWidth,
+		FontSize:            state.fontSize, SubFontSize: state.subFontSize, ZoomSync: state.zoomSync, TabWidth: state.tabWidth,
 		Wrap: state.wrap, LineNumbers: state.showLineNumbers,
 		IndentMode: state.indentMode, AutoIndent: state.autoIndent, AutoClose: state.autoClose,
 		GroupLargeTypingUndo: state.groupLargeTypingUndo,

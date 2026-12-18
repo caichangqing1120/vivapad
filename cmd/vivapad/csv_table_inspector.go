@@ -415,6 +415,7 @@ func (state *model) selectCSVTableCell(st *csvTableState, rowPos, colIdx int) {
 			val = cells[colIdx]
 		}
 		st.cellEditor = text.NewEditor(val)
+		st.editOriginal = val
 	}
 }
 

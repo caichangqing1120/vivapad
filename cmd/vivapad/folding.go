@@ -13,11 +13,39 @@ import (
 )
 
 type foldCache struct {
-	value      string
-	mode       string
-	editor     *text.Editor
-	lineCursor uint64
-	regions    []syntax.FoldRegion
+	value       string
+	mode        string
+	editor      *text.Editor
+	lineCursor  uint64
+	lineTracked bool
+	regions     []syntax.FoldRegion
+}
+
+func (state *model) armFoldLineTracking(doc *document.Document) {
+	if doc == nil || doc.Editor == nil || len(state.folded[doc]) == 0 {
+		return
+	}
+	mode := state.languageFor(doc)
+	valLen := len(state.cachedDocText(doc))
+	if entry := state.asyncFoldCache[doc]; entry != nil {
+		entry.mu.Lock()
+		if !entry.foldTracked || entry.foldEditor != doc.Editor || entry.foldPrevMode != mode {
+			entry.foldEditor = doc.Editor
+			entry.foldCursor = doc.Editor.TrackLineEdits()
+			entry.foldPrevLen = valLen
+			entry.foldPrevMode = mode
+			entry.foldTracked = true
+		}
+		entry.mu.Unlock()
+	}
+	if cached, ok := state.foldCache[doc]; ok {
+		if !cached.lineTracked || cached.editor != doc.Editor || cached.mode != mode {
+			cached.editor = doc.Editor
+			cached.lineCursor = doc.Editor.TrackLineEdits()
+			cached.lineTracked = true
+			state.foldCache[doc] = cached
+		}
+	}
 }
 
 func migrateFoldedHeaders(folded map[int]bool, oldRegions []syntax.FoldRegion, edits []text.LineEdit, complete bool, prevLen int) map[int]bool {
@@ -115,29 +143,37 @@ func (state *model) foldRegions(doc *document.Document) []syntax.FoldRegion {
 	}
 	regions := syntax.FoldRegions(mode, value)
 	var lineCursor uint64
+	var lineTracked bool
 	if doc != nil && doc.Editor != nil {
-		if ok && cached.mode == mode && cached.editor == doc.Editor && len(state.folded[doc]) > 0 {
-			edits, next, complete := doc.Editor.LineEditsSince(cached.lineCursor, nil)
-			lineCursor = next
-			migrated := migrateFoldedHeaders(state.folded[doc], cached.regions, edits, complete, len(cached.value))
-			migrated = intersectFoldedWithRegions(migrated, regions)
-			if len(migrated) == 0 {
-				delete(state.folded, doc)
+		if len(state.folded[doc]) > 0 {
+			if ok && cached.lineTracked && cached.mode == mode && cached.editor == doc.Editor {
+				edits, next, complete := doc.Editor.LineEditsSince(cached.lineCursor, nil)
+				lineCursor = next
+				lineTracked = true
+				migrated := migrateFoldedHeaders(state.folded[doc], cached.regions, edits, complete, len(cached.value))
+				migrated = intersectFoldedWithRegions(migrated, regions)
+				if len(migrated) == 0 {
+					delete(state.folded, doc)
+					lineTracked = false
+				} else {
+					state.folded[doc] = migrated
+				}
 			} else {
-				state.folded[doc] = migrated
-			}
-		} else {
-			if ok && cached.mode != mode {
-				delete(state.folded, doc)
-			} else if len(state.folded[doc]) > 0 {
-				kept := intersectFoldedWithRegions(state.folded[doc], regions)
-				if len(kept) == 0 {
+				if ok && cached.mode != mode {
 					delete(state.folded, doc)
 				} else {
-					state.folded[doc] = kept
+					kept := intersectFoldedWithRegions(state.folded[doc], regions)
+					if len(kept) == 0 {
+						delete(state.folded, doc)
+					} else {
+						state.folded[doc] = kept
+					}
+				}
+				if len(state.folded[doc]) > 0 {
+					lineCursor = doc.Editor.TrackLineEdits()
+					lineTracked = true
 				}
 			}
-			lineCursor = doc.Editor.TrackLineEdits()
 		}
 	} else {
 		delete(state.folded, doc)
@@ -146,7 +182,7 @@ func (state *model) foldRegions(doc *document.Document) []syntax.FoldRegion {
 	if doc != nil {
 		ed = doc.Editor
 	}
-	state.foldCache[doc] = foldCache{value: value, mode: mode, editor: ed, lineCursor: lineCursor, regions: regions}
+	state.foldCache[doc] = foldCache{value: value, mode: mode, editor: ed, lineCursor: lineCursor, lineTracked: lineTracked, regions: regions}
 	return regions
 }
 
@@ -191,6 +227,31 @@ func (state *model) applyFoldHeaders(doc *document.Document, headers []int) erro
 		return nil
 	}
 	regions := state.foldRegions(doc)
+	if len(regions) == 0 && doc != nil && doc.Editor != nil {
+		value, mode := state.cachedDocText(doc), state.languageFor(doc)
+		if len(value) >= asyncFoldThresholdBytes && len(value) <= asyncFoldMaxBytes {
+			computed := syntax.FoldRegions(mode, value)
+			if len(computed) > 0 {
+				if state.asyncFoldCache == nil {
+					state.asyncFoldCache = make(map[*document.Document]*asyncFoldEntry)
+				}
+				entry := state.asyncFoldCache[doc]
+				if entry == nil {
+					entry = &asyncFoldEntry{}
+					state.asyncFoldCache[doc] = entry
+				}
+				rev := doc.Editor.TrackEdits()
+				entry.mu.Lock()
+				entry.regions = computed
+				entry.doneRev = rev
+				entry.doneMode = mode
+				entry.hasDone = true
+				entry.intersectCount = -1
+				entry.mu.Unlock()
+				regions = computed
+			}
+		}
+	}
 	valid := make(map[int]bool, len(regions))
 	for _, region := range regions {
 		valid[region.Header] = true
@@ -207,6 +268,7 @@ func (state *model) applyFoldHeaders(doc *document.Document, headers []int) erro
 		for _, line := range headers {
 			state.folded[doc][line] = true
 		}
+		state.armFoldLineTracking(doc)
 		state.moveCaretOutOfFold(doc)
 	}
 	return nil
@@ -296,6 +358,7 @@ func (state *model) toggleFold(doc *document.Document, header int) {
 			delete(state.folded[doc], header)
 		} else {
 			state.folded[doc][header] = true
+			state.armFoldLineTracking(doc)
 			state.moveCaretOutOfFold(doc)
 		}
 		state.invalidator.Invalidate()
@@ -353,6 +416,7 @@ func (state *model) foldCommand(doc *document.Document, command string) {
 			}
 		}
 	}
+	state.armFoldLineTracking(doc)
 	state.moveCaretOutOfFold(doc)
 	state.notice = command
 }

@@ -59,11 +59,19 @@ const (
 )
 
 type pipelineAsyncJob struct {
-	gen    uint64
-	doc    *document.Document
-	full   bool
-	cancel context.CancelFunc
-	reply  chan pipelineAsyncReply
+	gen      uint64
+	doc      *document.Document
+	editor   *text.Editor
+	srcRev   uint64
+	baseRev  uint64
+	largeTop int
+	spec     string
+	selA     int
+	selB     int
+	scope    pipelineScopeKind
+	full     bool
+	cancel   context.CancelFunc
+	reply    chan pipelineAsyncReply
 }
 
 type pipelineAsyncReply struct {
@@ -75,34 +83,56 @@ type pipelineAsyncReply struct {
 }
 
 type pipelineUIState struct {
-	open        bool
-	query       *text.Editor
-	focusPend   bool
-	offset      int
-	visible     int
-	lastDoc     *document.Document
-	lastSigLen  int
-	lastSigH    uint64
-	lastSpec    string
-	lastSelA    int
-	lastSelB    int
-	scope       pipelineScopeKind
-	scopeLines  int
-	result      pipeline.Result
-	errText     string
-	lines       []string
-	srcLines    []string
-	diffRows    []historyDiffRow
-	diffPreview bool
-	helpOpen    bool
-	history     []string
-	historyIdx  int
-	generation  uint64
-	resultValid bool
-	resultGen   uint64
-	running     bool
-	job         *pipelineAsyncJob
-	fullJob     *pipelineAsyncJob
+	open         bool
+	query        *text.Editor
+	focusPend    bool
+	offset       int
+	visible      int
+	lastDoc      *document.Document
+	lastEditor   *text.Editor
+	lastSrcRev   uint64
+	lastBaseRev  uint64
+	lastLargeTop int
+	lastSigLen   int
+	lastSigH     uint64
+	lastSpec     string
+	lastSelA     int
+	lastSelB     int
+	scope        pipelineScopeKind
+	scopeLines   int
+	result       pipeline.Result
+	errText      string
+	lines        []string
+	srcLines     []string
+	diffRows     []historyDiffRow
+	diffPreview  bool
+	helpOpen     bool
+	history      []string
+	historyIdx   int
+	generation   uint64
+	resultValid  bool
+	resultGen    uint64
+	running      bool
+	job          *pipelineAsyncJob
+	fullJob      *pipelineAsyncJob
+}
+
+func (state *model) pipelineSourceIdentity(doc *document.Document) (*text.Editor, uint64, uint64, int) {
+	if doc == nil {
+		return nil, 0, 0, 0
+	}
+	if doc.LargeFile() != nil {
+		snap := captureDocumentSnapshot(doc)
+		top := 0
+		if lv := state.largeView(doc, state.activePane); lv != nil {
+			top = lv.top
+		}
+		return nil, snap.revision, snap.baseRevision, top
+	}
+	if doc.Editor == nil {
+		return nil, 0, 0, 0
+	}
+	return doc.Editor, doc.Editor.TrackEdits(), 0, 0
 }
 
 func (state *model) ensurePipelineUI() *pipelineUIState {
@@ -201,9 +231,20 @@ func (state *model) consumePipelineResult() {
 			if reply.gen != ui.generation || errors.Is(reply.err, context.Canceled) {
 				return
 			}
-			src, _, _, _, ok := state.pipelineSource(job.doc)
-			if !ok {
-				src = ""
+			curEd, curRev, curBaseRev, curTop := state.pipelineSourceIdentity(job.doc)
+			if curEd != job.editor || curRev != job.srcRev || curBaseRev != job.baseRev || curTop != job.largeTop ||
+				ui.query.String() != job.spec {
+				ui.resultValid = false
+				ui.lastSpec = "\x00"
+				state.invalidator.Invalidate()
+				return
+			}
+			src, selA, selB, scope, ok := state.pipelineSource(job.doc)
+			if !ok || selA != job.selA || selB != job.selB || scope != job.scope {
+				ui.resultValid = false
+				ui.lastSpec = "\x00"
+				state.invalidator.Invalidate()
+				return
 			}
 			ui.applyPipelineResult(src, reply.result, reply.err)
 			state.invalidator.Invalidate()
@@ -501,9 +542,12 @@ func (state *model) syncPipelinePreviewMode(doc *document.Document, forceSync bo
 		ui.diffRows = nil
 		return
 	}
+	ed, srcRev, baseRev, largeTop := state.pipelineSourceIdentity(doc)
 	sigLen, sigH := contentSignature(src)
 	spec := ui.query.String()
-	if ui.lastDoc == doc && ui.lastSigLen == sigLen && ui.lastSigH == sigH &&
+	if ui.lastDoc == doc && ui.lastEditor == ed && ui.lastSrcRev == srcRev &&
+		ui.lastBaseRev == baseRev && ui.lastLargeTop == largeTop &&
+		ui.lastSigLen == sigLen && ui.lastSigH == sigH &&
 		ui.lastSpec == spec && ui.lastSelA == selA && ui.lastSelB == selB && ui.scope == scope {
 		if forceSync && (!ui.resultValid || ui.running || ui.resultGen != ui.generation) {
 			if ui.job != nil && ui.job.cancel != nil {
@@ -518,7 +562,8 @@ func (state *model) syncPipelinePreviewMode(doc *document.Document, forceSync bo
 		}
 		return
 	}
-	ui.lastDoc, ui.lastSigLen, ui.lastSigH = doc, sigLen, sigH
+	ui.lastDoc, ui.lastEditor, ui.lastSrcRev, ui.lastBaseRev, ui.lastLargeTop = doc, ed, srcRev, baseRev, largeTop
+	ui.lastSigLen, ui.lastSigH = sigLen, sigH
 	ui.lastSpec, ui.lastSelA, ui.lastSelB = spec, selA, selB
 	ui.scope = scope
 	ui.scopeLines = pipelineInputLineCount(src)
@@ -542,7 +587,20 @@ func (state *model) syncPipelinePreviewMode(doc *document.Document, forceSync bo
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	job := &pipelineAsyncJob{gen: gen, doc: doc, cancel: cancel, reply: make(chan pipelineAsyncReply, 1)}
+	job := &pipelineAsyncJob{
+		gen:      gen,
+		doc:      doc,
+		editor:   ed,
+		srcRev:   srcRev,
+		baseRev:  baseRev,
+		largeTop: largeTop,
+		spec:     spec,
+		selA:     selA,
+		selB:     selB,
+		scope:    scope,
+		cancel:   cancel,
+		reply:    make(chan pipelineAsyncReply, 1),
+	}
 	ui.job = job
 	ui.running = true
 	wake := state.invalidator.Invalidate

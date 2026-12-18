@@ -125,15 +125,42 @@ func (state *model) unindentMultiSelection(pane int) (bool, error) {
 	return before != after, nil
 }
 
-func multiGraphemeBoundaries(value string) []int {
-	boundaries := []int{0}
-	runes := 0
-	for graphemes := uniseg.NewGraphemes(value); graphemes.Next(); {
+// multiLocalDeleteTarget computes the adjacent grapheme deletion range using a
+// bounded local window around the caret instead of allocating a full-document
+// grapheme boundary slice (avoiding >100 MiB allocations on large files).
+func multiLocalDeleteTarget(doc *document.Document, before string, selection text.Range, kind multiEditKind) text.Range {
+	if selection.Start < selection.End {
+		return selection
+	}
+	caret := selection.Start
+	byteOff := doc.Editor.ByteOffset(caret)
+	const windowBytes = 128
+	winStart := max(0, byteOff-windowBytes)
+	for winStart > 0 && winStart < len(before) && before[winStart]&0xC0 == 0x80 {
+		winStart--
+	}
+	// Expand backward slightly past any line boundary inside the window if available.
+	if nl := strings.LastIndexByte(before[winStart:byteOff], '\n'); nl >= 0 {
+		winStart = winStart + nl
+	}
+	winEnd := min(len(before), byteOff+windowBytes)
+	for winEnd < len(before) && before[winEnd]&0xC0 == 0x80 {
+		winEnd++
+	}
+	if winStart >= winEnd {
+		return selection
+	}
+	baseRune := doc.Editor.RuneIndex(winStart)
+	segment := before[winStart:winEnd]
+	boundaries := make([]int, 1, 32)
+	boundaries[0] = baseRune
+	runes := baseRune
+	for graphemes := uniseg.NewGraphemes(segment); graphemes.Next(); {
 		start, end := graphemes.Positions()
-		runes += utf8.RuneCountInString(value[start:end])
+		runes += utf8.RuneCountInString(segment[start:end])
 		boundaries = append(boundaries, runes)
 	}
-	return boundaries
+	return multiDeleteTarget(selection, kind, boundaries)
 }
 
 func multiDeleteTarget(selection text.Range, kind multiEditKind, boundaries []int) text.Range {
@@ -169,7 +196,6 @@ func (state *model) editMultiSelection(pane int, value string, kind multiEditKin
 	deleting := kind == multiDeleteBackward || kind == multiDeleteForward ||
 		kind == multiDeleteWordBackward || kind == multiDeleteWordForward ||
 		kind == multiDeleteLineStart || kind == multiDeleteLineEnd
-	var boundaries []int
 	type indexedEdit struct {
 		index  int
 		target text.Range
@@ -191,10 +217,7 @@ func (state *model) editMultiSelection(pane int, value string, kind multiEditKin
 				doc.Editor.MoveLineBoundary(kind == multiDeleteLineEnd, true)
 				target = doc.Editor.Selection()
 			default:
-				if boundaries == nil {
-					boundaries = multiGraphemeBoundaries(before)
-				}
-				target = multiDeleteTarget(selection, kind, boundaries)
+				target = multiLocalDeleteTarget(doc, before, selection, kind)
 			}
 		}
 		edits = append(edits, indexedEdit{index: index, target: target})

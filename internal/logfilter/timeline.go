@@ -318,6 +318,7 @@ type RuleSet struct {
 	Description string   `json:"description,omitempty"`
 	Include     string   `json:"include,omitempty"`
 	Exclude     string   `json:"exclude,omitempty"`
+	Invert      bool     `json:"invert,omitempty"`
 	Regex       bool     `json:"regex,omitempty"`
 	MatchCase   bool     `json:"match_case,omitempty"`
 	LevelMask   uint8    `json:"level_mask,omitempty"`

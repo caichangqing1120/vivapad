@@ -261,8 +261,11 @@ func ParseNDJSONReader(r io.Reader, inferLines, maxRows int) (*Table, bool) {
 		objects = append(objects, obj)
 		lineIdx++
 	}
+	if err := sc.Err(); err != nil {
+		truncated = true
+	}
 	if len(headers) == 0 || len(objects) == 0 {
-		return nil, false
+		return nil, truncated
 	}
 	rows := make([][]string, len(objects))
 	for i, obj := range objects {

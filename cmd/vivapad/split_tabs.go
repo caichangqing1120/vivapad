@@ -237,7 +237,7 @@ func (state *model) tabTooltipText(doc *document.Document) string {
 		tip = state.localizedUntitledName(doc)
 	}
 	var tags []string
-	if state.isReadOnly(doc) {
+	if state.isReadOnlyForPaint(doc) {
 		tags = append(tags, state.tr("Read-Only", "只读"))
 	}
 	if doc.LargeFile() != nil {
@@ -331,7 +331,10 @@ func (state *model) paintPaneTabs(canvas *gfx.Canvas, pane int, bounds gfx.Rect)
 		showCloseIcon := !showDirtyDot && (tabSelected || tabHovered || focused == closeID)
 		nextSelected := local+1 < len(docs) && docs[local+1] == selected
 		showSeparator := !tabHovered && local+1 < len(docs) && local-state.paneTabOffset[pane]+1 < visible && !nextSelected
-		tip := state.tabTooltipText(doc)
+		tip := ""
+		if tabHovered || focused == id {
+			tip = state.tabTooltipText(doc)
+		}
 		state.paintTabFace(canvas, doc, rect, id, pinID, closeID, label, tabSelected, showPin, showDirtyDot || showCloseIcon, showSeparator)
 		canvas.HitWithOptions(id, rect, label, gfx.HitOptions{Role: gfx.RoleTab, Selected: tabSelected, Hint: tip})
 		if tip != "" {

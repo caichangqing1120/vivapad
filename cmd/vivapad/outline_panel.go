@@ -63,27 +63,28 @@ func (state *model) outlineForDoc(doc *document.Document) ([]outline.Node, error
 	}
 	mode := state.languageFor(doc)
 	s := state.ensureDocSession(doc)
-	if lf := doc.LargeFile(); lf != nil {
+	if doc.LargeFile() != nil {
 		if !strings.EqualFold(mode, ".json") {
 			return nil, nil, false
 		}
-		prog := lf.Progress()
-		if s.hasOutline && s.outline.size == int(prog.Size) && s.outline.revision == prog.Revision && s.outline.mode == mode {
+		snap := captureDocumentSnapshot(doc)
+		if s.hasOutline && s.outline.size == snap.size && s.outline.revision == snap.revision &&
+			s.outline.baseRev == snap.baseRevision && s.outline.mode == mode {
 			state.outlineCacheDoc, state.outlineNodes, state.outlineErr = doc, s.outline.nodes, s.outline.err
 			return s.outline.nodes, s.outline.err, true
 		}
-		scanCap := min(prog.Size, int64(32<<20))
-		nodes, _, err := outline.ParseJSONStream(io.NewSectionReader(lf, 0, scanCap), 2000, 6)
+		scanCap := min(snap.size, int64(32<<20))
+		nodes, _, err := outline.ParseJSONStream(io.NewSectionReader(snap.reader(), 0, scanCap), 2000, 6)
 		totalNodes, maxDepth := 0, 0
 		if err == nil {
 			totalNodes, maxDepth = outline.CountStats(nodes)
 		}
 		s.outline = outlineSessionCache{
-			revision: prog.Revision, size: int(prog.Size), mode: mode,
+			revision: snap.revision, baseRev: snap.baseRevision, size: snap.size, mode: mode,
 			nodes: nodes, err: err, totalNodes: totalNodes, maxDepth: maxDepth, hasStats: err == nil,
 		}
 		s.hasOutline = true
-		state.outlineCacheDoc, state.outlineCacheLen, state.outlineCacheHash, state.outlineCacheMode = doc, int(prog.Size), prog.Revision, mode
+		state.outlineCacheDoc, state.outlineCacheLen, state.outlineCacheHash, state.outlineCacheMode = doc, int(snap.size), snap.revision, mode
 		state.outlineNodes, state.outlineErr = nodes, err
 		return nodes, err, true
 	}
@@ -114,7 +115,7 @@ func (state *model) outlineForDoc(doc *document.Document) ([]outline.Node, error
 		totalNodes, maxDepth = outline.CountStats(nodes)
 	}
 	s.outline = outlineSessionCache{
-		revision: rev, size: len(value), mode: mode,
+		revision: rev, size: int64(len(value)), mode: mode,
 		nodes: nodes, err: err, totalNodes: totalNodes, maxDepth: maxDepth, hasStats: err == nil,
 	}
 	s.hasOutline = true
@@ -283,8 +284,9 @@ func (state *model) paintOutlinePanel(canvas *gfx.Canvas, bounds gfx.Rect) {
 	canvas.HitWithOptions(outlineCopySubtreeID, subBtn, state.tr("Copy Subtree", "复制子树"), gfx.HitOptions{Role: gfx.RoleButton, Disabled: !subEnabled, SkipFocus: true})
 	if subEnabled && canvas.Clicked(outlineCopySubtreeID) {
 		sub := ""
-		if lf := doc.LargeFile(); lf != nil {
-			sub = outline.ExtractSubtreeReaderAt(lf, doc.LargeContentLen(), selectedNode, 4<<20)
+		if doc.LargeFile() != nil {
+			snap := captureDocumentSnapshot(doc)
+			sub = outline.ExtractSubtreeReaderAt(snap.reader(), snap.size, selectedNode, 4<<20)
 		} else if doc.Editor != nil {
 			sub = outline.ExtractSubtree(state.cachedDocText(doc), selectedNode)
 		}
@@ -362,7 +364,22 @@ func (state *model) paintOutlinePanel(canvas *gfx.Canvas, bounds gfx.Rect) {
 	surface := state.settingsColors()
 	treeTop := bounds.Y + 72
 	if outline.IsPathQuery(query) && supported && err == nil && doc != nil && doc.Editor != nil {
-		qRes, qErr := outline.Query(state.cachedDocText(doc), state.languageFor(doc), query)
+		qRev := doc.Editor.TrackEdits()
+		qMode := state.languageFor(doc)
+		os := state.ensureDocSession(doc)
+		var qRes outline.QueryResult
+		var qErr error
+		if os.outline.hasPath && os.outline.pathRev == qRev && os.outline.pathMode == qMode && os.outline.pathExpr == query {
+			qRes, qErr = os.outline.pathRes, os.outline.pathErr
+		} else {
+			qRes, qErr = outline.Query(state.cachedDocText(doc), qMode, query)
+			os.outline.pathRev = qRev
+			os.outline.pathMode = qMode
+			os.outline.pathExpr = query
+			os.outline.pathRes = qRes
+			os.outline.pathErr = qErr
+			os.outline.hasPath = true
+		}
 		qH := float32(118)
 		if qErr != nil {
 			qH = 52

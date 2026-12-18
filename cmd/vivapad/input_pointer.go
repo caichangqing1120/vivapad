@@ -205,10 +205,20 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 					if idx := state.documentIndex(doc); idx >= 0 {
 						state.space.Select(idx)
 					}
-					if state.paneDocs[pane] == doc {
-						if remaining := state.paneTabs(pane); len(remaining) > 0 {
-							state.paneDocs[pane] = remaining[0]
+					var nextSource *document.Document
+					for _, cand := range state.space.Documents {
+						if cand != doc && state.paneOwner[cand] == pane {
+							nextSource = cand
+							break
 						}
+					}
+					if nextSource != nil {
+						if state.paneDocs[pane] == doc {
+							state.paneDocs[pane] = nextSource
+						}
+					} else if state.comparison == nil {
+						state.resetPaneOwnership()
+						state.toggleSplit()
 					}
 					state.paneTabScratch = [2][]*document.Document{}
 				} else {

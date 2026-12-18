@@ -381,6 +381,10 @@ func inlineDiffSpans(lineText, peerText string) []text.Span {
 	}
 	midLine := lineTrimmed[prefix:end]
 	midPeer := peerTrimmed[prefix:peerEnd]
+	// Pre-check byte complexity before allocating []rune and offset arrays on giant single-line payloads.
+	if len(midLine) == 0 || len(midPeer) == 0 || len(midLine) > 65536 || len(midPeer) > 65536 || int64(len(midLine))*int64(len(midPeer)) > 65536*4 {
+		return []text.Span{{Start: prefix, End: end}}
+	}
 	a := make([]rune, 0, len(midLine))
 	offsets := make([]int, 0, len(midLine)+1)
 	for pos, r := range midLine {

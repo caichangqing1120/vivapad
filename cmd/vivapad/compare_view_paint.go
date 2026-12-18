@@ -626,17 +626,28 @@ func (state *model) writeBackComparisonNormalized(view *compareView) {
 		pending = append(pending, preparedWrite{doc: doc, batch: batch})
 	}
 	written := 0
+	var failedDoc string
+	var failedErr error
 	for _, item := range pending {
 		if err := item.batch.Apply(); err != nil {
-			msg := fmt.Sprintf(state.tr("Write back failed for %s: %v", "写回失败（%s）：%v"), item.doc.Name, err)
-			state.notice = msg
-			state.showToastKind(msg, toastError)
+			failedDoc, failedErr = item.doc.Name, err
 			break
 		}
 		written++
 	}
 	view.forceRefresh = true
 	view.refresh()
+	if failedErr != nil {
+		var msg string
+		if written > 0 {
+			msg = fmt.Sprintf(state.tr("Partial write back (%d succeeded; %s failed: %v)", "部分写回失败（已写回 %d 侧，%s 失败：%v）"), written, failedDoc, failedErr)
+		} else {
+			msg = fmt.Sprintf(state.tr("Write back failed for %s: %v", "写回失败（%s）：%v"), failedDoc, failedErr)
+		}
+		state.notice = msg
+		state.showToastKind(msg, toastError)
+		return
+	}
 	if written > 0 {
 		msg := state.tr("Wrote normalized JSON/XML back to buffer(s)", "已将语义归一化后的 JSON/XML 写回原文档（可撤销）")
 		state.notice = msg
