@@ -531,6 +531,7 @@ func newModel() *model {
 		lastRecovery: recovery.State{Active: -1},
 	}
 	state.winHeaderScheme = "A"
+	state.markdownSplit.ratio = 0.5
 	state.fontLigatures = true
 	state.smoothWheel = true
 	state.shortcuts, _ = shortcuts.Load("", state.shortcutCatalog())

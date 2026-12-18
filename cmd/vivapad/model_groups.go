@@ -127,6 +127,7 @@ type modelSearchReplaceState struct {
 	liveSearchDoc                 *document.Document
 	liveSearchMark                text.Span
 	markdownPreviewOpen           bool
+	markdownSplit                 markdownSplitState
 	markdownSync                  markdownPreviewSyncState
 	incrementOpen                 bool
 	incrementMatchCase            bool

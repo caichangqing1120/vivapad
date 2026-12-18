@@ -10,6 +10,7 @@ import (
 func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 	if event.Kind == gfx.PointerDown || event.Kind == gfx.PointerExit && !event.Captured {
 		state.selectionDragDoc = nil
+		state.markdownSplit.dragging = false
 	}
 	if state.overlayModal() {
 		return gfx.EventResult{}
@@ -297,6 +298,9 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 				return gfx.EventResult{Handled: true, Repaint: true, Focus: event.Target}
 			}
 		}
+	}
+	if event.Target == markdownSplitterID {
+		return state.markdownSplitPointer(event)
 	}
 	if state.splitEnabled {
 		if event.Kind == gfx.PointerDown && event.Target == splitterID {

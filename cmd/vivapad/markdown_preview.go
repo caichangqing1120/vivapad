@@ -15,7 +15,18 @@ import (
 
 const markdownPreviewCommand = "Markdown Preview"
 
-var markdownLinkScope = tree.Sub(page, tree.Name("markdown-preview-links"))
+var (
+	markdownLinkScope  = tree.Sub(page, tree.Name("markdown-preview-links"))
+	markdownSplitterID = tree.ID(page, "markdown-preview-splitter")
+)
+
+type markdownSplitState struct {
+	bounds     gfx.Rect
+	ratio      float32
+	centerX    float32
+	grabOffset float32
+	dragging   bool
+}
 
 func (state *model) shouldShowMarkdownPreview(doc *document.Document) bool {
 	if !state.markdownPreviewOpen || doc == nil || doc.Lightweight() || doc.LargeFile() != nil {
@@ -25,16 +36,41 @@ func (state *model) shouldShowMarkdownPreview(doc *document.Document) bool {
 	return lang == ".md" || lang == ".markdown"
 }
 
+func (state *model) markdownSplitter(canvas *gfx.Canvas) components.Resizable {
+	split := &state.markdownSplit
+	return components.BeginResizable(canvas, state.uiTheme(), gfx.ID{}, split.bounds, split.ratio).
+		LimitsPx(220, 120).HandleSize(8).Step(16)
+}
+
 func (state *model) paintMarkdownSplit(canvas *gfx.Canvas, bounds gfx.Rect, doc *document.Document) {
-	palette := state.palette()
-	half := max(220, bounds.Width/2)
-	left := gfx.Rect{X: bounds.X, Y: bounds.Y, Width: half - 1, Height: bounds.Height}
-	divider := gfx.Rect{X: bounds.X + half - 1, Y: bounds.Y, Width: 2, Height: bounds.Height}
-	right := gfx.Rect{X: bounds.X + half + 1, Y: bounds.Y, Width: max(120, bounds.Width-half-1), Height: bounds.Height}
-	state.paintPane(canvas, left, 0, doc)
+	state.markdownSplit.bounds = bounds
+	layout := state.markdownSplitter(canvas).Paint(state.tr("Resize Markdown preview", "调整 Markdown 预览宽度"))
+	// Keep the preview divider's accessibility semantics aligned with the editor splitter.
+	canvas.HitWithOptions(markdownSplitterID, layout.Hit, state.tr("Resize Markdown preview", "调整 Markdown 预览宽度"), gfx.HitOptions{
+		Role: gfx.RoleSlider, Cursor: gfx.PointerCursorResizeHorizontal,
+	})
+	state.markdownSplit.centerX = layout.Hit.X + layout.Hit.Width/2
+	// Keep the whole drag target clear of the editor scrollbar and preview hits.
+	padding := (layout.Hit.Width - layout.Handle.Width) / 2
+	state.paintPane(canvas, layout.First.Inset(gfx.Insets{Right: padding}), 0, doc)
 	state.syncPreviewFromEditor(state.codeEditorForPane(0), doc)
-	canvas.Fill(divider, palette.border)
-	state.paintMarkdownPreview(canvas, right, doc)
+	state.paintMarkdownPreview(canvas, layout.Second.Inset(gfx.Insets{Left: padding}), doc)
+}
+
+func (state *model) markdownSplitPointer(event gfx.PointerEvent) gfx.EventResult {
+	split := &state.markdownSplit
+	switch event.Kind {
+	case gfx.PointerDown:
+		split.dragging = event.Button == gfx.PointerButtonPrimary
+		split.grabOffset = event.X - split.centerX
+	case gfx.PointerMove, gfx.PointerUp:
+		if split.dragging && event.Captured {
+			split.ratio = state.markdownSplitter(nil).FractionAt(event.X - split.grabOffset)
+			split.dragging = event.Kind == gfx.PointerMove
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
+	return gfx.EventResult{Handled: true}
 }
 
 func (state *model) scrollMarkdownPreview(event gfx.ScrollEvent) gfx.EventResult {
