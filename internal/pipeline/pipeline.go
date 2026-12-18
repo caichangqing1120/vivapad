@@ -408,7 +408,9 @@ func stageReplace(ctx context.Context, lines []string, args []string) ([]string,
 	out := make([]string, len(lines))
 	totalBytes := 0
 	var lineBuf strings.Builder
-	hasContextAnchor := strings.Contains(pat, "^") || strings.Contains(pat, `\A`) || strings.Contains(pat, `\b`) || strings.Contains(pat, `\B`)
+	hasContextAnchor := strings.Contains(pat, "^") || strings.Contains(pat, "$") ||
+		strings.Contains(pat, `\A`) || strings.Contains(pat, `\z`) || strings.Contains(pat, `\Z`) ||
+		strings.Contains(pat, `\b`) || strings.Contains(pat, `\B`)
 	const maxAnchoredMatchesPerLine = 262144
 	for i, l := range lines {
 		if i&63 == 0 {
@@ -496,11 +498,11 @@ func stageReplace(ctx context.Context, lines []string, args []string) ([]string,
 				}
 			}
 			if m[0] == m[1] && m[0] == lastNonEmptyEnd {
-				if pos >= len(l) {
+				if m[1] >= len(l) {
 					break
 				}
-				_, sz := utf8.DecodeRuneInString(l[pos:])
-				pos += max(1, sz)
+				_, sz := utf8.DecodeRuneInString(l[m[1]:])
+				pos = m[1] + max(1, sz)
 				continue
 			}
 			segLen := m[0] - last
@@ -512,10 +514,10 @@ func stageReplace(ctx context.Context, lines []string, args []string) ([]string,
 			lineBuf.Write(expanded)
 			last = m[1]
 			if m[0] == m[1] {
-				if pos >= len(l) {
+				if m[1] >= len(l) {
 					break
 				}
-				_, sz := utf8.DecodeRuneInString(l[pos:])
+				_, sz := utf8.DecodeRuneInString(l[m[1]:])
 				pos = m[1] + max(1, sz)
 			} else {
 				lastNonEmptyEnd = m[1]

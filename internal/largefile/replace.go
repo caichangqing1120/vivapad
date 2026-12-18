@@ -366,6 +366,8 @@ const (
 	largeCaseUpper
 	largeCaseLower
 	largeCaseTitle
+	largeCaseUpperFirst
+	largeCaseLowerFirst
 )
 
 func classifyLargeRangeCase(ctx context.Context, file *File, start, end int64) largeCaseStyle {
@@ -420,8 +422,16 @@ func classifyLargeRangeCase(ctx context.Context, file *File, start, end int64) l
 			} else if unicode.IsLower(r) {
 				lowers++
 			}
-			if uppers > 0 && lowers > 0 && (hasLaterUpper || !unicode.IsUpper(firstLetter)) {
-				return largeCaseMixed
+			if uppers > 0 && lowers > 0 {
+				if unicode.IsUpper(firstLetter) && hasLaterUpper {
+					return largeCaseUpperFirst
+				}
+				if unicode.IsLower(firstLetter) {
+					return largeCaseLowerFirst
+				}
+				if !unicode.IsUpper(firstLetter) {
+					return largeCaseMixed
+				}
 			}
 		}
 		if rerr != nil && !errors.Is(rerr, io.EOF) {
@@ -431,7 +441,7 @@ func classifyLargeRangeCase(ctx context.Context, file *File, start, end int64) l
 	if letters == 0 {
 		return largeCaseMixed
 	}
-	if uppers == letters && (letters > 1 || unicode.IsUpper(firstLetter)) {
+	if uppers == letters {
 		if letters > 1 {
 			return largeCaseUpper
 		}
@@ -442,6 +452,12 @@ func classifyLargeRangeCase(ctx context.Context, file *File, start, end int64) l
 	}
 	if unicode.IsUpper(firstLetter) && !hasLaterUpper {
 		return largeCaseTitle
+	}
+	if unicode.IsUpper(firstLetter) {
+		return largeCaseUpperFirst
+	}
+	if unicode.IsLower(firstLetter) {
+		return largeCaseLowerFirst
 	}
 	return largeCaseMixed
 }
@@ -461,6 +477,18 @@ func applyLargeCaseStyle(style largeCaseStyle, replacement string) string {
 			return replacement
 		}
 		return string(unicode.ToUpper(r)) + strings.ToLower(replacement[size:])
+	case largeCaseUpperFirst:
+		r, size := utf8.DecodeRuneInString(replacement)
+		if r == utf8.RuneError && size <= 1 {
+			return replacement
+		}
+		return string(unicode.ToUpper(r)) + replacement[size:]
+	case largeCaseLowerFirst:
+		r, size := utf8.DecodeRuneInString(replacement)
+		if r == utf8.RuneError && size <= 1 {
+			return replacement
+		}
+		return string(unicode.ToLower(r)) + replacement[size:]
 	default:
 		return replacement
 	}

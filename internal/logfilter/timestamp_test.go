@@ -39,4 +39,23 @@ func TestParseJSONLine(t *testing.T) {
 	if !strings.Contains(pretty, `"traceId": "tr-99"`) {
 		t.Fatalf("pretty JSON missing traceId: %s", pretty)
 	}
+
+	// Integers exceeding 2^53 must preserve exact precision without float64 rounding.
+	bigLine := `{"id":9007199254740993,"nested":{"snowflake":9007199254740995}}`
+	bigFields, bigPretty, ok := ParseJSONLine(bigLine)
+	if !ok || len(bigFields) != 2 {
+		t.Fatalf("ParseJSONLine(big) = (%+v, %t)", bigFields, ok)
+	}
+	foundExact := false
+	for _, f := range bigFields {
+		if f.Key == "id" && f.Value == "9007199254740993" {
+			foundExact = true
+		}
+	}
+	if !foundExact {
+		t.Fatalf("large integer field lost precision: %+v", bigFields)
+	}
+	if !strings.Contains(bigPretty, `"id": 9007199254740993`) || !strings.Contains(bigPretty, `"snowflake": 9007199254740995`) {
+		t.Fatalf("pretty JSON rounded large integers:\n%s", bigPretty)
+	}
 }

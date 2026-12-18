@@ -63,6 +63,20 @@ func TestExecuteReplaceIncrementalBoundsAndZeroWidth(t *testing.T) {
 	if star.Output != "X" {
 		t.Fatalf("a* replace = %q, want %q", star.Output, "X")
 	}
+	endAnchored, err := Execute("abc\ndef", `replace $ X`)
+	if err != nil {
+		t.Fatalf("end-anchored $ replace failed: %v", err)
+	}
+	if endAnchored.Output != "abcX\ndefX" {
+		t.Fatalf("end-anchored $ replace = %q, want %q", endAnchored.Output, "abcX\ndefX")
+	}
+	endZ, err := Execute("abc", `replace \z X`)
+	if err != nil {
+		t.Fatalf("end-anchored \\z replace failed: %v", err)
+	}
+	if endZ.Output != "abcX" {
+		t.Fatalf("end-anchored \\z replace = %q, want %q", endZ.Output, "abcX")
+	}
 
 	// Single 9 MiB line expanded 2x exceeds 16 MiB MaxOutputBytes and must fail fast incrementally.
 	hugeLine := strings.Repeat("a", 9<<20)

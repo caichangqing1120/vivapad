@@ -377,7 +377,10 @@ func indexPaletteWorkspace(ctx context.Context, roots []string, seen map[string]
 		if foldertree.CheckCanonicalPath(root) != nil {
 			continue
 		}
-		excludes := searchfiles.LoadRootGitignorePatterns(root)
+		var gitLayers []searchfiles.GitignoreLayer
+		if rootPats := searchfiles.LoadRootGitignorePatterns(root); len(rootPats) > 0 {
+			gitLayers = append(gitLayers, searchfiles.GitignoreLayer{BaseDir: "", Patterns: rootPats})
+		}
 		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if ctx.Err() != nil {
 				return fs.SkipAll
@@ -389,13 +392,23 @@ func indexPaletteWorkspace(ctx context.Context, roots []string, seen map[string]
 				name := entry.Name()
 				rel, _ := filepath.Rel(root, path)
 				relSlash := filepath.ToSlash(rel)
+				for len(gitLayers) > 0 {
+					top := gitLayers[len(gitLayers)-1].BaseDir
+					if top == "" || relSlash == top || strings.HasPrefix(relSlash, top+"/") {
+						break
+					}
+					gitLayers = gitLayers[:len(gitLayers)-1]
+				}
 				if entry.IsDir() {
-					if strings.HasPrefix(name, ".") || paletteSkipDirs[name] || searchfiles.MatchesAnyExcludeEntry(relSlash, name, excludes, true) {
+					if strings.HasPrefix(name, ".") || paletteSkipDirs[name] || searchfiles.MatchesGitignoreLayers(relSlash, name, gitLayers, true) {
 						return fs.SkipDir
+					}
+					if nested := searchfiles.LoadRootGitignorePatterns(path); len(nested) > 0 {
+						gitLayers = append(gitLayers, searchfiles.GitignoreLayer{BaseDir: relSlash, Patterns: nested})
 					}
 					return nil
 				}
-				if searchfiles.MatchesAnyExcludeEntry(relSlash, name, excludes, false) {
+				if searchfiles.MatchesGitignoreLayers(relSlash, name, gitLayers, false) {
 					return nil
 				}
 			}

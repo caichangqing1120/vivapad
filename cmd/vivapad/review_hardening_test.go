@@ -882,4 +882,44 @@ func TestCodexBotReview6411756254Findings(t *testing.T) {
 	if got := doc.Editor.String(); got != want {
 		t.Fatalf("multi-cursor mixed line-toggle = %q, want %q", got, want)
 	}
+
+	// 4. Command Center workspace indexing must honor nested .gitignore layers.
+	ws := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(ws); err == nil {
+		ws = resolved
+	}
+	if err := os.MkdirAll(filepath.Join(ws, "src", "generated"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(ws, "other", "generated"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "src", ".gitignore"), []byte("generated/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "src", "generated", "skip.go"), []byte("package g"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "src", "main.go"), []byte("package main"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "other", "generated", "keep.go"), []byte("package o"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ch := make(chan []paletteEntry, 8)
+	indexPaletteWorkspace(context.Background(), []string{ws}, make(map[string]bool), ch, func() {})
+	close(ch)
+	var indexed []string
+	for batch := range ch {
+		for _, e := range batch {
+			indexed = append(indexed, e.detail)
+		}
+	}
+	joined := strings.Join(indexed, "\n")
+	if strings.Contains(joined, "src/generated/skip.go") {
+		t.Fatalf("Command Center indexed nested .gitignore excluded file: %v", indexed)
+	}
+	if !strings.Contains(joined, "src/main.go") || !strings.Contains(joined, "other/generated/keep.go") {
+		t.Fatalf("Command Center missed expected workspace files: %v", indexed)
+	}
 }
