@@ -34,3 +34,15 @@ func TestExecuteMultiStageLogAndJSONLPipeline(t *testing.T) {
 		t.Fatalf("csv pipeline = %q, want %q", csvRes.Output, want)
 	}
 }
+
+func TestExecuteJQPreservesValidNullJSONLRecords(t *testing.T) {
+	src := "null\n{\"x\":1}\nnot-json\nnull\n"
+	res, err := Execute(src, `jq .`)
+	if err != nil {
+		t.Fatalf("Execute jq . failed: %v", err)
+	}
+	want := "null\n{\"x\":1}\nnull\n"
+	if res.Output != want {
+		t.Fatalf("jq . output = %q, want %q", res.Output, want)
+	}
+}

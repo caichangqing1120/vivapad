@@ -774,4 +774,18 @@ func TestCodexBotRound2P2Findings(t *testing.T) {
 	if !strings.HasSuffix(exported.Name, ".tsv") || !strings.Contains(exported.Editor.String(), "col1\tcol2") {
 		t.Fatalf("virtual TSV export lost TSV format: name=%q content=%q", exported.Name, exported.Editor.String())
 	}
+
+	// 3. Draft Trash filter must cache normalized search index and skip recomputing on unchanged repaints.
+	draftDoc := state.space.NewDocument()
+	draftDoc.Editor.Insert("UniqueNeedlePayload for draft trash filter cache")
+	state.recordClosedDraft(draftDoc)
+	state.openDraftTrashDialog()
+	state.draftTrashUI.filter.Insert("uniqueneedlepayload")
+	state.rebuildDraftTrashFilter()
+	if len(state.draftTrashUI.filtered) != 1 || len(state.draftTrashUI.searchIndex) != len(state.draftTrashUI.entries) {
+		t.Fatalf("expected 1 cached draft match, filtered=%v index=%d", state.draftTrashUI.filtered, len(state.draftTrashUI.searchIndex))
+	}
+	if allocs := testing.AllocsPerRun(20, func() { state.rebuildDraftTrashFilter() }); allocs > 2 {
+		t.Fatalf("repeated rebuildDraftTrashFilter allocated %.0f times per paint, want cached fast path", allocs)
+	}
 }

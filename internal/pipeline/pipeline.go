@@ -720,14 +720,17 @@ func stageJQ(ctx context.Context, lines []string, args []string) ([]string, erro
 			continue
 		}
 		var v any
-		if json.Unmarshal([]byte(trimmed), &v) != nil {
-			if start := strings.IndexByte(trimmed, '{'); start >= 0 {
-				if end := strings.LastIndexByte(trimmed, '}'); end > start {
-					_ = json.Unmarshal([]byte(trimmed[start:end+1]), &v)
+		parsed := false
+		if json.Unmarshal([]byte(trimmed), &v) == nil {
+			parsed = true
+		} else if start := strings.IndexByte(trimmed, '{'); start >= 0 {
+			if end := strings.LastIndexByte(trimmed, '}'); end > start {
+				if json.Unmarshal([]byte(trimmed[start:end+1]), &v) == nil {
+					parsed = true
 				}
 			}
 		}
-		if v == nil {
+		if !parsed {
 			continue
 		}
 		for _, item := range formatJQValues(evalJSONPath(v, path)) {

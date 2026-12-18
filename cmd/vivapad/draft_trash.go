@@ -35,19 +35,31 @@ type scratchTitleCacheEntry struct {
 }
 
 type draftTrashUIState struct {
-	open           bool
-	entries        []drafttrash.Entry
-	filter         *text.Editor
-	filtered       []int
-	selected       int
-	offset         int
-	visible        int
-	previewOffset  int
-	previewVisible int
-	previewTotal   int
-	clearConfirm   bool
-	focusPend      bool
-	message        string
+	open            bool
+	entries         []drafttrash.Entry
+	searchIndex     []string
+	entriesGen      uint64
+	cachedFilterGen uint64
+	cachedFilterQ   string
+	hasFilterCache  bool
+	filter          *text.Editor
+	filtered        []int
+	selected        int
+	offset          int
+	visible         int
+	previewOffset   int
+	previewVisible  int
+	previewTotal    int
+	clearConfirm    bool
+	focusPend       bool
+	message         string
+}
+
+func (ui *draftTrashUIState) setEntries(entries []drafttrash.Entry) {
+	ui.entries = entries
+	ui.searchIndex = nil
+	ui.entriesGen++
+	ui.hasFilterCache = false
 }
 
 func (state *model) nowTime() time.Time {
@@ -118,15 +130,24 @@ func (state *model) rebuildDraftTrashFilter() {
 		ui.filter = text.NewEditor("")
 	}
 	q := strings.ToLower(strings.TrimSpace(ui.filter.String()))
+	if ui.hasFilterCache && ui.cachedFilterGen == ui.entriesGen && ui.cachedFilterQ == q {
+		return
+	}
+	if q != "" && len(ui.searchIndex) != len(ui.entries) {
+		ui.searchIndex = make([]string, len(ui.entries))
+		for idx, entry := range ui.entries {
+			ui.searchIndex[idx] = strings.ToLower(entry.Title) + "\x00" + strings.ToLower(entry.OrigName) + "\x00" + strings.ToLower(entry.Content)
+		}
+	}
 	ui.filtered = ui.filtered[:0]
-	for idx, entry := range ui.entries {
-		if q == "" ||
-			strings.Contains(strings.ToLower(entry.Title), q) ||
-			strings.Contains(strings.ToLower(entry.OrigName), q) ||
-			strings.Contains(strings.ToLower(entry.Content), q) {
+	for idx := range ui.entries {
+		if q == "" || strings.Contains(ui.searchIndex[idx], q) {
 			ui.filtered = append(ui.filtered, idx)
 		}
 	}
+	ui.cachedFilterGen = ui.entriesGen
+	ui.cachedFilterQ = q
+	ui.hasFilterCache = true
 	if len(ui.filtered) == 0 {
 		ui.selected = -1
 		ui.offset = 0
@@ -282,7 +303,7 @@ func (state *model) deleteSelectedDraft() {
 		state.invalidator.Invalidate()
 		return
 	}
-	ui.entries = state.ensureDraftTrash().Entries(state.nowTime())
+	ui.setEntries(state.ensureDraftTrash().Entries(state.nowTime()))
 	ui.clearConfirm = false
 	ui.previewOffset = 0
 	ui.message = state.tr("Deleted draft: ", "已删除草稿：") + target.Title
@@ -318,7 +339,7 @@ func (state *model) clearDraftTrash() {
 		return
 	}
 	if state.draftTrashUI != nil {
-		state.draftTrashUI.entries = nil
+		state.draftTrashUI.setEntries(nil)
 		state.draftTrashUI.filtered = nil
 		state.draftTrashUI.selected = -1
 		state.draftTrashUI.offset = 0
