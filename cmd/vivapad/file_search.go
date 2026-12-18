@@ -29,7 +29,7 @@ const (
 )
 
 func (state *model) filesDialogField(id gfx.ID) bool {
-	return id == queryID || id == filesRootID || id == filesPatternID ||
+	return id == queryID || id == filesRootID || id == filesPatternID || id == filesExcludeID ||
 		state.filesReplaceMode && id == replacementID
 }
 
@@ -60,7 +60,7 @@ func (state *model) clearResultFocus() {
 }
 
 func (state *model) fileResultsVisible() bool {
-	return state.resultsOpen && !state.distractionFree && !state.searchOpen && !state.goToOpen && !state.incrementOpen
+	return state.resultsOpen && !state.distractionFree && !state.goToOpen && !state.incrementOpen
 }
 
 const resultRowIndexMask = 1<<31 - 1 // gfx.Index reserves 31 bits for the index.
@@ -119,7 +119,11 @@ func (state *model) startFileSearch() {
 	state.resultSelected = -1
 	state.filesMessage = ""
 	root, pattern, query, options := state.filesRoot.String(), state.filesPattern.String(), state.query.String(), state.searchOptions
-	recursive, encoding := state.filesRecursive, state.filesEncoding
+	exclude := ""
+	if state.filesExclude != nil {
+		exclude = state.filesExclude.String()
+	}
+	recursive, respectGitignore, encoding := state.filesRecursive, state.filesRespectGitignore, state.filesEncoding
 	ctx, cancel := context.WithCancel(context.Background())
 	state.searchCancel = cancel
 	state.filesSearching = true
@@ -127,6 +131,8 @@ func (state *model) startFileSearch() {
 	crashguard.Go(func() {
 		result, err := searchfiles.Find(ctx, root, query, options, searchfiles.Options{
 			Pattern:          pattern,
+			Exclude:          exclude,
+			RespectGitignore: respectGitignore,
 			Recursive:        recursive,
 			Encoding:         encoding,
 			StreamLargeFiles: encoding == document.UTF8,
@@ -140,14 +146,25 @@ func (state *model) startReplacePreview() {
 	generation := state.cancelFileSearch()
 	state.filesMessage = ""
 	state.replaceExcluded = nil
+	state.searchAssist.replaceConfirmOffset = 0
 	root, pattern, query, replacement, options := state.filesRoot.String(), state.filesPattern.String(), state.query.String(), state.replacement.String(), state.searchOptions
-	recursive, encoding := state.filesRecursive, state.filesEncoding
+	exclude := ""
+	if state.filesExclude != nil {
+		exclude = state.filesExclude.String()
+	}
+	recursive, respectGitignore, encoding := state.filesRecursive, state.filesRespectGitignore, state.filesEncoding
 	ctx, cancel := context.WithCancel(context.Background())
 	state.searchCancel = cancel
 	state.filesSearching = true
 	state.notice = "Preparing replacement preview..."
 	crashguard.Go(func() {
-		plan, err := searchfiles.PreviewReplace(ctx, root, query, replacement, options, searchfiles.Options{Pattern: pattern, Recursive: recursive, Encoding: encoding})
+		plan, err := searchfiles.PreviewReplace(ctx, root, query, replacement, options, searchfiles.Options{
+			Pattern:          pattern,
+			Exclude:          exclude,
+			RespectGitignore: respectGitignore,
+			Recursive:        recursive,
+			Encoding:         encoding,
+		})
 		state.sendFileReply(fileSearchResponse{kind: fileJobReplacePreview, generation: generation, plan: plan, err: err})
 	})
 }
@@ -647,19 +664,30 @@ func (state *model) replaceAllOpenDocuments() {
 	state.cancelLargeSearch()
 	state.clearLargeSearchNotice()
 	state.cancelFileSearch()
+	writableDocs := make([]*document.Document, 0, len(state.space.Documents))
+	skippedLarge := 0
 	for _, doc := range state.space.Documents {
 		if doc.LargeFile() != nil {
-			state.notice = "Replace Open includes a large file; use Replace All in that tab"
-			return
+			skippedLarge++
+			continue
 		}
+		writableDocs = append(writableDocs, doc)
 	}
-	plan, err := searchfiles.PreviewOpenReplace(state.space.Documents, state.query.CommittedString(), state.replacement.CommittedString(), state.searchOptions)
+	if len(writableDocs) == 0 && skippedLarge > 0 {
+		state.notice = "Replace Open includes a large file; use Replace All in that tab"
+		return
+	}
+	plan, err := searchfiles.PreviewOpenReplace(writableDocs, state.query.CommittedString(), state.replacement.CommittedString(), state.searchOptions)
 	if err != nil {
 		state.notice = err.Error()
 		return
 	}
 	if len(plan.Changes) == 0 {
-		state.notice = "No open-document replacements needed"
+		if skippedLarge > 0 {
+			state.notice = fmt.Sprintf(state.tr("No open-document replacements needed (%d large file skipped)", "已打开文档无需替换（已跳过 %d 个大文件）"), skippedLarge)
+		} else {
+			state.notice = "No open-document replacements needed"
+		}
 		return
 	}
 	for _, change := range plan.Changes {
@@ -671,7 +699,7 @@ func (state *model) replaceAllOpenDocuments() {
 	for _, change := range plan.Changes {
 		state.bookmarkLines(change.Doc)
 	}
-	applyError := plan.Apply(state.space.Documents)
+	applyError := plan.Apply(writableDocs)
 	for _, change := range plan.Changes {
 		state.bookmarkLines(change.Doc)
 	}
@@ -692,7 +720,11 @@ func (state *model) replaceAllOpenDocuments() {
 	}
 	state.discardFileResults()
 	state.marks = searchMarkCache{}
-	state.notice = fmt.Sprintf("Unsaved: %d matches replaced in %d open tabs", plan.Replacements, len(plan.Changes))
+	if skippedLarge > 0 {
+		state.notice = fmt.Sprintf(state.tr("Unsaved: %d matches replaced in %d open tabs (%d large skipped)", "未保存：已替换 %d 处（%d 个标签页，跳过 %d 个大文件）"), plan.Replacements, len(plan.Changes), skippedLarge)
+	} else {
+		state.notice = fmt.Sprintf("Unsaved: %d matches replaced in %d open tabs", plan.Replacements, len(plan.Changes))
+	}
 	if historyErr != nil {
 		state.notice += "; " + historyErr.Error()
 	}

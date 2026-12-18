@@ -2,7 +2,10 @@ package main
 
 import (
 	"cmp"
+	"runtime"
 	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
@@ -11,11 +14,18 @@ import (
 	"vivapad/internal/document"
 )
 
+const (
+	addCursorAboveCommand     = "Add Cursor Above"
+	addCursorBelowCommand     = "Add Cursor Below"
+	addCursorsLineEndsCommand = "Add Cursors to Line Ends"
+)
+
 type multiSelectionState struct {
-	doc    *document.Document
-	value  string
-	ranges []text.Range
-	active bool
+	doc      *document.Document
+	value    string
+	ranges   []text.Range
+	reversed []bool
+	active   bool
 }
 
 func (state *model) syncMultiSelection(pane int, doc *document.Document) {
@@ -58,9 +68,86 @@ func multiMovementForKey(key gfx.Key) app.TextCommand {
 	return 0
 }
 
+func multiMovementForKeyEvent(event gfx.KeyEvent) app.TextCommand {
+	extend := event.Modifiers&gfx.ModifierShift != 0
+	wordMod := event.Modifiers&gfx.ModifierControl != 0
+	if runtime.GOOS == "darwin" {
+		wordMod = event.Modifiers&gfx.ModifierAlt != 0
+	}
+	otherMods := event.Modifiers &^ (gfx.ModifierShift | gfx.ModifierControl | gfx.ModifierAlt)
+	if otherMods != 0 {
+		// On macOS Cmd+Left/Right moves to line start/end.
+		if runtime.GOOS == "darwin" && otherMods == gfx.ModifierMeta && !wordMod {
+			switch event.Key {
+			case gfx.KeyLeft:
+				if extend {
+					return app.TextMoveLineStartAndModifySelection
+				}
+				return app.TextMoveLineStart
+			case gfx.KeyRight:
+				if extend {
+					return app.TextMoveLineEndAndModifySelection
+				}
+				return app.TextMoveLineEnd
+			}
+		}
+		return 0
+	}
+	if !wordMod && (event.Modifiers&gfx.ModifierAlt != 0 || event.Modifiers&gfx.ModifierControl != 0) {
+		return 0
+	}
+	switch event.Key {
+	case gfx.KeyLeft:
+		if wordMod {
+			if extend {
+				return app.TextMoveWordLeftAndModifySelection
+			}
+			return app.TextMoveWordLeft
+		}
+		if extend {
+			return app.TextMoveLeftAndModifySelection
+		}
+		return app.TextMoveLeft
+	case gfx.KeyRight:
+		if wordMod {
+			if extend {
+				return app.TextMoveWordRightAndModifySelection
+			}
+			return app.TextMoveWordRight
+		}
+		if extend {
+			return app.TextMoveRightAndModifySelection
+		}
+		return app.TextMoveRight
+	case gfx.KeyHome:
+		if wordMod {
+			return 0
+		}
+		if extend {
+			return app.TextMoveLineStartAndModifySelection
+		}
+		return app.TextMoveLineStart
+	case gfx.KeyEnd:
+		if wordMod {
+			return 0
+		}
+		if extend {
+			return app.TextMoveLineEndAndModifySelection
+		}
+		return app.TextMoveLineEnd
+	}
+	return 0
+}
+
 func (state *model) moveMultiSelection(pane int, movement app.TextCommand) bool {
+	var extend bool
 	switch movement {
-	case app.TextMoveLeft, app.TextMoveRight, app.TextMoveLineStart, app.TextMoveLineEnd:
+	case app.TextMoveLeft, app.TextMoveRight, app.TextMoveWordLeft, app.TextMoveWordRight, app.TextMoveLineStart, app.TextMoveLineEnd:
+		extend = false
+	case app.TextMoveLeftAndModifySelection, app.TextMoveRightAndModifySelection,
+		app.TextMoveWordLeftAndModifySelection, app.TextMoveWordRightAndModifySelection,
+		app.TextMoveLineStartAndModifySelection, app.TextMoveLineEndAndModifySelection:
+		extend = true
 	default:
 		return false
 	}
@@ -71,27 +158,340 @@ func (state *model) moveMultiSelection(pane int, movement app.TextCommand) bool 
 		return false
 	}
 	carets := make([]text.Range, 0, len(selected.ranges))
+	revs := make([]bool, 0, len(selected.ranges))
 	mainCaret := doc.Editor.Caret()
 	for index, selection := range selected.ranges {
-		if index == len(selected.ranges)-1 && mainCaret == selection.Start {
+		rev := index < len(selected.reversed) && selected.reversed[index]
+		if index == len(selected.ranges)-1 && selection.Start != selection.End {
+			rev = mainCaret == selection.Start
+		}
+		if rev {
 			selection.Start, selection.End = selection.End, selection.Start
 		}
 		doc.Editor.SetSelection(selection)
 		switch movement {
-		case app.TextMoveLeft:
-			doc.Editor.MoveLeft(false)
-		case app.TextMoveRight:
-			doc.Editor.MoveRight(false)
-		case app.TextMoveLineStart, app.TextMoveLineEnd:
-			doc.Editor.MoveLineBoundary(movement == app.TextMoveLineEnd, false)
+		case app.TextMoveLeft, app.TextMoveLeftAndModifySelection:
+			doc.Editor.MoveLeft(extend)
+		case app.TextMoveRight, app.TextMoveRightAndModifySelection:
+			doc.Editor.MoveRight(extend)
+		case app.TextMoveWordLeft, app.TextMoveWordLeftAndModifySelection:
+			doc.Editor.MoveWord(false, extend)
+		case app.TextMoveWordRight, app.TextMoveWordRightAndModifySelection:
+			doc.Editor.MoveWord(true, extend)
+		case app.TextMoveLineStart, app.TextMoveLineStartAndModifySelection:
+			doc.Editor.MoveLineBoundary(false, extend)
+		case app.TextMoveLineEnd, app.TextMoveLineEndAndModifySelection:
+			doc.Editor.MoveLineBoundary(true, extend)
 		}
-		carets = append(carets, doc.Editor.Selection())
+		nextSel := doc.Editor.Selection()
+		nextRev := nextSel.Start != nextSel.End && doc.Editor.Caret() == nextSel.Start
+		carets = append(carets, nextSel)
+		revs = append(revs, nextRev)
 	}
-	selected.ranges = uniqueMultiCarets(carets)
+	selected.ranges, selected.reversed = uniqueMultiSelections(carets, revs)
+	if len(selected.ranges) > 0 {
+		last := selected.ranges[len(selected.ranges)-1]
+		if len(selected.reversed) == len(selected.ranges) && selected.reversed[len(selected.ranges)-1] {
+			doc.Editor.SetSelection(text.Range{Start: last.End, End: last.Start})
+		} else {
+			doc.Editor.SetSelection(last)
+		}
+	}
 	if state.macroRecording {
 		state.cancelMacroUnsupported("multi-selection movement")
 	}
 	return true
+}
+
+func uniqueMultiSelections(ranges []text.Range, reversed []bool) ([]text.Range, []bool) {
+	seen := make(map[text.Range]struct{}, len(ranges))
+	outR := make([]text.Range, 0, len(ranges))
+	outRev := make([]bool, 0, len(ranges))
+	for i := len(ranges) - 1; i >= 0; i-- {
+		r := ranges[i]
+		if _, dup := seen[r]; dup {
+			continue
+		}
+		seen[r] = struct{}{}
+		outR = append(outR, r)
+		rev := i < len(reversed) && reversed[i]
+		outRev = append(outRev, rev)
+	}
+	slices.Reverse(outR)
+	slices.Reverse(outRev)
+	return outR, outRev
+}
+
+func (state *model) moveMultiSelectionVertical(pane int, up, extend bool) bool {
+	doc := state.paneDocument(pane)
+	state.syncMultiSelection(pane, doc)
+	selected := &state.multiSelections[pane]
+	if !selected.active || doc.Editor.CompositionActive() {
+		return false
+	}
+	value := selected.value
+	lineStarts := []int{0}
+	for i := 0; i < len(value); i++ {
+		if value[i] == '\n' {
+			lineStarts = append(lineStarts, i+1)
+		}
+	}
+	lineCount := len(lineStarts)
+	lineRuneBounds := func(line int) (startRune, endRune int) {
+		sb := lineStarts[line]
+		eb := len(value)
+		if line+1 < lineCount {
+			eb = lineStarts[line+1] - 1
+			if eb > sb && value[eb-1] == '\r' {
+				eb--
+			}
+		}
+		return doc.Editor.RuneIndex(sb), doc.Editor.RuneIndex(eb)
+	}
+	moveRuneVert := func(runePos int) int {
+		bOff := doc.Editor.ByteOffset(runePos)
+		line := strings.Count(value[:bOff], "\n")
+		curStart, _ := lineRuneBounds(line)
+		col := runePos - curStart
+		targetLine := line + 1
+		if up {
+			targetLine = line - 1
+		}
+		if targetLine < 0 {
+			return 0
+		}
+		if targetLine >= lineCount {
+			return doc.Editor.RuneCount()
+		}
+		tStart, tEnd := lineRuneBounds(targetLine)
+		return min(tStart+col, tEnd)
+	}
+	carets := make([]text.Range, 0, len(selected.ranges))
+	revs := make([]bool, 0, len(selected.ranges))
+	mainCaret := doc.Editor.Caret()
+	for idx, sel := range selected.ranges {
+		rev := idx < len(selected.reversed) && selected.reversed[idx]
+		if idx == len(selected.ranges)-1 && sel.Start != sel.End {
+			rev = mainCaret == sel.Start
+		}
+		anchor, caret := sel.Start, sel.End
+		if rev {
+			anchor, caret = sel.End, sel.Start
+		}
+		nextCaret := moveRuneVert(caret)
+		if extend {
+			if nextCaret < anchor {
+				carets = append(carets, text.Range{Start: nextCaret, End: anchor})
+				revs = append(revs, true)
+			} else {
+				carets = append(carets, text.Range{Start: anchor, End: nextCaret})
+				revs = append(revs, false)
+			}
+		} else {
+			carets = append(carets, text.Range{Start: nextCaret, End: nextCaret})
+			revs = append(revs, false)
+		}
+	}
+	selected.ranges, selected.reversed = uniqueMultiSelections(carets, revs)
+	if len(selected.ranges) > 0 {
+		last := selected.ranges[len(selected.ranges)-1]
+		if selected.reversed[len(selected.ranges)-1] {
+			doc.Editor.SetSelection(text.Range{Start: last.End, End: last.Start})
+		} else {
+			doc.Editor.SetSelection(last)
+		}
+	}
+	if state.macroRecording {
+		state.cancelMacroUnsupported("multi-selection vertical movement")
+	}
+	return true
+}
+
+func (state *model) addCursorVertical(up bool) {
+	pane := state.activePane
+	doc := state.paneDocument(pane)
+	if doc == nil || doc.LargeFile() != nil || doc.Editor == nil || doc.Editor.CompositionActive() {
+		return
+	}
+	state.syncMultiSelection(pane, doc)
+	selected := &state.multiSelections[pane]
+	value := doc.Editor.String()
+	lineStarts := []int{0}
+	for i := 0; i < len(value); i++ {
+		if value[i] == '\n' {
+			lineStarts = append(lineStarts, i+1)
+		}
+	}
+	lineCount := len(lineStarts)
+	lineRuneBounds := func(line int) (startRune, endRune int) {
+		sb := lineStarts[line]
+		eb := len(value)
+		if line+1 < lineCount {
+			eb = lineStarts[line+1] - 1
+			if eb > sb && value[eb-1] == '\r' {
+				eb--
+			}
+		}
+		return doc.Editor.RuneIndex(sb), doc.Editor.RuneIndex(eb)
+	}
+	var base text.Range
+	if selected.active && len(selected.ranges) > 0 {
+		base = selected.ranges[len(selected.ranges)-1]
+	} else {
+		c := doc.Editor.Caret()
+		base = text.Range{Start: c, End: c}
+		state.rectangles[pane] = rectangleSelection{}
+		state.selectAnchors[pane] = selectAnchor{}
+		*selected = multiSelectionState{doc: doc, value: value, ranges: []text.Range{base}, reversed: []bool{false}, active: true}
+	}
+	caret := base.End
+	bOff := doc.Editor.ByteOffset(caret)
+	line := strings.Count(value[:bOff], "\n")
+	curStart, _ := lineRuneBounds(line)
+	col := caret - curStart
+	targetLine := line + 1
+	if up {
+		targetLine = line - 1
+	}
+	if targetLine < 0 || targetLine >= lineCount {
+		return
+	}
+	tStart, tEnd := lineRuneBounds(targetLine)
+	nextPos := min(tStart+col, tEnd)
+	nextRange := text.Range{Start: nextPos, End: nextPos}
+	selected.ranges, selected.reversed = uniqueMultiSelections(append(selected.ranges, nextRange), append(selected.reversed, false))
+	doc.Editor.SetSelection(selected.ranges[len(selected.ranges)-1])
+	state.invalidator.Invalidate()
+}
+
+func (state *model) addCursorsToLineEnds() {
+	pane := state.activePane
+	doc := state.paneDocument(pane)
+	if doc == nil || doc.LargeFile() != nil || doc.Editor == nil || doc.Editor.CompositionActive() {
+		return
+	}
+	sel := doc.Editor.Selection()
+	if sel.Start == sel.End {
+		return
+	}
+	value := doc.Editor.String()
+	startByte := doc.Editor.ByteOffset(sel.Start)
+	endByte := doc.Editor.ByteOffset(sel.End)
+	if endByte > startByte && value[endByte-1] == '\n' {
+		endByte--
+	}
+	firstLine := strings.Count(value[:startByte], "\n")
+	lastLine := strings.Count(value[:endByte], "\n")
+	if lastLine <= firstLine {
+		return
+	}
+	var carets []text.Range
+	var revs []bool
+	line := 0
+	pos := 0
+	for line <= lastLine {
+		nextNL := strings.IndexByte(value[pos:], '\n')
+		lineEnd := len(value)
+		if nextNL >= 0 {
+			lineEnd = pos + nextNL
+		}
+		if line >= firstLine {
+			endNoCR := lineEnd
+			if endNoCR > pos && value[endNoCR-1] == '\r' {
+				endNoCR--
+			}
+			rPos := utf8.RuneCountInString(value[:endNoCR])
+			carets = append(carets, text.Range{Start: rPos, End: rPos})
+			revs = append(revs, false)
+		}
+		if nextNL < 0 {
+			break
+		}
+		pos = lineEnd + 1
+		line++
+	}
+	if len(carets) == 0 {
+		return
+	}
+	state.rectangles[pane] = rectangleSelection{}
+	state.selectAnchors[pane] = selectAnchor{}
+	state.multiSelections[pane] = multiSelectionState{doc: doc, value: value, ranges: carets, reversed: revs, active: true}
+	doc.Editor.SetSelection(carets[len(carets)-1])
+	state.invalidator.Invalidate()
+}
+
+func (state *model) handleMultiCursorKey(pane int, event gfx.KeyEvent) bool {
+	if event.Release {
+		return false
+	}
+	// Global multi-cursor creation chords: Primary+Alt+Up/Down & Alt+Shift+I
+	if event.Modifiers == (primary()|gfx.ModifierAlt) && (event.Key == gfx.KeyUp || event.Key == gfx.KeyDown) {
+		state.addCursorVertical(event.Key == gfx.KeyUp)
+		return true
+	}
+	if event.Modifiers == (gfx.ModifierAlt|gfx.ModifierShift) {
+		if r, ok := normalizedAltRune(event); ok && r == 'i' {
+			doc := state.paneDocument(pane)
+			if doc != nil && doc.Editor != nil && doc.Editor.Selection().Start != doc.Editor.Selection().End {
+				state.addCursorsToLineEnds()
+				return true
+			}
+		}
+	}
+	doc := state.paneDocument(pane)
+	state.syncMultiSelection(pane, doc)
+	if !state.multiSelections[pane].active || doc.Editor.CompositionActive() {
+		return false
+	}
+	if mv := multiMovementForKeyEvent(event); mv != 0 {
+		return state.moveMultiSelection(pane, mv)
+	}
+	if (event.Key == gfx.KeyUp || event.Key == gfx.KeyDown) && (event.Modifiers == 0 || event.Modifiers == gfx.ModifierShift) {
+		return state.moveMultiSelectionVertical(pane, event.Key == gfx.KeyUp, event.Modifiers == gfx.ModifierShift)
+	}
+	if event.Key == gfx.KeyEnter && (event.Modifiers == 0 || event.Modifiers == gfx.ModifierShift) {
+		if state.isReadOnly(doc) {
+			state.notice = state.tr("Read-only document", "当前文档为只读")
+			return true
+		}
+		_, _ = state.editMultiSelection(pane, "\n", multiInsert)
+		return true
+	}
+	if event.Key == gfx.KeyTab && (event.Modifiers == 0 || event.Modifiers == gfx.ModifierShift) {
+		if state.isReadOnly(doc) {
+			state.notice = state.tr("Read-only document", "当前文档为只读")
+			return true
+		}
+		if event.Modifiers == gfx.ModifierShift {
+			_, _ = state.unindentMultiSelection(pane)
+		} else {
+			_, _ = state.editMultiSelection(pane, state.multiIndentString(doc), multiInsert)
+		}
+		return true
+	}
+	wordMod := gfx.ModifierControl
+	if runtime.GOOS == "darwin" {
+		wordMod = gfx.ModifierAlt
+	}
+	if event.Key == gfx.KeyBackspace && event.Modifiers == wordMod {
+		if !state.isReadOnly(doc) {
+			_, _ = state.editMultiSelection(pane, "", multiDeleteWordBackward)
+		}
+		return true
+	}
+	if event.Key == gfx.KeyDelete && event.Modifiers == wordMod {
+		if !state.isReadOnly(doc) {
+			_, _ = state.editMultiSelection(pane, "", multiDeleteWordForward)
+		}
+		return true
+	}
+	if runtime.GOOS == "darwin" && event.Key == gfx.KeyBackspace && event.Modifiers == gfx.ModifierMeta {
+		if !state.isReadOnly(doc) {
+			_, _ = state.editMultiSelection(pane, "", multiDeleteLineStart)
+		}
+		return true
+	}
+	return false
 }
 
 func uniqueMultiCarets(carets []text.Range) []text.Range {

@@ -6,6 +6,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"vivapad/internal/document"
 	"vivapad/internal/macro"
+	"vivapad/internal/syntax"
 )
 
 var commentCommands = [...]string{
@@ -14,23 +15,37 @@ var commentCommands = [...]string{
 }
 
 func lineCommentForLanguage(language string) string {
-	switch strings.ToLower(language) {
-	case ".go", ".c", ".cpp", ".h", ".js", ".ts", ".java", ".rs":
+	lang := strings.ToLower(strings.TrimSpace(language))
+	if spec, ok := syntax.LanguageByMode(lang); ok && spec.LineComment != "" {
+		return spec.LineComment
+	}
+	switch lang {
+	case ".go", ".c", ".cpp", ".cc", ".cxx", ".h", ".hpp", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".tsx",
+		".java", ".rs", ".cs", ".kt", ".kts", ".swift", ".dart", ".scala", ".php", ".jsonc", ".json5", ".scss", ".less", ".proto", ".groovy":
 		return "//"
-	case ".py", ".sh", ".yaml", ".yml", ".toml":
+	case ".py", ".sh", ".bash", ".zsh", ".yaml", ".yml", ".toml", ".rb", ".pl", ".r", ".ps1", ".dockerfile", ".makefile", ".mk", ".tf", ".hcl", ".nginx", ".conf", ".cfg", ".env":
 		return "#"
-	case ".sql":
+	case ".sql", ".lua", ".hs", ".elm", ".vhd", ".vhdl":
 		return "--"
+	case ".ini", ".asm", ".lisp", ".clj", ".scm":
+		return ";"
+	case ".tex", ".erl", ".m":
+		return "%"
 	}
 	return ""
 }
 
 func blockCommentForLanguage(language string) (string, string) {
-	switch strings.ToLower(language) {
-	case ".go", ".c", ".cpp", ".h", ".js", ".ts", ".java", ".rs", ".css", ".sql":
+	switch strings.ToLower(strings.TrimSpace(language)) {
+	case ".go", ".c", ".cpp", ".cc", ".cxx", ".h", ".hpp", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".tsx",
+		".java", ".rs", ".cs", ".kt", ".kts", ".swift", ".dart", ".scala", ".php", ".css", ".scss", ".less", ".sql", ".jsonc", ".json5", ".proto":
 		return "/*", "*/"
-	case ".html":
+	case ".html", ".htm", ".xml", ".xhtml", ".svg", ".md", ".markdown", ".vue":
 		return "<!--", "-->"
+	case ".lua":
+		return "--[[", "]]"
+	case ".hs":
+		return "{-", "-}"
 	}
 	return "", ""
 }

@@ -87,9 +87,28 @@ func (file *File) replace(ctx context.Context, query, replacement string, option
 			return false
 		}
 		if options.Regex {
-			writeErr = file.writeExpandedReplacement(ctx, output, expression, replacement, groups, base)
+			if options.PreserveCase {
+				var expanded bytes.Buffer
+				if writeErr = file.writeExpandedReplacement(ctx, &expanded, expression, replacement, groups, base); writeErr == nil {
+					matched := make([]byte, min(int64(4096), hit.End-hit.Offset))
+					if n, rerr := file.ReadAt(matched, hit.Offset); rerr == nil || errors.Is(rerr, io.EOF) {
+						_, writeErr = io.WriteString(output, preserveLargeCase(string(matched[:n]), expanded.String()))
+					} else {
+						_, writeErr = output.Write(expanded.Bytes())
+					}
+				}
+			} else {
+				writeErr = file.writeExpandedReplacement(ctx, output, expression, replacement, groups, base)
+			}
 		} else {
-			_, writeErr = io.WriteString(output, replacement)
+			outStr := replacement
+			if options.PreserveCase && hit.End > hit.Offset && hit.End-hit.Offset <= 4096 {
+				matched := make([]byte, hit.End-hit.Offset)
+				if n, rerr := file.ReadAt(matched, hit.Offset); rerr == nil || errors.Is(rerr, io.EOF) {
+					outStr = preserveLargeCase(string(matched[:n]), replacement)
+				}
+			}
+			_, writeErr = io.WriteString(output, outStr)
 		}
 		if writeErr != nil {
 			return false
@@ -320,4 +339,49 @@ func replacementCapture(template string) (string, int, string, bool) {
 		number = -1
 	}
 	return name, number, template[length:], true
+}
+
+func preserveLargeCase(matched, replacement string) string {
+	if matched == "" || replacement == "" {
+		return replacement
+	}
+	var letters, uppers, lowers int
+	var firstLetter rune
+	hasLaterUpper := false
+	for _, r := range matched {
+		if !unicode.IsLetter(r) {
+			continue
+		}
+		if letters == 0 {
+			firstLetter = r
+		} else if unicode.IsUpper(r) {
+			hasLaterUpper = true
+		}
+		letters++
+		if unicode.IsUpper(r) {
+			uppers++
+		} else if unicode.IsLower(r) {
+			lowers++
+		}
+	}
+	if letters == 0 {
+		return replacement
+	}
+	if uppers == letters && (letters > 1 || utf8.RuneCountInString(replacement) == 1) {
+		return strings.ToUpper(replacement)
+	}
+	if lowers == letters {
+		return strings.ToLower(replacement)
+	}
+	r, size := utf8.DecodeRuneInString(replacement)
+	if unicode.IsUpper(firstLetter) && !hasLaterUpper {
+		return string(unicode.ToUpper(r)) + strings.ToLower(replacement[size:])
+	}
+	if unicode.IsUpper(firstLetter) {
+		return string(unicode.ToUpper(r)) + replacement[size:]
+	}
+	if unicode.IsLower(firstLetter) {
+		return string(unicode.ToLower(r)) + replacement[size:]
+	}
+	return replacement
 }

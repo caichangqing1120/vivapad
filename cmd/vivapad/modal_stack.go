@@ -1138,9 +1138,9 @@ func (state *model) applyModalClose(desc *modalDescriptor) {
 
 func isFilesDialogTarget(target gfx.ID) bool {
 	switch target {
-	case filesSheetID, filesHeaderCloseID, queryID, replacementID, filesRootID, filesPatternID,
-		filesBrowseID, filesUnicodeID, filesGB18030ID, filesWindowsID, filesRecursiveID,
-		matchCaseID, wholeWordID, regexID, searchEngineBadgeID, searchErrorHintID,
+	case filesSheetID, filesHeaderCloseID, queryID, replacementID, filesRootID, filesPatternID, filesExcludeID,
+		filesBrowseID, filesUnicodeID, filesGB18030ID, filesWindowsID, filesRecursiveID, filesGitignoreID,
+		matchCaseID, wholeWordID, regexID, preserveCaseID, searchEngineBadgeID, searchErrorHintID,
 		replacePreviewID, filesSearchID, filesCancelID:
 		return true
 	}

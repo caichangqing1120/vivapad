@@ -312,6 +312,12 @@ func (state *model) handleEditAndLineCommand(doc *document.Document, command str
 		state.menuOpen, state.commentMenuOpen = 1, true
 	case "Toggle Single Line Comment", "Single Line Comment", "Single Line Uncomment", "Block Comment", "Block Uncomment":
 		state.applyCommentCommand(doc, command)
+	case addCursorAboveCommand:
+		state.addCursorVertical(true)
+	case addCursorBelowCommand:
+		state.addCursorVertical(false)
+	case addCursorsLineEndsCommand:
+		state.addCursorsToLineEnds()
 	case "UPPERCASE", "lowercase", "Proper Case", "Proper Case (blend)", "Sentence case", "Sentence case (blend)", "Invert Case", "Random Case":
 		spec := editCaseCommands[command]
 		state.convertSelectedCase(doc, spec.mode, spec.notice)

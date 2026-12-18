@@ -134,6 +134,14 @@ func (state *model) paintStatus(canvas *gfx.Canvas, width, y float32) {
 			shown = append(shown, statusCell{gfx.ID{}, selSummary, selW})
 		}
 	}
+	if state.monitors[doc] != nil {
+		liveLabel := state.tr("● LIVE", "● 实时跟随")
+		if state.monitorPaused[doc] {
+			liveLabel = state.tr("⏸ LIVE · Paused", "⏸ 跟随已暂停")
+		}
+		liveW := max(float32(64), canvas.TextWidth(liveLabel, 11)+18)
+		shown = append(shown, statusCell{statusLiveTailID, liveLabel, liveW})
+	}
 	if large && state.canEnableOverlay(doc) && width >= 920 {
 		shown = append(shown, statusCell{statusLargeModeID, state.tr("Large Mode", "大文件模式"), 86})
 	}

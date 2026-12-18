@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
+	"vivapad/internal/document"
 	"vivapad/internal/searchfiles"
 )
 
@@ -419,21 +420,35 @@ func (state *model) paintSingleMatchResultRow(canvas *gfx.Canvas, index int, que
 	}
 }
 
+func findResultHighlightSpan(preview, query string, options document.SearchOptions) (int, int, bool) {
+	if preview == "" || query == "" {
+		return 0, 0, false
+	}
+	if sp, ok := document.FirstMatchInText(preview, query, options); ok && sp.Start >= 0 && sp.End > sp.Start && sp.End <= len(preview) {
+		return sp.Start, sp.End, true
+	}
+	if !options.Regex {
+		if sp, ok := document.FirstMatchInText(preview, query, document.SearchOptions{MatchCase: false}); ok && sp.Start >= 0 && sp.End > sp.Start && sp.End <= len(preview) {
+			return sp.Start, sp.End, true
+		}
+	}
+	return 0, 0, false
+}
+
 func (state *model) paintResultPreviewHighlighted(canvas *gfx.Canvas, preview, query string, bounds gfx.Rect, palette *themePalette) {
 	style := gfx.TextStyle{Size: 11, Color: palette.muted, Mono: true}
 	if query == "" {
 		canvas.Label(canvas.FitLine(preview, 11, gfx.WeightRegular, bounds.Width), bounds, style)
 		return
 	}
-	lowerPreview, lowerQuery := strings.ToLower(preview), strings.ToLower(query)
-	idx := strings.Index(lowerPreview, lowerQuery)
-	if idx < 0 || idx+len(lowerQuery) > len(preview) {
+	start, end, ok := findResultHighlightSpan(preview, query, state.searchOptions)
+	if !ok {
 		canvas.Label(canvas.FitLine(preview, 11, gfx.WeightRegular, bounds.Width), bounds, style)
 		return
 	}
-	prefix := preview[:idx]
-	matched := preview[idx : idx+len(lowerQuery)]
-	suffix := preview[idx+len(lowerQuery):]
+	prefix := preview[:start]
+	matched := preview[start:end]
+	suffix := preview[end:]
 	canvas.Clip(bounds)
 	x := bounds.X
 	if prefix != "" {

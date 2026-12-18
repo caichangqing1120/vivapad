@@ -19,6 +19,7 @@ var (
 	statusLanguageID       = tree.ID(page, "status-language")
 	statusLanguageFilterID = tree.ID(page, "status-language-filter")
 	statusLargeEditID      = tree.ID(page, "status-large-edit")
+	statusLiveTailID       = tree.ID(page, "status-live-tail")
 	statusDismissID        = tree.ID(page, "status-dismiss")
 	statusMenuID           = tree.ID(page, "status-menu")
 	statusPreviousID       = tree.ID(page, "status-previous")
@@ -222,10 +223,19 @@ func (state *model) paintStatusAction(canvas *gfx.Canvas, id gfx.ID, bounds gfx.
 			hint = state.tr("Compare with Git HEAD", "与 Git HEAD 对比")
 		case statusLargeEditID:
 			hint = state.tr("Enable Large File Editing", "启用大文件编辑")
+		case statusLiveTailID:
+			hint = state.tr("Toggle Live Tail Pause / Resume", "切换实时跟随暂停/恢复")
 		}
 		pill := bounds.Inset(gfx.Insets{Top: 3, Right: 3, Bottom: 3, Left: 3})
-		if id == statusLargeEditID {
+		if id == statusLargeEditID || id == statusLiveTailID {
 			pillBg := palette.accent
+			if id == statusLiveTailID {
+				if doc := state.space.Current(); state.monitorPaused[doc] {
+					pillBg = palette.warning
+				} else {
+					pillBg = palette.changeSaved
+				}
+			}
 			pillBg.Alpha = 0.14
 			if canvas.Hovered() == id {
 				pillBg.Alpha = 0.22
@@ -246,11 +256,32 @@ func (state *model) paintStatusAction(canvas *gfx.Canvas, id gfx.ID, bounds gfx.
 	color := palette.text
 	if id == statusLargeEditID {
 		color = palette.accent
+	} else if id == statusLiveTailID {
+		if doc := state.space.Current(); state.monitorPaused[doc] {
+			color = palette.warning
+		} else {
+			color = palette.changeSaved
+		}
 	}
 	state.interfaceLabel(canvas, label, textBounds, color, 11)
 }
 
 func (state *model) useStatusAction(canvas *gfx.Canvas, id gfx.ID, bounds gfx.Rect) {
+	if id == statusLiveTailID {
+		state.statusPopup = statusPopup{}
+		if doc := state.space.Current(); doc != nil && state.monitors[doc] != nil {
+			if state.monitorPaused[doc] {
+				state.resumeMonitoringFollow(doc)
+			} else {
+				if state.monitorPaused == nil {
+					state.monitorPaused = make(map[*document.Document]bool)
+				}
+				state.monitorPaused[doc] = true
+				state.invalidator.Invalidate()
+			}
+		}
+		return
+	}
 	if id == statusLargeEditID {
 		state.statusPopup = statusPopup{}
 		state.command(enableLargeEditCommand)

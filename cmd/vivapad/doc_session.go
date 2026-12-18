@@ -24,9 +24,13 @@ type docSession struct {
 	hasScratchTitle     bool
 	docText             docTextCacheEntry
 	hasDocText          bool
-	logTimeline         logTimelineCacheEntry
-	hasLogTimeline      bool
-	pendingFollowBottom bool
+	logTimeline                logTimelineCacheEntry
+	hasLogTimeline             bool
+	pendingFollowBottom        bool
+	largeUnlockBannerShown     bool
+	largeUnlockBannerDismissed bool
+	largeOverlayReplacePrompt  bool
+	largeOverlayReplaceOne     bool
 }
 
 func (state *model) docSession(doc *document.Document) *docSession {

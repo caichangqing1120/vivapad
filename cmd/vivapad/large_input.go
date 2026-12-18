@@ -30,6 +30,11 @@ func (state *model) largeInputAllowed(doc *document.Document) bool {
 		state.notice = state.tr("Finish importing or recovering before editing", "请先完成导入或恢复，再编辑")
 	case !doc.OverlayEditing():
 		state.notice = state.tr("Large File (Read-Only): enable large-file editing first", "大文件只读：请先启用大文件编辑")
+		if state.canEnableOverlay(doc) {
+			sess := state.ensureDocSession(doc)
+			sess.largeUnlockBannerShown = true
+			sess.largeUnlockBannerDismissed = false
+		}
 	case state.isReadOnly(doc):
 		state.notice = state.tr("Read-only document", "只读文档")
 	default:
@@ -406,8 +411,15 @@ func (state *model) largeTextInput(doc *document.Document, pane int) *app.TextIn
 	view := state.largeView(doc, pane)
 	// Resolving a provider must not turn a routine repaint into a gate notice.
 	notice := state.notice
+	var hadBanner, hadDismissed bool
+	if sess := state.docSession(doc); sess != nil {
+		hadBanner, hadDismissed = sess.largeUnlockBannerShown, sess.largeUnlockBannerDismissed
+	}
 	allowed := state.largeInputAllowed(doc)
 	state.notice = notice
+	if sess := state.docSession(doc); sess != nil {
+		sess.largeUnlockBannerShown, sess.largeUnlockBannerDismissed = hadBanner, hadDismissed
+	}
 	if !allowed {
 		view.imeOwner = nil
 	}

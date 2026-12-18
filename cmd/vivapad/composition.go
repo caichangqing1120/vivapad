@@ -355,6 +355,8 @@ func (state *model) resolveTextInput(context app.TextInputContext) *app.TextInpu
 		return &app.TextInput{Editor: state.filesRoot}
 	case filesPatternID:
 		return &app.TextInput{Editor: state.filesPattern}
+	case filesExcludeID:
+		return &app.TextInput{Editor: state.filesExclude}
 	case logFilterQueryID:
 		return &app.TextInput{Editor: state.ensureLogFilter().query}
 	case timeSliceStartID:

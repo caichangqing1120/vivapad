@@ -54,7 +54,11 @@ func (state *model) prepareLargeReplace(one bool) {
 	}
 	doc := state.space.Current()
 	if doc.OverlayEditing() {
+		sess := state.ensureDocSession(doc)
+		sess.largeOverlayReplacePrompt = true
+		sess.largeOverlayReplaceOne = one
 		state.notice = document.ErrLargeFileReadOnly.Error()
+		state.invalidator.Invalidate()
 		return
 	}
 	if doc.LargeFile() == nil {

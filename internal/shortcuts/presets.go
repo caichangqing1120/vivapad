@@ -47,7 +47,7 @@ func Presets() []Preset {
 				CommandPalette:     {Primary | Shift, "P"},
 				QuickSwitcher:      {Primary, "P"},
 				"Word Wrap":        {Alt, "Z"},
-				"Split View":       {Primary | Alt, "2"},
+				"Split View":       {Primary, `\`},
 			},
 		},
 		{

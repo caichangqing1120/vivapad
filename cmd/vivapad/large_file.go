@@ -384,8 +384,12 @@ func (state *model) paintLargePane(canvas *gfx.Canvas, bounds gfx.Rect, pane int
 	if bounds.Height >= 140 && bounds.Width >= 240 && state.hasActiveTokenStyles(doc) {
 		availEditorH -= 28
 	}
+	if state.shouldShowLargeBanner(doc, bounds) {
+		availEditorH -= 32
+	}
 	view.rows = min(396, max(1, int((availEditorH-28)/view.rowHeight)))
 	progress := state.refreshLargeWindow(doc, pane)
+	bounds = state.paintLargeActionBanner(canvas, bounds, doc)
 	bounds = state.paintTokenMarkerBar(canvas, bounds, pane, doc, view.value, view.preedit != nil)
 	lastTop := view.bottom(progress.Lines)
 	code := state.codeEditorForPane(pane)
@@ -549,4 +553,92 @@ func (state *model) paintLargePane(canvas *gfx.Canvas, bounds gfx.Rect, pane int
 	} else if largeLang == ".csv" || largeLang == ".tsv" || strings.HasSuffix(strings.ToLower(doc.Name), ".jsonl") || strings.HasSuffix(strings.ToLower(doc.Name), ".ndjson") {
 		state.paintSmartOverlays(canvas, body, pane, doc, view.value)
 	}
+}
+
+var (
+	largeUnlockEnableID      = tree.ID(page, "large-unlock-enable")
+	largeUnlockDismissID     = tree.ID(page, "large-unlock-dismiss")
+	largeOverlaySaveBtnID    = tree.ID(page, "large-overlay-save-btn")
+	largeOverlayDiscardBtnID = tree.ID(page, "large-overlay-discard-btn")
+	largeOverlayDismissID    = tree.ID(page, "large-overlay-dismiss")
+)
+
+func (state *model) shouldShowLargeBanner(doc *document.Document, bounds gfx.Rect) bool {
+	if doc == nil || doc.LargeFile() == nil || bounds.Width < 300 || bounds.Height < 120 {
+		return false
+	}
+	sess := state.docSession(doc)
+	if sess == nil {
+		return false
+	}
+	if !doc.OverlayEditing() && state.canEnableOverlay(doc) && sess.largeUnlockBannerShown && !sess.largeUnlockBannerDismissed {
+		return true
+	}
+	if doc.OverlayEditing() && sess.largeOverlayReplacePrompt {
+		return true
+	}
+	return false
+}
+
+func (state *model) paintLargeActionBanner(canvas *gfx.Canvas, bounds gfx.Rect, doc *document.Document) gfx.Rect {
+	if !state.shouldShowLargeBanner(doc, bounds) {
+		return bounds
+	}
+	sess := state.docSession(doc)
+	palette := state.palette()
+	surface := state.settingsColors()
+	const barH = float32(32)
+	bar := gfx.Rect{X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: barH}
+	bg := surface.accentSoft
+	if doc.OverlayEditing() {
+		bg = palette.warning
+		bg.Alpha = 0.14
+	}
+	canvas.Fill(bar, bg)
+	canvas.Fill(gfx.Rect{X: bar.X, Y: bar.Y + barH - 1, Width: bar.Width, Height: 1}, surface.border)
+	closeRect := gfx.Rect{X: bar.X + bar.Width - 28, Y: bar.Y + 5, Width: 22, Height: 22}
+	rightX := closeRect.X - 8
+	if !doc.OverlayEditing() {
+		enableLabel := state.tr("Enable Large File Editing", "启用大文件编辑")
+		btnW := max(float32(110), canvas.TextWidthWeight(enableLabel, 11, gfx.WeightMedium)+20)
+		btnRect := gfx.Rect{X: rightX - btnW, Y: bar.Y + 5, Width: btnW, Height: 22}
+		rightX = btnRect.X - 10
+		msg := state.tr("Large file is currently read-only. Enable overlay editing to modify it directly.", "当前大文件为只读模式，启用覆盖层编辑即可直接修改。")
+		msgW := max(40, rightX-(bar.X+12))
+		state.interfaceLabel(canvas, canvas.FitLine(msg, state.interfaceSize(11.5), gfx.WeightRegular, msgW), gfx.Rect{X: bar.X + 12, Y: bar.Y, Width: msgW, Height: barH}, palette.text, 11.5)
+		if state.settingsButton(canvas, largeUnlockEnableID, btnRect, enableLabel, true) {
+			sess.largeUnlockBannerDismissed = true
+			state.requestOverlayEdit()
+		}
+		canvas.DrawIcon(closeIcon, controlIconBounds(closeRect), palette.muted)
+		if hitButton(canvas, largeUnlockDismissID, closeRect, state.tr("Dismiss", "关闭提示")) {
+			sess.largeUnlockBannerDismissed = true
+		}
+	} else {
+		discardLabel := state.tr("Discard Overlay", "放弃覆盖层")
+		saveLabel := state.tr("Save Overlay", "保存覆盖层")
+		discardW := max(float32(84), canvas.TextWidthWeight(discardLabel, 11, gfx.WeightMedium)+18)
+		saveW := max(float32(84), canvas.TextWidthWeight(saveLabel, 11, gfx.WeightMedium)+18)
+		discardRect := gfx.Rect{X: rightX - discardW, Y: bar.Y + 5, Width: discardW, Height: 22}
+		saveRect := gfx.Rect{X: discardRect.X - 6 - saveW, Y: bar.Y + 5, Width: saveW, Height: 22}
+		rightX = saveRect.X - 10
+		msg := state.tr("Save or discard overlay edits before running streaming disk replace.", "执行磁盘流式替换前，请先保存或放弃当前覆盖层修改。")
+		msgW := max(40, rightX-(bar.X+12))
+		state.interfaceLabel(canvas, canvas.FitLine(msg, state.interfaceSize(11.5), gfx.WeightRegular, msgW), gfx.Rect{X: bar.X + 12, Y: bar.Y, Width: msgW, Height: barH}, palette.text, 11.5)
+		if state.settingsButton(canvas, largeOverlaySaveBtnID, saveRect, saveLabel, true) {
+			sess.largeOverlayReplacePrompt = false
+			state.startOverlaySave(doc)
+		}
+		if state.settingsButton(canvas, largeOverlayDiscardBtnID, discardRect, discardLabel, false) {
+			sess.largeOverlayReplacePrompt = false
+			if idx := state.documentIndex(doc); idx >= 0 {
+				state.reloadDocument(idx, false)
+			}
+		}
+		canvas.DrawIcon(closeIcon, controlIconBounds(closeRect), palette.muted)
+		if hitButton(canvas, largeOverlayDismissID, closeRect, state.tr("Dismiss", "关闭提示")) {
+			sess.largeOverlayReplacePrompt = false
+		}
+	}
+	return gfx.Rect{X: bounds.X, Y: bounds.Y + barH, Width: bounds.Width, Height: max(1, bounds.Height-barH)}
 }

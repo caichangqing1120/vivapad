@@ -57,6 +57,9 @@ func resultPaneHeight(windowHeight float32) float32 {
 
 func (state *model) activeResultPaneHeight(windowHeight float32) float32 {
 	if state.resultCustomHeight <= 0 {
+		if state.searchOpen && state.fileResultsVisible() {
+			return min(144, max(108, windowHeight*0.26))
+		}
 		return resultPaneHeight(windowHeight)
 	}
 	return min(max(110, state.resultCustomHeight), max(120, windowHeight*0.65))

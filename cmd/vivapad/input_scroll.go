@@ -16,8 +16,22 @@ func scrollBoundedOffset(offset *int, total, visible, stepMag int, rowH float32,
 }
 
 func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
+	if state.replaceConfirmOpen && state.replacePlan != nil &&
+		(event.Target == replaceConfirmListID || event.Target.Scope() == replaceFileCheckScope) {
+		return scrollBoundedOffset(&state.searchAssist.replaceConfirmOffset, len(state.replacePlan.Changes), max(1, state.searchAssist.replaceConfirmVisible), 1, 26, event)
+	}
 	if state.overlayModal() {
 		return gfx.EventResult{Handled: true}
+	}
+	if state.searchOpen && state.searchAssist.popover != searchPopoverNone &&
+		(event.Target == searchPopoverPanelID || event.Target.Scope() == searchPopoverScope) {
+		total := len(regexQuickPresets)
+		if state.searchAssist.popover == searchPopoverFindHistory {
+			total = len(state.searchAssist.findHistory)
+		} else if state.searchAssist.popover == searchPopoverReplaceHistory {
+			total = len(state.searchAssist.replaceHistory)
+		}
+		return scrollBoundedOffset(&state.searchAssist.popoverOffset, total, max(1, state.searchAssist.popoverVisible), 1, 28, event)
 	}
 	if state.hexView != nil {
 		return state.hexScroll(event)
@@ -319,7 +333,18 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 			event.Precise = true
 		}
 	}
-	result := state.codeEditorForPane(pane).Scroll(event)
+	ed := state.codeEditorForPane(pane)
+	result := ed.Scroll(event)
+	if doc := state.paneDocument(pane); doc != nil && state.monitors[doc] != nil {
+		if state.monitorPaused == nil {
+			state.monitorPaused = make(map[*document.Document]bool)
+		}
+		if event.DeltaY < 0 && ed.ScrollY() < ed.MaxScrollY()-2 {
+			state.monitorPaused[doc] = true
+		} else if ed.ScrollY() >= ed.MaxScrollY()-2 {
+			delete(state.monitorPaused, doc)
+		}
+	}
 	state.syncScrollFrom(pane)
 	return result
 }

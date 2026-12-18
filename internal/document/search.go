@@ -16,9 +16,10 @@ import (
 )
 
 type SearchOptions struct {
-	MatchCase bool
-	WholeWord bool
-	Regex     bool
+	MatchCase    bool
+	WholeWord    bool
+	Regex        bool
+	PreserveCase bool
 }
 
 type ReplacementEdit struct {
@@ -766,4 +767,36 @@ func regexCanResumeOnSuffix(expression *regexp.Regexp) bool {
 		return true
 	}
 	return independent(parsed)
+}
+
+// FirstMatchInText returns the first byte span matching query in value using
+// options (including Regex, MatchCase, and WholeWord), bounded for UI previews.
+func FirstMatchInText(value, query string, options SearchOptions) (text.Span, bool) {
+	if value == "" || query == "" {
+		return text.Span{}, false
+	}
+	if !options.Regex {
+		var picked text.Span
+		found := false
+		scanLiteralRegion(value, query, 0, len(value), options, func(match text.Span) literalMatchDecision {
+			if match.End > match.Start {
+				picked = match
+				found = true
+				return literalStop
+			}
+			return literalAccept
+		})
+		return picked, found
+	}
+	expression, err := compileSearchWithTimeout(query, options, 20*time.Millisecond)
+	if err != nil || expression == nil {
+		return text.Span{}, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	matches, err := searchMatchesContext(ctx, value, expression, options)
+	if err != nil || len(matches) == 0 {
+		return text.Span{}, false
+	}
+	return text.Span{Start: matches[0][0], End: matches[0][1]}, true
 }

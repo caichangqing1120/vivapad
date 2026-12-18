@@ -6,6 +6,9 @@ import (
 
 func (state *model) matchBrace(selectBetween bool) {
 	doc := state.space.Current()
+	if doc == nil || doc.LargeFile() != nil || doc.Editor == nil {
+		return
+	}
 	value := doc.Editor.String()
 	caret := doc.Editor.ByteOffset(doc.Editor.Caret())
 	open, close, ok := text.MatchBracket(value, caret)

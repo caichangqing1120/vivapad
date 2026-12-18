@@ -33,7 +33,10 @@ const (
 var findReadHook func(int64)
 
 type SearchOptions struct {
-	MatchCase, WholeWord, Regex bool
+	MatchCase    bool
+	WholeWord    bool
+	Regex        bool
+	PreserveCase bool
 }
 
 type Match struct {

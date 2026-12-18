@@ -275,10 +275,10 @@ func (state *model) handleClipboardRingKey(event gfx.KeyEvent) gfx.EventResult {
 		}
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
-	// Quick 1..9 paste when filter query is empty and user presses Alt+1..9 (or 1..9 when list focused).
-	if len(event.Text) == 1 && event.Text[0] >= '1' && event.Text[0] <= '9' {
+	// Quick 1..9 paste when filter query is empty and user presses Alt/Option+1..9 (or 1..9 when list focused).
+	if r, ok := normalizedAltRune(event); ok && r >= '1' && r <= '9' {
 		if event.Target != clipboardRingFilterID || event.Modifiers&gfx.ModifierAlt != 0 {
-			idx := int(event.Text[0] - '1')
+			idx := int(r - '1')
 			if idx < len(ui.filtered) {
 				state.pasteClipboardRingSelection(idx)
 				return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}

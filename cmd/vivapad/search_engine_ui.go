@@ -53,16 +53,37 @@ func (state *model) handleSearchFieldOptionChord(event gfx.KeyEvent) (gfx.EventR
 	if (!inInlineSearch && !inFilesDialog) || event.Modifiers != gfx.ModifierAlt || event.Release {
 		return gfx.EventResult{}, false
 	}
-	switch event.Text {
-	case "c", "C":
+	r, ok := normalizedAltRune(event)
+	if !ok {
+		return gfx.EventResult{}, false
+	}
+	switch r {
+	case 'c':
 		state.searchOptions.MatchCase = !state.searchOptions.MatchCase
+		if inInlineSearch {
+			state.livePreviewFindMatch()
+		}
 		return gfx.EventResult{Handled: true, Repaint: true}, true
-	case "w", "W":
+	case 'w':
 		state.searchOptions.WholeWord = !state.searchOptions.WholeWord
+		if inInlineSearch {
+			state.livePreviewFindMatch()
+		}
 		return gfx.EventResult{Handled: true, Repaint: true}, true
-	case "r", "R":
+	case 'r':
 		state.searchOptions.Regex = !state.searchOptions.Regex
+		if inInlineSearch {
+			state.livePreviewFindMatch()
+		}
 		return gfx.EventResult{Handled: true, Repaint: true}, true
+	case 'p':
+		state.searchOptions.PreserveCase = !state.searchOptions.PreserveCase
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	case 'l':
+		if inInlineSearch {
+			state.searchInSelection = !state.searchInSelection
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		}
 	}
 	return gfx.EventResult{}, false
 }
@@ -144,6 +165,8 @@ func (state *model) paintSearchGuidance(canvas *gfx.Canvas, width, y float32) {
 	message := state.notice
 	if state.searchOptions.Regex {
 		hint := state.preferenceText(`Templates: $1 \1 ${name} \U \L \E \u \l`)
+		presetReserve := state.paintRegexPresetButton(canvas, width, y)
+		badgeReserve := float32(0)
 		if state.query.String() != "" {
 			engine, err := state.searchEngineInfo()
 			if err != nil && !strings.HasPrefix(message, "PCRE syntax is not supported") {
@@ -151,7 +174,9 @@ func (state *model) paintSearchGuidance(canvas *gfx.Canvas, width, y float32) {
 			}
 			if engine != "" {
 				surface := state.settingsColors()
-				bounds := gfx.Rect{X: 408, Y: y + 64, Width: 76, Height: 19}
+				badgeW := max(float32(52), canvas.TextWidthWeight(engine, 10, gfx.WeightSemibold)+18)
+				badgeX := max(12, width-16-presetReserve-badgeW)
+				bounds := gfx.Rect{X: badgeX, Y: y + 88, Width: badgeW, Height: 19}
 				canvas.Rounded(bounds, 9.5, surface.accentSoft)
 				canvas.LabelCenter(engine, bounds, gfx.TextStyle{Size: 10, Weight: gfx.WeightSemibold, Color: surface.accent})
 				badgeHint := engine
@@ -160,10 +185,10 @@ func (state *model) paintSearchGuidance(canvas *gfx.Canvas, width, y float32) {
 					hint = badgeHint + "   |   " + hint
 				}
 				canvas.HitWithOptions(searchEngineBadgeID, bounds, engine, gfx.HitOptions{SkipFocus: true, Hint: badgeHint})
+				badgeReserve = badgeW + 8
 			}
 		}
-		presetReserve := state.paintRegexPresetButton(canvas, width, y)
-		bounds := gfx.Rect{X: 12, Y: y + 88, Width: max(60, width-24-presetReserve), Height: 19}
+		bounds := gfx.Rect{X: 12, Y: y + 88, Width: max(60, width-24-presetReserve-badgeReserve), Height: 19}
 		state.interfaceLabel(canvas, hint, bounds, palette.muted, 11)
 		canvas.HitWithOptions(replacementHintID, bounds, hint, gfx.HitOptions{SkipFocus: true, Hint: hint})
 	}

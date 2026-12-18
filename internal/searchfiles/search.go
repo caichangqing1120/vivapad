@@ -21,12 +21,85 @@ import (
 
 type Options struct {
 	Pattern           string
+	Exclude           string
+	RespectGitignore  bool
 	Recursive         bool
 	MaxFileBytes      int64
 	StreamLargeFiles  bool
 	MaxLargeFileBytes int64
 	MaxMatches        int
 	Encoding          document.Encoding
+}
+
+func parseExcludePatterns(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	fields := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ';'
+	})
+	var out []string
+	for _, f := range fields {
+		f = strings.TrimSpace(f)
+		if f != "" {
+			out = append(out, filepath.ToSlash(strings.TrimSuffix(f, "/")))
+		}
+	}
+	return out
+}
+
+func loadRootGitignorePatterns(root string) []string {
+	raw, err := os.ReadFile(filepath.Join(root, ".gitignore"))
+	if err != nil || len(raw) > 256<<10 {
+		return nil
+	}
+	var out []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "!") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "/")
+		line = strings.TrimSuffix(line, "/")
+		if line != "" {
+			out = append(out, filepath.ToSlash(line))
+		}
+	}
+	return out
+}
+
+func matchesAnyExclude(relSlash, baseName string, excludes []string) bool {
+	if len(excludes) == 0 {
+		return false
+	}
+	for _, pat := range excludes {
+		if pat == "" {
+			continue
+		}
+		if baseName == pat || relSlash == pat {
+			return true
+		}
+		if strings.HasPrefix(relSlash, pat+"/") {
+			return true
+		}
+		if ok, _ := filepath.Match(pat, baseName); ok {
+			return true
+		}
+		if ok, _ := filepath.Match(pat, relSlash); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// LoadRootGitignorePatterns loads simple non-negated patterns from root/.gitignore.
+func LoadRootGitignorePatterns(root string) []string {
+	return loadRootGitignorePatterns(root)
+}
+
+// MatchesAnyExclude reports whether relSlash or baseName matches any exclusion pattern.
+func MatchesAnyExclude(relSlash, baseName string, excludes []string) bool {
+	return matchesAnyExclude(relSlash, baseName, excludes)
 }
 
 func (options Options) fileByteLimit() int64 {
@@ -147,6 +220,11 @@ func find(ctx context.Context, root, query string, search document.SearchOptions
 	if err != nil || !info.IsDir() {
 		return Result{}, fmt.Errorf("search root is not a directory: %s", absolute)
 	}
+	excludes := parseExcludePatterns(options.Exclude)
+	if options.RespectGitignore {
+		excludes = append(excludes, ".git")
+		excludes = append(excludes, loadRootGitignorePatterns(absolute)...)
+	}
 	type walkItem struct {
 		path        string
 		skipped     bool
@@ -164,10 +242,24 @@ func find(ctx context.Context, root, query string, search document.SearchOptions
 			items = append(items, walkItem{skipped: true})
 			return nil
 		}
-		if entry.IsDir() {
-			if path != absolute && !options.Recursive {
-				return filepath.SkipDir
+		relSlash := ""
+		if path != absolute {
+			if rel, rerr := filepath.Rel(absolute, path); rerr == nil {
+				relSlash = filepath.ToSlash(rel)
 			}
+		}
+		if entry.IsDir() {
+			if path != absolute {
+				if !options.Recursive {
+					return filepath.SkipDir
+				}
+				if matchesAnyExclude(relSlash, entry.Name(), excludes) {
+					return filepath.SkipDir
+				}
+			}
+			return nil
+		}
+		if matchesAnyExclude(relSlash, entry.Name(), excludes) {
 			return nil
 		}
 		matched := false

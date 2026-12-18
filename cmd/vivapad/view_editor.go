@@ -445,8 +445,30 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 	if showEmptyLaunchpad {
 		state.paintEmptyEditorWatermark(canvas, bounds)
 	}
-	state.paintSmartOverlays(canvas, bounds, pane, doc, value)
+	if state.monitors[doc] != nil && state.monitorPaused[doc] && bounds.Width >= 220 && bounds.Height >= 80 {
+		pillText := state.tr("↓ Tail paused · Jump to bottom", "↓ 已暂停跟随 · 回到底部")
+		pillW := min(bounds.Width-24, canvas.TextWidth(pillText, 11)+24)
+		pill := gfx.Rect{X: bounds.X + bounds.Width - pillW - 18, Y: bounds.Y + bounds.Height - 40, Width: pillW, Height: 28}
+		canvas.Rounded(gfx.Rect{X: pill.X, Y: pill.Y + 2, Width: pill.Width, Height: pill.Height + 1}, 14, gfx.RGBA(0, 0, 0, 0.16))
+		bg := palette.accent
+		if canvas.Hovered() == smallFollowResumeID {
+			bg = palette.pin
+		}
+		fg := palette.activeTab
+		if state.renderTheme != syntax.ClassicLight {
+			fg = palette.editorBackground
+		}
+		canvas.Rounded(pill, 14, bg)
+		canvas.LabelCenter(pillText, pill, gfx.TextStyle{Size: 11, Weight: gfx.WeightSemibold, Color: fg})
+		if hitButton(canvas, smallFollowResumeID, pill, pillText) {
+			state.resumeMonitoringFollow(doc)
+		}
+	} else {
+		state.paintSmartOverlays(canvas, bounds, pane, doc, value)
+	}
 }
+
+var smallFollowResumeID = tree.ID(page, "small-follow-resume")
 
 var closeHeaderCloseID = tree.ID(page, "close-header-close")
 
