@@ -245,6 +245,14 @@ func TestNextTiersArchiveExplorerAndMultiLogMergeE2E(t *testing.T) {
 
 	// Click Merge Selected Logs (api.log + worker.log were auto-seeded).
 	clickID(t, driver, archiveMergeBtnID)
+	deadline := time.Now().Add(5 * time.Second)
+	for state.archiveExplorer.mergeJob != nil && time.Now().Before(deadline) {
+		state.invalidator.Invalidate()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +308,11 @@ func TestNextTiersTimelineDragBrushSliceE2E(t *testing.T) {
 	if err := session.Resize(1280, 800); err != nil {
 		t.Fatal(err)
 	}
-	clickID(t, driver, timelineModeToggleID)
+	if !state.logTimelineMode {
+		clickID(t, driver, timelineModeToggleID)
+	} else if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
 	assertZeroLayoutProblems(t, session, "Timeline initial")
 
 	// Find bucket 8 and bucket 24 hit bounds for drag-brush slicing.

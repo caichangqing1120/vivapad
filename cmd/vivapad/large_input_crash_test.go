@@ -17,6 +17,7 @@ func TestLargeInputJournalCrashDriver(t *testing.T) {
 	if root := os.Getenv("VIVAPAD_INPUT_CRASH_ROOT"); root != "" {
 		document.LargeFileThreshold = 1
 		state := newStartupModel([]string{filepath.Join(root, "base.txt")}, filepath.Join(root, "config", "session.json"))
+		state.groupLargeTypingUndo = false
 		doc := state.space.Current()
 		if err := doc.LargeFile().WaitInitialIndex(context.Background()); err != nil {
 			t.Fatal(err)

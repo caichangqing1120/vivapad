@@ -609,19 +609,17 @@ func (state *model) buildUnifiedMenuSpec(target menuTarget) menuBarSpec {
 		prefItem("Move to Other View"),
 		prefItem("Clone to Other View"),
 		prefItem("Focus on Another View"),
-		sub("Tab", state.preferenceText("Tab"), append(
-			func() []menuSpecItem {
-				items := make([]menuSpecItem, 0, len(viewTabCommands)+len(tabColorCommands)+1)
-				for _, cmd := range viewTabCommands {
-					items = append(items, prefItem(cmd))
-				}
-				items = append(items, sep())
-				for _, cmd := range tabColorCommands {
-					items = append(items, prefItem(cmd))
-				}
-				return items
-			}(),
-		)),
+		sub("Tab", state.preferenceText("Tab"), func() []menuSpecItem {
+			items := make([]menuSpecItem, 0, len(viewTabCommands)+len(tabColorCommands)+1)
+			for _, cmd := range viewTabCommands {
+				items = append(items, prefItem(cmd))
+			}
+			items = append(items, sep())
+			for _, cmd := range tabColorCommands {
+				items = append(items, prefItem(cmd))
+			}
+			return items
+		}()),
 		sep(),
 		prefItem("Word Wrap"),
 		prefItem("Show Line Numbers"),

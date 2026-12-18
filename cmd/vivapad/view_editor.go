@@ -421,7 +421,7 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 	}
 	bounds = state.paintTokenMarkerBar(canvas, bounds, pane, doc, value, provisional)
 	editorBounds := bounds
-	showOverviewRuler := bounds.Width >= 220 && bounds.Height >= 60 && !showEmptyLaunchpad
+	showOverviewRuler := bounds.Width >= 220 && bounds.Height >= 60 && !showEmptyLaunchpad && !state.distractionFree
 	var rulerBounds gfx.Rect
 	if showOverviewRuler {
 		editorBounds.Width = max(40, bounds.Width-overviewRulerWidth)

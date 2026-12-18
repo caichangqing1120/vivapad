@@ -222,7 +222,10 @@ func (state *model) paintLiveEditorPreview(canvas *gfx.Canvas, bounds gfx.Rect) 
 		}},
 	}
 	indentLines := float32(2)
-	if bounds.Height < 88 {
+	if codeAreaH < 48 {
+		previewLines = previewLines[:2]
+		indentLines = 1
+	} else if bounds.Height < 88 {
 		previewLines = []struct {
 			num   string
 			spans []codeSpan
@@ -234,9 +237,10 @@ func (state *model) paintLiveEditorPreview(canvas *gfx.Canvas, bounds gfx.Rect) 
 		indentLines = 1
 	}
 	lineCount := float32(len(previewLines))
-	lineH := min(float32(19), max(float32(15.5), (codeAreaH-2)/lineCount))
+	lineH := min(float32(19), max(float32(14), (codeAreaH-2)/lineCount))
 	codeTop := bounds.Y + headerH + 1 + max(1, (codeAreaH-lineCount*lineH)/2)
 
+	canvas.Clip(gfx.Rect{X: bounds.X + 1, Y: bounds.Y + headerH + 1, Width: bounds.Width - 2, Height: max(0, codeAreaH)})
 	if state.showIndentGuides {
 		guideX := codeX + canvas.TextWidth("    ", 11.5)/2
 		canvas.Fill(gfx.Rect{X: guideX, Y: codeTop + lineH, Width: 1, Height: lineH * indentLines}, palette.chromeLine)
@@ -263,6 +267,7 @@ func (state *model) paintLiveEditorPreview(canvas *gfx.Canvas, bounds gfx.Rect) 
 			sx += w
 		}
 	}
+	canvas.Unclip()
 }
 
 func (state *model) paintThemeGallery(canvas *gfx.Canvas, bounds gfx.Rect, labels, hits []string, selected int) {
@@ -297,7 +302,7 @@ func (state *model) paintThemeGallery(canvas *gfx.Canvas, bounds gfx.Rect, label
 		}
 		canvas.RoundedBorder(card, 10, borderW, borderCol, bgCol)
 
-		mini := gfx.Rect{X: card.X + 7, Y: card.Y + 7, Width: card.Width - 14, Height: max(36, card.Height-34)}
+		mini := gfx.Rect{X: card.X + 7, Y: card.Y + 6, Width: card.Width - 14, Height: max(26, card.Height-30)}
 		tc := thumbs[index]
 		canvas.Clip(mini)
 		canvas.Rounded(mini, 6, tc.bg)
@@ -410,13 +415,21 @@ func (state *model) paintViewPreferences(canvas *gfx.Canvas, body gfx.Rect, heig
 			curY += 24
 		}
 		galleryH := float32(70)
-		previewH := float32(82)
-		gap := float32(8)
+		previewH := float32(80)
+		gap := float32(7)
 		cardRowH := float32(36)
+		deckRowH := float32(34)
+		if body.Height < 470 {
+			galleryH = 60
+			previewH = 64
+			gap = 5
+			cardRowH = 32
+			deckRowH = 29
+		}
 		if inView(curY, galleryH) {
 			state.paintThemeGallery(canvas, gfx.Rect{X: body.X, Y: curY, Width: body.Width, Height: galleryH}, labels[:], hits[:], selected)
 		}
-		curY += galleryH + 6
+		curY += galleryH + 5
 
 		// Curated + Imported VS Code theme chips + Import button.
 		chipH := float32(24)
@@ -460,27 +473,25 @@ func (state *model) paintViewPreferences(canvas *gfx.Canvas, body gfx.Rect, heig
 		}
 		curY += previewH + gap
 
-		cardRows := float32(2)
+		cardRows := float32(1)
 		if showHeaderLayout {
-			cardRows = 3
+			cardRows = 2
 		}
 		fontCardH := cardRowH * cardRows
 		if inView(curY, fontCardH) {
 			fontCard := state.settingsCard(canvas, gfx.Rect{X: body.X, Y: curY, Width: body.Width, Height: fontCardH}, fontCardH)
-			state.paintEditorFontRow(canvas, fontCard.row(canvas, 0, cardRowH))
-			state.paintEditorFontSizeRow(canvas, fontCard.row(canvas, cardRowH, cardRowH))
+			state.paintEditorFontAndSizeRow(canvas, fontCard.row(canvas, 0, cardRowH))
 			if showHeaderLayout {
-				state.paintHeaderLayoutRow(canvas, fontCard.row(canvas, cardRowH*2, cardRowH), headerTitle, headerLabels)
+				state.paintHeaderLayoutRow(canvas, fontCard.row(canvas, cardRowH, cardRowH), headerTitle, headerLabels)
 			}
 		}
 		curY += fontCardH + gap
 
-		if inView(curY, 24) {
-			curY += state.settingsSectionHeading(canvas, gfx.Rect{X: body.X, Y: curY, Width: body.Width, Height: 24}, state.tr("Editor Display", "编辑器显示"))
+		if inView(curY, 22) {
+			curY += state.settingsSectionHeading(canvas, gfx.Rect{X: body.X, Y: curY, Width: body.Width, Height: 22}, state.tr("Editor Display", "编辑器显示"))
 		} else {
-			curY += 24
+			curY += 22
 		}
-		deckRowH := float32(34)
 		pairRows := (len(options) + 1) / 2
 		deckH := deckRowH * float32(pairRows)
 		if inView(curY, deckH) {
@@ -681,27 +692,28 @@ func (state *model) paintPreferenceToggle(canvas *gfx.Canvas, id gfx.ID, row gfx
 	return state.paintPreferenceToggleState(canvas, id, row, text, label, checked, true)
 }
 
-func (state *model) paintEditorFontRow(canvas *gfx.Canvas, row gfx.Rect) {
+func (state *model) paintEditorFontAndSizeRow(canvas *gfx.Canvas, row gfx.Rect) {
+	palette := state.palette()
+	btnH := min(float32(26), max(float32(20), row.Height-6))
+	btnY := row.Y + (row.Height-btnH)/2
+	incRect := gfx.Rect{X: row.X + row.Width - 26, Y: btnY, Width: 26, Height: btnH}
+	valRect := gfx.Rect{X: incRect.X - 42, Y: btnY, Width: 40, Height: btnH}
+	decRect := gfx.Rect{X: valRect.X - 28, Y: btnY, Width: 26, Height: btnH}
+
 	fontLabel := state.editorFontFamily
 	if fontLabel == "" {
 		fontLabel = state.preferenceText("System Default")
 	}
-	if state.settingsAction(canvas, row, state.preferenceText("Editor font"), preferencesFontFamilyID, fontLabel) {
+	fontBtnW := min(max(float32(104), state.settingsButtonWidth(canvas, fontLabel)), max(float32(80), decRect.X-row.X-130))
+	fontRect := gfx.Rect{X: decRect.X - 8 - fontBtnW, Y: btnY, Width: fontBtnW, Height: btnH}
+	controlArea := gfx.Rect{X: fontRect.X, Y: btnY, Width: incRect.X + incRect.Width - fontRect.X, Height: btnH}
+	state.settingsRowLabel(canvas, state.preferenceText("Editor font"), row, controlArea)
+
+	if state.settingsButton(canvas, preferencesFontFamilyID, fontRect, fontLabel, false) {
 		cur := slices.Index(editorFontPresets, state.editorFontFamily)
 		state.editorFontFamily = editorFontPresets[(cur+1)%len(editorFontPresets)]
 		state.saveGeneralPreferences()
 	}
-}
-
-func (state *model) paintEditorFontSizeRow(canvas *gfx.Canvas, row gfx.Rect) {
-	palette := state.palette()
-	btnH := min(float32(26), max(float32(20), row.Height-4))
-	btnY := row.Y + (row.Height-btnH)/2
-	incRect := gfx.Rect{X: row.X + row.Width - 28, Y: btnY, Width: 28, Height: btnH}
-	valRect := gfx.Rect{X: incRect.X - 44, Y: btnY, Width: 40, Height: btnH}
-	decRect := gfx.Rect{X: valRect.X - 32, Y: btnY, Width: 28, Height: btnH}
-	controlArea := gfx.Rect{X: decRect.X, Y: btnY, Width: incRect.X + incRect.Width - decRect.X, Height: btnH}
-	state.settingsRowLabel(canvas, state.tr("Editor font size", "编辑器字号"), row, controlArea)
 	if state.paintDialogButton(canvas, preferencesFontDecID, decRect, "-", false, state.fontSize <= 9) {
 		state.fontSize = max(9, state.fontSize-1)
 		if state.zoomSync {
@@ -715,6 +727,18 @@ func (state *model) paintEditorFontSizeRow(canvas *gfx.Canvas, row gfx.Rect) {
 		if state.zoomSync {
 			state.subFontSize = state.fontSize
 		}
+		state.saveGeneralPreferences()
+	}
+}
+
+func (state *model) paintEditorFontRow(canvas *gfx.Canvas, row gfx.Rect) {
+	fontLabel := state.editorFontFamily
+	if fontLabel == "" {
+		fontLabel = state.preferenceText("System Default")
+	}
+	if state.settingsAction(canvas, row, state.preferenceText("Editor font"), preferencesFontFamilyID, fontLabel) {
+		cur := slices.Index(editorFontPresets, state.editorFontFamily)
+		state.editorFontFamily = editorFontPresets[(cur+1)%len(editorFontPresets)]
 		state.saveGeneralPreferences()
 	}
 }

@@ -24,6 +24,7 @@ func largeInputFixture(t *testing.T, initial string, journal bool, paneOnly ...b
 		t.Fatal(err)
 	}
 	state := newModel()
+	state.groupLargeTypingUndo = false
 	config := newConfig(state)
 	if len(paneOnly) > 0 && paneOnly[0] {
 		// Property tests exercise the real Driver/provider/key routes and real pane
