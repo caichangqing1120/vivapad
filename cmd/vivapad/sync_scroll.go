@@ -75,7 +75,7 @@ func (state *model) syncScrollAfterPaint() {
 		}
 		return state.activePane
 	}
-	if state.syncVertical && state.comparison == nil && (changedDocs || vertical != state.syncScrollSeenY) {
+	if state.syncVertical && state.activeComparison() == nil && (changedDocs || vertical != state.syncScrollSeenY) {
 		if choose(vertical, state.syncScrollSeenY) == 0 {
 			sub.SetScrollY(main.ScrollY() - state.syncScrollOffsetY)
 		} else {

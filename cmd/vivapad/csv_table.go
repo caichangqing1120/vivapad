@@ -61,6 +61,7 @@ type csvTableState struct {
 	selectedRow     int
 	editRow         int
 	editCol         int
+	editOriginal    string
 	scrollRow       int
 	scrollCol       int
 	visibleRows     int
@@ -827,6 +828,7 @@ func (state *model) paintCSVTable(canvas *gfx.Canvas, bounds gfx.Rect, pane int,
 				st.selectedCol = colIdx
 				st.editRow = srcRow
 				st.editCol = colIdx
+				st.editOriginal = val
 				st.cellEditor = text.NewEditor(val)
 			}
 		}

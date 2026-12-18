@@ -245,13 +245,25 @@ func init() {
 				return s.tr("Finish or cancel Save Session before closing", "请先完成或取消保存会话后再关闭")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Release {
+				if event.Key == gfx.KeyTab {
+					return gfx.EventResult{}, true
+				}
+				if event.Release || event.Repeat {
 					return gfx.EventResult{Handled: true}, true
 				}
 				if event.Key == gfx.KeyEscape {
 					s.saveSessionOptionsOpen = false
 				} else if event.Key == gfx.KeyEnter {
-					s.saveNPPSession(s.saveSessionIncludeWorkspace)
+					switch event.Target {
+					case saveSessionCancelID, saveSessionHeaderCloseID:
+						s.saveSessionOptionsOpen = false
+					case saveSessionWorkspaceID:
+						if s.folderVisible {
+							s.saveSessionIncludeWorkspace = !s.saveSessionIncludeWorkspace
+						}
+					default:
+						s.saveNPPSession(s.saveSessionIncludeWorkspace)
+					}
 				}
 				return gfx.EventResult{Handled: true, Repaint: true}, true
 			},
@@ -386,6 +398,9 @@ func init() {
 				return s.tr("Close Extensions before exiting", "请先关闭扩展管理窗口后再退出")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
+				if event.Key == gfx.KeyTab {
+					return gfx.EventResult{}, true
+				}
 				if event.Key == gfx.KeyEscape && !event.Release {
 					if s.extensions.pending != nil {
 						s.denyExtensionConsent()
@@ -409,6 +424,9 @@ func init() {
 				return s.tr("Close Share Pack & Sync before exiting", "请先关闭团队配置分享窗口后再退出")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
+				if event.Key == gfx.KeyTab {
+					return gfx.EventResult{}, true
+				}
 				if event.Key == gfx.KeyEscape && !event.Release {
 					s.closeSharePackDialog()
 					return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
@@ -428,6 +446,9 @@ func init() {
 				return s.tr("Close Merge Logs before exiting", "请先关闭多日志合并窗口后再退出")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
+				if event.Key == gfx.KeyTab {
+					return gfx.EventResult{}, true
+				}
 				if event.Key == gfx.KeyEscape && !event.Release {
 					if s.logMergeUI != nil && !s.logMergeUI.busy {
 						s.closeLogMergeDialog()
@@ -884,12 +905,12 @@ func init() {
 					s.cancelReplacePreview()
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				case gfx.KeyEnter:
-					if s.filesApplying {
+					if event.Repeat || s.filesApplying {
 						return gfx.EventResult{Handled: true}, true
 					}
 					if event.Target == replaceCancelID {
 						s.cancelReplacePreview()
-					} else if s.replacePlan != nil && s.selectedReplaceFileCount() > 0 {
+					} else if event.Target.Scope() != replaceFileCheckScope && s.replacePlan != nil && s.selectedReplaceFileCount() > 0 {
 						s.startReplaceApply()
 					}
 					return gfx.EventResult{Handled: true, Repaint: true}, true
@@ -920,10 +941,14 @@ func init() {
 					s.cancelLargeReplace()
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				case gfx.KeyEnter:
+					if event.Repeat {
+						return gfx.EventResult{Handled: true}, true
+					}
 					if s.largeReplace != nil && !s.largeReplace.applying {
-						if event.Target == largeReplaceCancelID {
+						switch event.Target {
+						case largeReplaceCancelID, largeReplaceHeaderCloseID:
 							s.cancelLargeReplace()
-						} else {
+						default:
 							s.startLargeReplaceApply()
 						}
 					}
@@ -955,8 +980,11 @@ func init() {
 					s.cancelClose()
 					return gfx.EventResult{Handled: true, Repaint: true}, true
 				case gfx.KeyEnter:
+					if event.Repeat {
+						return gfx.EventResult{Handled: true}, true
+					}
 					switch event.Target {
-					case cancelCloseID:
+					case cancelCloseID, closeHeaderCloseID:
 						s.cancelClose()
 					case discardID:
 						s.finishClose(true)

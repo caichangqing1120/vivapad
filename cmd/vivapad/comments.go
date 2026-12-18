@@ -1,9 +1,11 @@
 package main
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
 	"vivapad/internal/document"
 	"vivapad/internal/macro"
 	"vivapad/internal/syntax"
@@ -84,13 +86,102 @@ func (state *model) applyCommentCommand(doc *document.Document, command string) 
 		return
 	}
 	changed := false
-	state.editWithBookmarkAnchor(doc, func() { changed = macro.ApplyComment(doc, step) })
+	state.syncMultiSelection(state.activePane, doc)
+	if (step.Comment == "line-toggle" || step.Comment == "line-add" || step.Comment == "line-remove") &&
+		step.LinePrefix != "" && state.multiSelections[state.activePane].active && state.multiSelections[state.activePane].doc == doc {
+		state.editWithBookmarkAnchor(doc, func() { changed = state.commentMultiSelection(state.activePane, doc, step) })
+	} else {
+		state.editWithBookmarkAnchor(doc, func() { changed = macro.ApplyComment(doc, step) })
+	}
 	if changed {
 		state.notice = command
 		state.recordMacro(doc, step)
 	} else {
 		state.notice = "No comment changes"
 	}
+}
+
+func (state *model) commentMultiSelection(pane int, doc *document.Document, step macro.Step) bool {
+	state.syncMultiSelection(pane, doc)
+	selected := state.multiSelections[pane]
+	if !selected.active || selected.doc != doc || doc == nil || doc.Editor == nil || step.LinePrefix == "" {
+		return false
+	}
+	before := doc.Editor.String()
+	seen := make(map[int]bool, len(selected.ranges))
+	var lineStarts []int
+	for _, sel := range selected.ranges {
+		r0, r1 := min(sel.Start, sel.End), max(sel.Start, sel.End)
+		b0, b1 := doc.Editor.ByteOffset(r0), doc.Editor.ByteOffset(r1)
+		if b1 > b0 && b1 <= len(before) && before[b1-1] == '\n' {
+			b1--
+		}
+		pos := strings.LastIndexByte(before[:b0], '\n') + 1
+		for {
+			if !seen[pos] {
+				seen[pos] = true
+				lineStarts = append(lineStarts, pos)
+			}
+			nl := strings.IndexByte(before[pos:], '\n')
+			if nl < 0 || pos+nl >= b1 {
+				break
+			}
+			pos += nl + 1
+		}
+	}
+	if len(lineStarts) == 0 {
+		return false
+	}
+	slices.Sort(lineStarts)
+	prefix := step.LinePrefix
+	allCommented := true
+	for _, ls := range lineStarts {
+		end := len(before)
+		if nl := strings.IndexByte(before[ls:], '\n'); nl >= 0 {
+			end = ls + nl
+		}
+		trimmed := strings.TrimLeft(before[ls:end], " \t")
+		if trimmed == "" || !strings.HasPrefix(trimmed, prefix) {
+			allCommented = false
+			break
+		}
+	}
+	remove := step.Comment == "line-remove" || (step.Comment == "line-toggle" && allCommented)
+	var changes []text.Replacement
+	for _, ls := range lineStarts {
+		end := len(before)
+		if nl := strings.IndexByte(before[ls:], '\n'); nl >= 0 {
+			end = ls + nl
+		}
+		indentBytes := 0
+		for ls+indentBytes < end && (before[ls+indentBytes] == ' ' || before[ls+indentBytes] == '\t') {
+			indentBytes++
+		}
+		if remove {
+			rest := before[ls+indentBytes : end]
+			if !strings.HasPrefix(rest, prefix) {
+				continue
+			}
+			delBytes := len(prefix)
+			if len(rest) > delBytes && rest[delBytes] == ' ' {
+				delBytes++
+			}
+			rStart := doc.Editor.RuneIndex(ls + indentBytes)
+			rEnd := doc.Editor.RuneIndex(ls + indentBytes + delBytes)
+			changes = append(changes, text.Replacement{Range: text.Range{Start: rStart, End: rEnd}, Text: ""})
+		} else {
+			rStart := doc.Editor.RuneIndex(ls + indentBytes)
+			changes = append(changes, text.Replacement{Range: text.Range{Start: rStart, End: rStart}, Text: prefix + " "})
+		}
+	}
+	if len(changes) == 0 {
+		return false
+	}
+	if err := doc.Editor.ReplaceRangesWith(changes, text.ReplaceRangesOptions{}); err != nil {
+		return false
+	}
+	state.multiSelections[pane] = multiSelectionState{}
+	return true
 }
 
 func (state *model) paintCommentMenu(canvas *gfx.Canvas, size gfx.Size, parentRight float32) {

@@ -36,11 +36,11 @@ func outlineExpandedSignature(m map[string]bool) uint64 {
 			h *= 1099511628211
 		}
 		if v {
-			h ^= 0x5555555555555555
+			h = (h ^ 0x5555555555555555) * 0x9e3779b97f4a7c15
 		} else {
-			h ^= 0xaaaaaaaaaaaaaaaa
+			h = (h ^ 0xaaaaaaaaaaaaaaaa) * 0xbf58476d1ce4e5b9
 		}
-		acc ^= h
+		acc += h
 	}
 	return acc
 }

@@ -146,6 +146,17 @@ func (state *model) consumeMonitorChanges() {
 			state.stopMonitor(doc)
 			continue
 		}
+		wasPaused := state.monitorPaused[doc]
+		var savedScroll [2]float32
+		var savedCaret int
+		if wasPaused && doc.LargeFile() == nil && doc.Editor != nil {
+			savedCaret = doc.Editor.Caret()
+			for pane := range state.paneDocs {
+				if state.paneDocs[pane] == doc && (pane == 0 || state.splitEnabled) {
+					savedScroll[pane] = state.codeEditorForPane(pane).ScrollY()
+				}
+			}
+		}
 		updated, historyErr := state.reloadDocumentWithHistory(index, false)
 		if updated == nil {
 			state.invalidator.Invalidate()
@@ -165,6 +176,15 @@ func (state *model) consumeMonitorChanges() {
 				}
 			}
 			state.ensureDocSession(updated).pendingFollowBottom = true
+		} else if wasPaused && updated.Editor != nil {
+			clampedCaret := min(max(0, savedCaret), updated.Editor.RuneCount())
+			updated.Editor.MoveTo(clampedCaret, false)
+			for pane := range state.paneDocs {
+				if state.paneDocs[pane] == updated && (pane == 0 || state.splitEnabled) {
+					ed := state.codeEditorForPane(pane)
+					ed.SetScrollY(min(savedScroll[pane], ed.MaxScrollY()))
+				}
+			}
 		}
 		// Carry the reload's change-history observation into this notice; do not
 		// call ChangeHistory again (the consumer is stateful and a second sync is

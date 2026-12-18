@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"vivapad/internal/crashguard"
 
 	"github.com/vivaui/viva/gfx"
@@ -129,7 +130,14 @@ func (state *model) replaceOneInLargeOverlay(doc *document.Document) {
 		return
 	}
 	view := state.largeView(doc, state.activePane)
-	if !largeHitSelected(view) {
+	ov := doc.Overlay()
+	if ov == nil || !largeHitSelected(view) {
+		state.find(false)
+		return
+	}
+	if view.hitHasIdentity && (view.hitQuery != query || view.hitOptions != state.searchOptions || view.hitOverlayVersion != ov.Version()) {
+		view.hit = largefile.Match{}
+		view.hitHasIdentity = false
 		state.find(false)
 		return
 	}
@@ -137,25 +145,55 @@ func (state *model) replaceOneInLargeOverlay(doc *document.Document) {
 		state.notice = "Match extends beyond the visible segment; use Replace All or narrow the search"
 		return
 	}
-	buf := make([]byte, view.hit.End-view.hit.Offset)
-	n, err := doc.Overlay().ReadAt(buf, view.hit.Offset)
+	const ctxPad = int64(4096)
+	ctxStart := max(int64(0), view.hit.Offset-ctxPad)
+	ctxEnd := min(ov.Len(), view.hit.End+ctxPad)
+	buf := make([]byte, ctxEnd-ctxStart)
+	n, err := ov.ReadAt(buf, ctxStart)
 	if err != nil && n == 0 {
 		state.notice = err.Error()
 		return
 	}
-	matched := string(buf[:n])
-	edits, err := document.ReplacementEditsInText(matched, query, state.replacement.CommittedString(), state.searchOptions)
+	ctxText := string(buf[:n])
+	relStart := int(view.hit.Offset - ctxStart)
+	relEnd := int(view.hit.End - ctxStart)
+	if relStart < 0 || relEnd > len(ctxText) || relStart >= relEnd {
+		view.hit = largefile.Match{}
+		view.hitHasIdentity = false
+		state.find(false)
+		return
+	}
+	if nl := strings.LastIndexByte(ctxText[:relStart], '\n'); nl >= 0 {
+		ctxText = ctxText[nl+1:]
+		relStart -= nl + 1
+		relEnd -= nl + 1
+	}
+	if nl := strings.IndexByte(ctxText[relEnd:], '\n'); nl >= 0 {
+		ctxText = ctxText[:relEnd+nl]
+	}
+	edits, err := document.ReplacementEditsInText(ctxText, query, state.replacement.CommittedString(), state.searchOptions)
 	if err != nil {
 		state.notice = err.Error()
 		return
 	}
-	if len(edits) == 0 {
+	var matchedEdit *document.ReplacementEdit
+	for i := range edits {
+		if edits[i].Start == relStart && edits[i].End == relEnd {
+			matchedEdit = &edits[i]
+			break
+		}
+	}
+	if matchedEdit == nil {
+		view.hit = largefile.Match{}
+		view.hitHasIdentity = false
 		state.find(false)
 		return
 	}
-	repl := edits[0].Text
-	state.replaceLarge(doc, view.hit.Offset, view.hit.End, repl)
+	if !state.replaceLarge(doc, view.hit.Offset, view.hit.End, matchedEdit.Text) {
+		return
+	}
 	view.hit = largefile.Match{}
+	view.hitHasIdentity = false
 	state.find(false)
 }
 

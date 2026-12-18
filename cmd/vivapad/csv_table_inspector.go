@@ -40,7 +40,7 @@ func (state *model) sortCSVColumn(st *csvTableState, colIdx int) {
 	st.statsValid = false
 	if st.isVirtual() {
 		if st.sortCol < 0 {
-			st.virtual.SetFilter(st.filter.String())
+			st.virtual.SetSort(-1, true)
 		} else if !st.virtual.SetSort(colIdx, st.sortAsc) {
 			msg := state.tr("Filter rows first (< 50k) before sorting huge streaming tables", "超大流式表格（> 5 万行）请先输入筛选词缩小范围后再排序")
 			state.notice = msg
@@ -125,7 +125,11 @@ func (state *model) applyCSVCellEdit(doc *document.Document, st *csvTableState) 
 		if st.editRow < 0 || st.editCol < 0 || st.editCol >= len(cols) {
 			return
 		}
-		updated, err := csvtable.UpdateNDJSONLine(doc.Editor.String(), st.editRow, cols[st.editCol], st.cellEditor.String())
+		newVal := st.cellEditor.String()
+		if newVal == st.editOriginal {
+			return
+		}
+		updated, err := csvtable.UpdateNDJSONLine(doc.Editor.String(), st.editRow, cols[st.editCol], newVal)
 		if err != nil {
 			msg := state.tr("NDJSON edit refused: ", "NDJSON 写回被拒绝：") + err.Error()
 			state.notice = msg

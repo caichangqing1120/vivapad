@@ -82,6 +82,8 @@ type compareView struct {
 	semanticNormalized bool
 	lastSemantic       bool
 	foldUnchanged      bool
+	cachedUnchanged    [2][]components.CodeEditorFoldRange
+	cachedFoldValid    bool
 }
 
 func (view *compareView) isPreview() bool {
@@ -279,6 +281,11 @@ func (view *compareView) refresh() bool {
 			raw[side] = view.values[side]
 		}
 	}
+	if !view.forceRefresh && view.starts[0] != nil &&
+		((view.hasRevs && revs == view.revs && raw == view.rawValues) || (raw == view.rawValues)) &&
+		view.options == view.lastOptions && view.semanticNormalized == view.lastSemantic {
+		return true
+	}
 	values := raw
 	if view.semanticNormalized {
 		for side := range values {
@@ -286,11 +293,6 @@ func (view *compareView) refresh() bool {
 				values[side] = canonical
 			}
 		}
-	}
-	if !view.forceRefresh && view.starts[0] != nil &&
-		((view.hasRevs && revs == view.revs && raw == view.rawValues && values == view.values) || (raw == view.rawValues && values == view.values)) &&
-		view.options == view.lastOptions && view.semanticNormalized == view.lastSemantic {
-		return true
 	}
 	for _, value := range values {
 		if int64(len(value)) >= document.LargeFileThreshold || strings.Count(value, "\n") >= compareLineLimit {
@@ -301,6 +303,7 @@ func (view *compareView) refresh() bool {
 	view.values = values
 	view.revs, view.hasRevs = revs, true
 	view.lastOptions, view.lastSemantic, view.forceRefresh = view.options, view.semanticNormalized, false
+	view.cachedFoldValid = false
 	view.result = compare.DiffLinesWithOptions(values[0], values[1], view.options)
 	for side, value := range values {
 		starts := append(view.starts[side][:0], 0)
@@ -559,7 +562,12 @@ func (view *compareView) decorate(snapshot *components.CodeEditorSnapshot, side 
 		snapshot.Decorations = &decorations
 	}
 	if view.foldUnchanged {
-		if extra := computeCompareUnchangedFolds(len(view.starts[side]), view.result.Hunks, side, 3); len(extra) > 0 {
+		if !view.cachedFoldValid {
+			view.cachedUnchanged[0] = computeCompareUnchangedFolds(len(view.starts[0]), view.result.Hunks, 0, 3)
+			view.cachedUnchanged[1] = computeCompareUnchangedFolds(len(view.starts[1]), view.result.Hunks, 1, 3)
+			view.cachedFoldValid = true
+		}
+		if extra := view.cachedUnchanged[side]; len(extra) > 0 {
 			snapshot.FoldGutter = true
 			snapshot.FoldedLines = mergeSortedFoldRanges(snapshot.FoldedLines, extra)
 		}

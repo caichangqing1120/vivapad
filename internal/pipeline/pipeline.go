@@ -231,9 +231,9 @@ func runStageContext(ctx context.Context, lines []string, args []string) ([]stri
 	case "replace", "sub":
 		return stageReplace(ctx, lines, rest)
 	case "sort":
-		return stageSort(lines, rest)
+		return stageSort(ctx, lines, rest)
 	case "uniq", "dedup":
-		return stageUniq(lines, rest)
+		return stageUniq(ctx, lines, rest)
 	case "trim":
 		out := make([]string, len(lines))
 		for i, l := range lines {
@@ -367,6 +367,7 @@ func stageExtract(ctx context.Context, lines []string, args []string) ([]string,
 		return nil, fmt.Errorf("invalid regex: %w", err)
 	}
 	var out []string
+	totalBytes := 0
 	for i, l := range lines {
 		if i&255 == 0 {
 			if cerr := ctx.Err(); cerr != nil {
@@ -377,11 +378,15 @@ func stageExtract(ctx context.Context, lines []string, args []string) ([]string,
 		if len(sub) == 0 {
 			continue
 		}
+		item := sub[0]
 		if len(sub) > 1 {
-			out = append(out, sub[1])
-		} else {
-			out = append(out, sub[0])
+			item = sub[1]
 		}
+		totalBytes += len(item) + 1
+		if totalBytes > MaxOutputBytes {
+			return nil, fmt.Errorf("output exceeds %d MiB safety limit", MaxOutputBytes>>20)
+		}
+		out = append(out, item)
 	}
 	return out, nil
 }
@@ -400,18 +405,51 @@ func stageReplace(ctx context.Context, lines []string, args []string) ([]string,
 		return nil, fmt.Errorf("invalid regex: %w", err)
 	}
 	out := make([]string, len(lines))
+	totalBytes := 0
+	var lineBuf strings.Builder
 	for i, l := range lines {
-		if i&255 == 0 {
+		if i&63 == 0 {
 			if cerr := ctx.Err(); cerr != nil {
 				return nil, cerr
 			}
 		}
-		out[i] = re.ReplaceAllString(l, repl)
+		matches := re.FindAllStringSubmatchIndex(l, -1)
+		if len(matches) == 0 {
+			totalBytes += len(l) + 1
+			if totalBytes > MaxOutputBytes {
+				return nil, fmt.Errorf("output exceeds %d MiB safety limit", MaxOutputBytes>>20)
+			}
+			out[i] = l
+			continue
+		}
+		lineBuf.Reset()
+		last := 0
+		for mi, m := range matches {
+			if mi&1023 == 0 {
+				if cerr := ctx.Err(); cerr != nil {
+					return nil, cerr
+				}
+			}
+			lineBuf.WriteString(l[last:m[0]])
+			expanded := re.ExpandString(nil, repl, l, m)
+			if totalBytes+lineBuf.Len()+len(expanded)+1 > MaxOutputBytes {
+				return nil, fmt.Errorf("output exceeds %d MiB safety limit", MaxOutputBytes>>20)
+			}
+			lineBuf.Write(expanded)
+			last = m[1]
+		}
+		lineBuf.WriteString(l[last:])
+		built := lineBuf.String()
+		totalBytes += len(built) + 1
+		if totalBytes > MaxOutputBytes {
+			return nil, fmt.Errorf("output exceeds %d MiB safety limit", MaxOutputBytes>>20)
+		}
+		out[i] = built
 	}
 	return out, nil
 }
 
-func stageSort(lines []string, args []string) ([]string, error) {
+func stageSort(ctx context.Context, lines []string, args []string) ([]string, error) {
 	reverse, numeric := false, false
 	for _, a := range args {
 		if !strings.HasPrefix(a, "-") || len(a) < 2 {
@@ -428,8 +466,20 @@ func stageSort(lines []string, args []string) ([]string, error) {
 			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	out := slices.Clone(lines)
+	var canceled error
+	cmpCount := 0
 	slices.SortStableFunc(out, func(a, b string) int {
+		cmpCount++
+		if cmpCount&1023 == 0 && canceled == nil {
+			canceled = ctx.Err()
+		}
+		if canceled != nil {
+			return 0
+		}
 		cmp := 0
 		if numeric {
 			na, oka := parseLeadingFloat(a)
@@ -451,6 +501,9 @@ func stageSort(lines []string, args []string) ([]string, error) {
 		}
 		return cmp
 	})
+	if canceled != nil {
+		return nil, canceled
+	}
 	return out, nil
 }
 
@@ -467,7 +520,7 @@ func parseLeadingFloat(s string) (float64, bool) {
 	return v, err == nil
 }
 
-func stageUniq(lines []string, args []string) ([]string, error) {
+func stageUniq(ctx context.Context, lines []string, args []string) ([]string, error) {
 	withCount := false
 	for _, a := range args {
 		switch a {
@@ -479,11 +532,19 @@ func stageUniq(lines []string, args []string) ([]string, error) {
 	}
 	var order []string
 	counts := make(map[string]int, len(lines))
-	for _, l := range lines {
+	for i, l := range lines {
+		if i&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		if _, seen := counts[l]; !seen {
 			order = append(order, l)
 		}
 		counts[l]++
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if !withCount {
 		return order, nil
@@ -647,8 +708,9 @@ func stageJQ(ctx context.Context, lines []string, args []string) ([]string, erro
 
 	// Otherwise evaluate line-by-line (JSONL or log lines with embedded JSON objects).
 	var out []string
+	totalBytes := 0
 	for i, l := range lines {
-		if i&255 == 0 {
+		if i&63 == 0 {
 			if cerr := ctx.Err(); cerr != nil {
 				return nil, cerr
 			}
@@ -668,7 +730,13 @@ func stageJQ(ctx context.Context, lines []string, args []string) ([]string, erro
 		if v == nil {
 			continue
 		}
-		out = append(out, formatJQValues(evalJSONPath(v, path))...)
+		for _, item := range formatJQValues(evalJSONPath(v, path)) {
+			totalBytes += len(item) + 1
+			if totalBytes > MaxOutputBytes {
+				return nil, fmt.Errorf("output exceeds %d MiB safety limit", MaxOutputBytes>>20)
+			}
+			out = append(out, item)
+		}
 	}
 	return out, nil
 }

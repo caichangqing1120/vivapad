@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"vivapad/internal/crashguard"
 
 	"github.com/vivaui/viva/components"
@@ -17,6 +18,7 @@ import (
 	"vivapad/internal/document"
 	"vivapad/internal/drafttrash"
 	"vivapad/internal/foldertree"
+	"vivapad/internal/recent"
 	"vivapad/internal/searchfiles"
 	"vivapad/internal/shortcuts"
 	"vivapad/internal/syntax"
@@ -210,6 +212,7 @@ const maxPaletteMRU = 12
 type paletteEntry struct {
 	command, label, alternate, detail, path string
 	doc                                     *document.Document
+	recentEntry                             *recent.Entry
 	symbol                                  *syntax.Symbol
 	line, col                               int
 	goToRaw                                 string
@@ -304,13 +307,15 @@ func (state *model) openCommandPalette(mode string, returnFocus gfx.ID) {
 				seen[doc.Path] = true
 			}
 		}
-		for _, entry := range state.recentEntries {
+		for i := range state.recentEntries {
+			entry := state.recentEntries[i]
 			if entry.Path == "" || seen[entry.Path] {
 				continue
 			}
 			seen[entry.Path] = true
 			detail := state.tr("Recent · ", "最近 · ") + filepath.ToSlash(entry.Path)
-			palette.entries = append(palette.entries, paletteEntry{label: filepath.Base(entry.Path), detail: detail, path: entry.Path})
+			recCopy := entry
+			palette.entries = append(palette.entries, paletteEntry{label: filepath.Base(entry.Path), detail: detail, path: entry.Path, recentEntry: &recCopy})
 		}
 		for _, project := range state.projects.groups {
 			for _, path := range project.Files {
@@ -731,6 +736,27 @@ func (state *model) executePaletteEntry(entry paletteEntry) gfx.ID {
 		if index := state.documentIndex(entry.doc); index >= 0 {
 			state.space.Select(index)
 			state.activateOpenedDocument(entry.doc)
+		}
+	case entry.recentEntry != nil:
+		if err := foldertree.CheckCanonicalPath(entry.recentEntry.Path); err != nil {
+			state.notice = err.Error()
+		} else {
+			rec := *entry.recentEntry
+			started := time.Now()
+			if err := state.openIntoWorkspace(func() error {
+				return state.openPathOrCompressed(rec.Path, func(target string) error {
+					return state.space.OpenRecorded(target, rec.Encoding)
+				})
+			}); err != nil {
+				state.notice = "Cannot open recent " + filepath.Base(rec.Path) + ": " + err.Error()
+			} else {
+				state.announceLargeFileOpen(state.space.Current(), time.Since(started))
+				state.activateOpenedDocument(state.space.Current())
+				state.rememberRecent(state.space.Current())
+				if state.nativeMenuBar {
+					state.syncNativeMenuBar()
+				}
+			}
 		}
 	case entry.path != "":
 		if err := foldertree.CheckCanonicalPath(entry.path); err != nil {

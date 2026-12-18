@@ -343,13 +343,13 @@ func (doc *Document) NewlineLabel() string {
 }
 
 func (doc *Document) Save(path string) error {
-	return doc.saveWithPermission(path, writeAtomic, nil)
+	return doc.saveWithPermission(path, nil, nil)
 }
 
 // SaveWithPermission retries an existing document through the OS authorization
 // flow only when its ordinary atomic write was denied.
 func (doc *Document) SaveWithPermission(path string, authorize func(string, []byte, []byte) error) error {
-	return doc.saveWithPermission(path, writeAtomic, authorize)
+	return doc.saveWithPermission(path, nil, authorize)
 }
 
 func (doc *Document) saveWithPermission(path string, write func(string, []byte) error, authorize func(string, []byte, []byte) error) error {
@@ -390,7 +390,25 @@ func (doc *Document) saveWithPermission(path string, write func(string, []byte) 
 	if err != nil {
 		return err
 	}
-	if err := write(absolute, data); err != nil {
+	commitWrite := func(target string, payload []byte) error {
+		if sameSource && write == nil {
+			return writeAtomicChecked(target, payload, func() error {
+				matches, checkErr := doc.diskMatchesSaved(target)
+				if checkErr != nil {
+					return checkErr
+				}
+				if !matches {
+					return fmt.Errorf("%s changed on disk; use Save As", doc.Name)
+				}
+				return nil
+			})
+		}
+		if write != nil {
+			return write(target, payload)
+		}
+		return writeAtomic(target, payload)
+	}
+	if err := commitWrite(absolute, data); err != nil {
 		if authorize == nil || !sameSource || !errors.Is(err, os.ErrPermission) {
 			return err
 		}
@@ -638,7 +656,11 @@ func (doc *Document) encodeForSave(value string) ([]byte, error) {
 	return encodeText(physical, doc.encoding)
 }
 
-func writeAtomic(path string, data []byte) (err error) {
+func writeAtomic(path string, data []byte) error {
+	return writeAtomicChecked(path, data, nil)
+}
+
+func writeAtomicChecked(path string, data []byte, preCommit func() error) (err error) {
 	mode := os.FileMode(0644)
 	if info, statErr := os.Stat(path); statErr == nil {
 		mode = info.Mode().Perm()
@@ -667,6 +689,11 @@ func writeAtomic(path string, data []byte) (err error) {
 	}
 	if err = file.Close(); err != nil {
 		return err
+	}
+	if preCommit != nil {
+		if err = preCommit(); err != nil {
+			return err
+		}
 	}
 	return os.Rename(file.Name(), path)
 }

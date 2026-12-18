@@ -186,6 +186,9 @@ func (state *model) consumeLogMergeResult() {
 
 func (state *model) openMergedLogResult(outPath string, stats logmerge.Stats) {
 	if !state.openDocumentPaths([]string{outPath}) {
+		if outPath != "" {
+			_ = os.Remove(outPath)
+		}
 		return
 	}
 	doc := state.space.Current()

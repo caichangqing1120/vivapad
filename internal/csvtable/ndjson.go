@@ -226,7 +226,7 @@ func ParseNDJSONReader(r io.Reader, inferLines, maxRows int) (*Table, bool) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
 
-	var objects []map[string]any
+	var objects []map[string]json.RawMessage
 	colSet := make(map[string]int)
 	var headers []string
 	truncated := false
@@ -241,7 +241,7 @@ func ParseNDJSONReader(r io.Reader, inferLines, maxRows int) (*Table, bool) {
 			truncated = true
 			break
 		}
-		var obj map[string]any
+		var obj map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(line), &obj); err != nil || obj == nil {
 			continue
 		}
@@ -268,11 +268,11 @@ func ParseNDJSONReader(r io.Reader, inferLines, maxRows int) (*Table, bool) {
 	for i, obj := range objects {
 		row := make([]string, len(headers))
 		for c, h := range headers {
-			v, ok := obj[h]
-			if !ok || v == nil {
+			raw, ok := obj[h]
+			if !ok || len(raw) == 0 {
 				continue
 			}
-			row[c] = formatNDJSONCell(v)
+			row[c] = formatNDJSONRawCell(raw)
 		}
 		rows[i] = row
 	}
@@ -282,6 +282,20 @@ func ParseNDJSONReader(r io.Reader, inferLines, maxRows int) (*Table, bool) {
 		Delimiter:  ',',
 		LineEnding: "\n",
 	}, truncated
+}
+
+func formatNDJSONRawCell(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal([]byte(trimmed), &s); err == nil {
+			return s
+		}
+	}
+	return trimmed
 }
 
 func formatNDJSONCell(v any) string {

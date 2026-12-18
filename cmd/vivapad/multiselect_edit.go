@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -91,13 +92,17 @@ func (state *model) unindentMultiSelection(pane int) (bool, error) {
 	}
 	slices.SortFunc(changes, func(a, b text.Replacement) int { return a.Range.Start - b.Range.Start })
 	slices.SortFunc(shifts, func(a, b lineShift) int { return a.lineStart - b.lineStart })
+	prefixRemoved := make([]int, len(shifts)+1)
+	for i, sh := range shifts {
+		prefixRemoved[i+1] = prefixRemoved[i] + sh.removed
+	}
 	adjust := func(pos int) int {
-		out := pos
-		for _, sh := range shifts {
-			if pos >= sh.lineStart+sh.removed {
-				out -= sh.removed
-			} else if pos > sh.lineStart {
-				out -= pos - sh.lineStart
+		idx := sort.Search(len(shifts), func(i int) bool { return shifts[i].lineStart >= pos })
+		out := pos - prefixRemoved[idx]
+		if idx > 0 {
+			prev := shifts[idx-1]
+			if pos < prev.lineStart+prev.removed {
+				out += (prev.lineStart + prev.removed) - pos
 			}
 		}
 		return out

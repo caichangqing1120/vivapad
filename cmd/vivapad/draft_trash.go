@@ -88,17 +88,25 @@ func (state *model) cachedDerivedScratchTitle(doc *document.Document) string {
 }
 
 func (state *model) recordClosedDraft(doc *document.Document) {
+	_, _ = state.recordClosedDraftChecked(doc)
+}
+
+func (state *model) recordClosedDraftChecked(doc *document.Document) (bool, error) {
 	if doc == nil || doc.Path != "" || doc.LargeFile() != nil || doc.Editor == nil {
-		return
+		return false, nil
 	}
 	content := doc.Editor.String()
 	if strings.TrimSpace(content) == "" {
-		return
+		return false, nil
 	}
 	lang := state.languageFor(doc)
-	if _, _, err := state.ensureDraftTrash().Record(doc.Name, lang, content, state.nowTime()); err != nil && state.notice == "" {
-		state.notice = "Draft trash not saved: " + err.Error()
+	entry, recorded, err := state.ensureDraftTrash().Record(doc.Name, lang, content, state.nowTime())
+	if err != nil {
+		state.notice = state.tr("Draft trash not saved: ", "草稿箱保存失败：") + err.Error()
+		state.showToastKind(state.notice, toastError)
+		return false, err
 	}
+	return recorded && entry.Truncated, nil
 }
 
 func (state *model) rebuildDraftTrashFilter() {

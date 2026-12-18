@@ -148,6 +148,13 @@ func (state *model) cancelArchiveMerge() {
 		if job.cancel != nil {
 			job.cancel()
 		}
+		select {
+		case reply := <-job.reply:
+			if reply.outPath != "" {
+				_ = os.Remove(reply.outPath)
+			}
+		default:
+		}
 	}
 }
 
@@ -214,7 +221,7 @@ func (state *model) mergeSelectedArchiveEntries(meta *compressedDocMeta) {
 			wake()
 			return
 		}
-		extracted, cleanup, err := compressedlog.ExtractEntriesToTemp(archivePath, chosen, compressedlog.MaxDecompressedBytes)
+		extracted, cleanup, err := compressedlog.ExtractEntriesToTempContext(ctx, archivePath, chosen, compressedlog.MaxDecompressedBytes)
 		if cleanup != nil {
 			defer func() { _ = cleanup() }()
 		}
@@ -239,6 +246,14 @@ func (state *model) mergeSelectedArchiveEntries(meta *compressedDocMeta) {
 		tempDir := filepath.Join(os.TempDir(), "vivapad-logmerge")
 		outPath, stats, err := logmerge.MergeToTempFile(ctx, sources, tempDir, 0)
 		if err != nil {
+			if outPath != "" {
+				_ = os.Remove(outPath)
+			}
+			job.reply <- archiveMergeReply{err: err}
+			wake()
+			return
+		}
+		if err := ctx.Err(); err != nil {
 			if outPath != "" {
 				_ = os.Remove(outPath)
 			}

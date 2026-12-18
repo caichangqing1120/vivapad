@@ -5,6 +5,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -370,6 +371,16 @@ func streamIntoTempFile(absArchive, display, inner, entryPath string, entries []
 // in a single pass into one private 0700 temp directory, returning the extracted items in the
 // caller's requested order along with a combined cleanup function.
 func ExtractEntriesToTemp(archivePath string, entryPaths []string, maxBytesEach int64) ([]*Extracted, func() error, error) {
+	return ExtractEntriesToTempContext(context.Background(), archivePath, entryPaths, maxBytesEach)
+}
+
+func ExtractEntriesToTempContext(ctx context.Context, archivePath string, entryPaths []string, maxBytesEach int64) ([]*Extracted, func() error, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	if maxBytesEach <= 0 {
 		maxBytesEach = MaxDecompressedBytes
 	}
@@ -416,6 +427,10 @@ func ExtractEntriesToTemp(archivePath string, entryPaths []string, maxBytesEach 
 			probedBytes []byte
 		)
 		for {
+			if err := ctx.Err(); err != nil {
+				_ = out.Close()
+				return nil, err
+			}
 			n, rerr := r.Read(buf)
 			if n > 0 {
 				chunk := buf[:n]
@@ -469,6 +484,10 @@ func ExtractEntriesToTemp(archivePath string, entryPaths []string, maxBytesEach 
 		}
 		defer zr.Close()
 		for _, entry := range zr.File {
+			if err := ctx.Err(); err != nil {
+				_ = cleanup()
+				return nil, nil, err
+			}
 			if entry.FileInfo().IsDir() {
 				continue
 			}

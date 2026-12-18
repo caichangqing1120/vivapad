@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"runtime"
 	"slices"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -250,7 +251,10 @@ func (state *model) moveMultiSelectionVertical(pane int, up, extend bool) bool {
 	}
 	moveRuneVert := func(runePos int) int {
 		bOff := doc.Editor.ByteOffset(runePos)
-		line := strings.Count(value[:bOff], "\n")
+		line := sort.SearchInts(lineStarts, bOff+1) - 1
+		if line < 0 {
+			line = 0
+		}
 		curStart, _ := lineRuneBounds(line)
 		col := runePos - curStart
 		targetLine := line + 1
@@ -389,6 +393,7 @@ func (state *model) addCursorsToLineEnds() {
 	var revs []bool
 	line := 0
 	pos := 0
+	runePos := 0
 	for line <= lastLine {
 		nextNL := strings.IndexByte(value[pos:], '\n')
 		lineEnd := len(value)
@@ -400,13 +405,14 @@ func (state *model) addCursorsToLineEnds() {
 			if endNoCR > pos && value[endNoCR-1] == '\r' {
 				endNoCR--
 			}
-			rPos := utf8.RuneCountInString(value[:endNoCR])
-			carets = append(carets, text.Range{Start: rPos, End: rPos})
+			lineEndRune := runePos + utf8.RuneCountInString(value[pos:endNoCR])
+			carets = append(carets, text.Range{Start: lineEndRune, End: lineEndRune})
 			revs = append(revs, false)
 		}
 		if nextNL < 0 {
 			break
 		}
+		runePos += utf8.RuneCountInString(value[pos : lineEnd+1])
 		pos = lineEnd + 1
 		line++
 	}

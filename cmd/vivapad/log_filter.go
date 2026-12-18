@@ -624,11 +624,19 @@ func (state *model) paintLogFilterPanel(canvas *gfx.Canvas, width, y, height flo
 	if lf.selected >= 0 && lf.selected < len(lf.result.Matches) {
 		inspectLine = lf.result.Matches[lf.selected].Text
 	} else if doc := lf.doc; doc != nil && doc.Editor != nil && doc.LargeFile() == nil {
-		curLine, _ := doc.Position()
-		lines := strings.Split(doc.Editor.String(), "\n")
-		if curLine >= 1 && curLine <= len(lines) {
-			inspectLine = lines[curLine-1]
+		raw := state.cachedDocText(doc)
+		caretByte := doc.Editor.ByteOffset(doc.Editor.Caret())
+		if caretByte < 0 {
+			caretByte = 0
+		} else if caretByte > len(raw) {
+			caretByte = len(raw)
 		}
+		lineStart := strings.LastIndexByte(raw[:caretByte], '\n') + 1
+		lineEnd := len(raw)
+		if nl := strings.IndexByte(raw[caretByte:], '\n'); nl >= 0 {
+			lineEnd = caretByte + nl
+		}
+		inspectLine = strings.TrimSuffix(raw[lineStart:lineEnd], "\r")
 	}
 	jsonFields, prettyJSON, hasJSON := logfilter.ParseJSONLine(inspectLine)
 	listWidth := width

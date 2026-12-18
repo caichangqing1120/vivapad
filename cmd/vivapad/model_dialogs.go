@@ -31,6 +31,11 @@ func (state *model) finishClose(discard bool) {
 		state.continueWindowClose(allow)
 		return
 	}
+	if discard && closed.Path == "" && closed.LargeFile() == nil && closed.Editor != nil {
+		if _, err := state.recordClosedDraftChecked(closed); err != nil {
+			return
+		}
+	}
 	if err := state.removeOverlayJournal(closed); err != nil {
 		state.notice = state.tr("Cannot discard recovery journal: ", "无法丢弃恢复日志：") + err.Error()
 		return
@@ -44,9 +49,6 @@ func (state *model) finishClose(discard bool) {
 			state.closingTabSettings = make(map[*document.Document]sessionTabSettings)
 		}
 		state.closingTabSettings[closed] = state.sessionSettingsForTab(closed)
-	}
-	if discard {
-		state.recordClosedDraft(closed)
 	}
 	state.recordClosed(closed)
 	state.releaseDocument(closed)

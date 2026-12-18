@@ -1,0 +1,430 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/text"
+	"vivapad/internal/csvtable"
+	"vivapad/internal/document"
+	"vivapad/internal/drafttrash"
+	"vivapad/internal/largefile"
+	"vivapad/internal/logfilter"
+	"vivapad/internal/pipeline"
+	"vivapad/internal/recent"
+)
+
+func TestReviewB01ModalEnterHeaderCloseAndRepeatGuards(t *testing.T) {
+	state, driver := startDriver(t)
+	doc := state.space.Current()
+	doc.Editor.Insert("unsaved draft")
+
+	// 1. pending-close: Enter on closeHeaderCloseID must CANCEL, not save!
+	state.pendingClose = 0
+	res, handled := state.dispatchModalKey(gfx.KeyEvent{Key: gfx.KeyEnter, Target: closeHeaderCloseID}, modalPriorityDialog)
+	if !handled || !res.Handled || state.pendingClose != -1 || len(state.space.Documents) != 1 || !doc.Dirty() {
+		t.Fatalf("Enter on closeHeaderCloseID should cancel close: pending=%d docs=%d dirty=%v", state.pendingClose, len(state.space.Documents), doc.Dirty())
+	}
+
+	// 2. pending-close: Repeat Enter must be ignored!
+	state.pendingClose = 0
+	_, _ = state.dispatchModalKey(gfx.KeyEvent{Key: gfx.KeyEnter, Repeat: true, Target: saveCloseID}, modalPriorityDialog)
+	if state.pendingClose != 0 {
+		t.Fatal("Repeat Enter must not confirm pending-close")
+	}
+	state.cancelClose()
+
+	// 3. save-session-options: Enter on cancel/header-close must close, not save!
+	state.saveSessionOptionsOpen = true
+	_, _ = state.dispatchModalKey(gfx.KeyEvent{Key: gfx.KeyEnter, Target: saveSessionHeaderCloseID}, modalPriorityDialog)
+	if state.saveSessionOptionsOpen {
+		t.Fatal("Enter on saveSessionHeaderCloseID did not close Save Session dialog")
+	}
+
+	// 4. large-replace-confirm: Enter on largeReplaceHeaderCloseID cancels, never applies!
+	state.largeReplaceConfirmOpen = true
+	state.largeReplace = &largeReplaceRequest{doc: doc, query: "a", replacement: "b"}
+	_, _ = state.dispatchModalKey(gfx.KeyEvent{Key: gfx.KeyEnter, Target: largeReplaceHeaderCloseID}, modalPriorityDialog)
+	if state.largeReplaceConfirmOpen || state.largeReplace != nil {
+		t.Fatal("Enter on largeReplaceHeaderCloseID did not cancel large replace")
+	}
+
+	// 5. local-history / extensions / share-pack / log-merge must allow Tab focus cycling.
+	state.localHistoryUI = &localHistoryUIState{open: true, doc: doc}
+	if tabRes := state.handleLocalHistoryKey(gfx.KeyEvent{Key: gfx.KeyTab}); tabRes.Handled {
+		t.Fatal("local history dialog swallowed KeyTab")
+	}
+	state.localHistoryUI.open = false
+	_ = driver
+}
+
+func TestReviewB02AndM06PipelineCancelStaleAndBoundedReplace(t *testing.T) {
+	// 1. Bounded stageReplace must fail fast before OOM on expanding replacement.
+	bigInput := strings.Repeat("a", 64*1024)
+	hugeRepl := strings.Repeat("X", 1024)
+	if _, err := pipeline.Execute(bigInput, "replace a "+hugeRepl); err == nil {
+		t.Fatal("expected expanding stageReplace to fail MaxOutputBytes safety limit")
+	}
+
+	// 2. Empty pipeline spec must not apply or mutate document on Enter.
+	state, driver := startDriver(t)
+	doc := state.space.Current()
+	doc.Editor.Insert("line1\nline2\n")
+	doc.Editor.ClearHistory()
+	state.toggleTextPipeline()
+	ui := state.ensurePipelineUI()
+	ui.query = text.NewEditor("   ")
+	state.applyPipelineToDocument()
+	if doc.Editor.CanUndo() {
+		t.Fatal("empty pipeline spec mutated document and created undo entry")
+	}
+
+	// 3. Cancel during async debounce must invalidate cache so reopen + Apply computes fresh valid result!
+	bigDoc := strings.Repeat("banana\napple\n", 6000) // >64 KiB -> async path
+	doc.Editor.SetSelection(text.Range{Start: 0, End: doc.Editor.RuneCount()})
+	doc.Editor.Insert(bigDoc)
+	doc.Editor.ClearHistory()
+	ui.query = text.NewEditor("sort | uniq")
+	state.syncPipelinePreview(doc)
+	if !ui.running {
+		t.Fatal("expected async pipeline job to start for >64 KiB document")
+	}
+	// Press Escape to cancel before debounce completes.
+	state.handlePipelineKey(gfx.KeyEvent{Key: gfx.KeyEscape, Target: pipelineQueryID})
+	if ui.resultValid || ui.running {
+		t.Fatalf("cancel must invalidate pipeline result: valid=%v running=%v", ui.resultValid, ui.running)
+	}
+	// Reopen and Apply immediately: must compute valid sorted/unique output, never empty stale string!
+	ui.open = true
+	state.applyPipelineToDocument()
+	got := strings.TrimSpace(doc.Editor.String())
+	if got != "apple\nbanana" {
+		t.Fatalf("after cancel+reopen Apply produced wrong output (len=%d): %q", len(got), got[:min(len(got), 80)])
+	}
+	_ = driver
+}
+
+func TestReviewB03DraftTrashOversizeDedupAndCloseSafety(t *testing.T) {
+	dir := t.TempDir()
+	store, err := drafttrash.NewStore(filepath.Join(dir, "trash.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := strings.Repeat("A", drafttrash.MaxEntryBytes)
+	now := time.Now()
+	e1, ok1, err := store.Record("draft1", ".txt", prefix+"SUFFIX_ONE", now)
+	if err != nil || !ok1 || !e1.Truncated {
+		t.Fatalf("first truncated record failed: ok=%v trunc=%v err=%v", ok1, e1.Truncated, err)
+	}
+	e2, ok2, err := store.Record("draft2", ".txt", prefix+"SUFFIX_TWO", now.Add(time.Second))
+	if err != nil || !ok2 || !e2.Truncated {
+		t.Fatalf("second truncated record failed: ok=%v trunc=%v err=%v", ok2, e2.Truncated, err)
+	}
+	if len(store.Entries(now.Add(2*time.Second))) != 2 {
+		t.Fatalf("two distinct truncated drafts were wrongly deduplicated into %d entry", len(store.Entries(now)))
+	}
+}
+
+func TestReviewB04InSelectionConsecutiveReplaceStaysInsideSelection(t *testing.T) {
+	state, _ := startDriver(t)
+	doc := state.space.Current()
+	doc.Editor.Insert("foo foo foo")
+	doc.Editor.ClearHistory()
+
+	// Select only the first "foo" (runes 0..3).
+	doc.Editor.SetSelection(text.Range{Start: 0, End: 3})
+	state.searchOpen = true
+	state.searchInSelection = true
+	state.captureSearchSelectionScope(doc)
+	state.query = text.NewEditor("foo")
+	state.replacement = text.NewEditor("bar")
+
+	// Replace twice consecutively: second Replace must NOT jump outside the original selection!
+	state.replaceCurrentAndFindNext()
+	state.replaceCurrentAndFindNext()
+	if got := doc.Editor.String(); got != "bar foo foo" {
+		t.Fatalf("In Selection consecutive Replace escaped selection: got %q, want %q", got, "bar foo foo")
+	}
+}
+
+func TestReviewB05AndM07LargeOverlayIdentityAndStreamingPreserveCase(t *testing.T) {
+	// 1. Streaming PreserveCase on >4096 byte match in largefile.
+	dir := t.TempDir()
+	p := filepath.Join(dir, "big.txt")
+	longUpper := strings.Repeat("A", 5000) + "b"
+	if err := os.WriteFile(p, []byte("head "+longUpper+" tail\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lf, err := largefile.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lf.Close()
+	// Because the match ends with lowercase 'b', it is MIXED case, NOT all-upper!
+	// Prefix sampling of first 4096 bytes would wrongly upper-case replacement to "HELLO".
+	n, err := lf.ReplaceAll(context.Background(), longUpper, "hello", largefile.SearchOptions{MatchCase: true, PreserveCase: true})
+	if err != nil || n != 1 {
+		t.Fatalf("largefile ReplaceAll failed: n=%d err=%v", n, err)
+	}
+	afterBytes, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterBytes) != "head hello tail\n" {
+		t.Fatalf("streaming PreserveCase misclassified >4096 mixed-case match: got %q", string(afterBytes))
+	}
+}
+
+func TestReviewM01NDJSON64BitIntAndBadLineSkip(t *testing.T) {
+	// 1. 64-bit snowflake ID > 2^53 must survive ParseNDJSONReader verbatim without float64 rounding.
+	raw := "not-json\n{\"id\":9007199254740993,\"name\":\"order\"}\n"
+	tbl, _ := csvtable.ParseNDJSONReader(strings.NewReader(raw), 10, 100)
+	if tbl == nil || len(tbl.Rows) != 1 {
+		t.Fatalf("unexpected NDJSON parse result: %+v", tbl)
+	}
+	idCol := -1
+	for i, h := range tbl.Headers {
+		if h == "id" {
+			idCol = i
+		}
+	}
+	if idCol < 0 || tbl.Rows[0][idCol] != "9007199254740993" {
+		t.Fatalf("64-bit integer rounded or missing: got %q, want %q", tbl.Rows[0][idCol], "9007199254740993")
+	}
+
+	// 2. Non-object bad line ahead of row 0 must be skipped instead of rejecting row 0 edit (CA-m1).
+	updated, err := csvtable.UpdateNDJSONLine(raw, 0, "name", "updated")
+	if err != nil {
+		t.Fatalf("UpdateNDJSONLine rejected valid row after bad line: %v", err)
+	}
+	if !strings.Contains(updated, `"id":9007199254740993`) || !strings.Contains(updated, `"name":"updated"`) {
+		t.Fatalf("unexpected NDJSON updated line: %q", updated)
+	}
+}
+
+func TestReviewM02AutoSaveDebounceTracksOrdinaryTyping(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(p, []byte("start"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := startDriver(t)
+	if err := state.space.Open(p); err != nil {
+		t.Fatal(err)
+	}
+	doc := state.space.Current()
+	state.autoSave.mode = "afterDelay"
+	state.autoSave.delayMs = 5000
+
+	doc.Editor.Insert("a")
+	state.tickAutoSave()
+	firstRev := state.autoSave.revisions[doc]
+	// Type another ordinary char without newline: revision MUST advance to reset debounce timer!
+	doc.Editor.Insert("b")
+	state.tickAutoSave()
+	secondRev := state.autoSave.revisions[doc]
+	if firstRev == secondRev {
+		t.Fatalf("AutoSave revision did not advance on ordinary typing: %d == %d", firstRev, secondRev)
+	}
+}
+
+func TestReviewM05LiveTailPausedSurvivesReload(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "app.log")
+	if err := os.WriteFile(p, []byte("line 1\nline 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := startDriver(t)
+	if err := state.space.Open(p); err != nil {
+		t.Fatal(err)
+	}
+	doc := state.space.Current()
+	state.toggleMonitoring()
+	state.monitorPaused[doc] = true
+
+	// Simulate external append and reload.
+	if err := os.WriteFile(p, []byte("line 1\nline 2\nline 3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	idx := state.documentIndex(doc)
+	updated, _ := state.reloadDocumentWithHistory(idx, false)
+	if updated == nil {
+		t.Fatal("reload returned nil")
+	}
+	if !state.monitorPaused[updated] {
+		t.Fatal("monitorPaused state was lost across reload!")
+	}
+}
+
+func TestReviewM13M14FolderDeleteIdentityAndTabCleanup(t *testing.T) {
+	root := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	sub := filepath.Join(root, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f := filepath.Join(sub, "hello.txt")
+	if err := os.WriteFile(f, []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := startDriver(t)
+	if err := state.addFolderRoot(root); err != nil {
+		t.Fatal(err)
+	}
+	if !state.openDocumentPaths([]string{f}) {
+		t.Fatal("failed to open file inside subdir")
+	}
+	openedDoc := state.space.Current()
+	state.folderSelected = sub
+	state.startFolderDelete()
+	if !state.confirmFolderCrud() {
+		t.Fatalf("confirmFolderCrud failed: %q", state.folderOps.errorMsg)
+	}
+	if state.documentIndex(openedDoc) >= 0 {
+		t.Fatal("clean tab inside deleted directory was not closed after folder deletion")
+	}
+
+	// M14: Replacing a file with a directory before confirm must abort delete!
+	f2 := filepath.Join(root, "swap")
+	if err := os.WriteFile(f2, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state.folderSelected = f2
+	state.startFolderDelete()
+	_ = os.Remove(f2)
+	_ = os.MkdirAll(f2, 0o755)
+	if state.confirmFolderCrud() {
+		t.Fatal("confirmFolderCrud deleted a directory after target was swapped from file")
+	}
+	if _, err := os.Stat(f2); err != nil {
+		t.Fatal("swapped directory should still exist on disk")
+	}
+}
+
+func TestReviewM15LocalHistoryReadFailureBlocksRestore(t *testing.T) {
+	state, _ := startDriver(t)
+	doc := state.space.Current()
+	doc.Path = filepath.Join(t.TempDir(), "missing.go")
+	doc.Editor.Insert("original content")
+	state.localHistoryUI = &localHistoryUIState{
+		open:           true,
+		doc:            doc,
+		selected:       0,
+		preview:        "stale content",
+		previewEntryID: "other-id",
+		previewErr:     "snapshot file missing",
+	}
+	state.compareSelectedLocalHistory()
+	if state.comparison != nil {
+		t.Fatal("compareSelectedLocalHistory proceeded despite previewErr")
+	}
+}
+
+func TestReviewM16CommandCenterRecentPreservesLegacyEncoding(t *testing.T) {
+	dir := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	gbkPath := filepath.Join(dir, "gbk.txt")
+	// "你好" in GB18030 = C4 E3 BA C3
+	if err := os.WriteFile(gbkPath, []byte{0xC4, 0xE3, 0xBA, 0xC3}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := startDriver(t)
+	rec := recent.Entry{Path: gbkPath, Encoding: document.GB18030}
+	state.recentEntries = []recent.Entry{rec}
+	state.openCommandPalette("Quick Switcher", editorID)
+	found := false
+	for _, entry := range state.commandPalette.entries {
+		if entry.recentEntry != nil && entry.recentEntry.Path == gbkPath && entry.recentEntry.Encoding == document.GB18030 {
+			found = true
+			state.executePaletteEntry(entry)
+			break
+		}
+	}
+	if !found {
+		t.Fatal("Command Center did not preserve recent.Entry with legacy GB18030 encoding")
+	}
+	if got := state.space.Current().Editor.String(); got != "你好" {
+		t.Fatalf("Command Center opened GB18030 recent file as %q, want %q", got, "你好")
+	}
+}
+
+func TestReviewN02N04N05N08MinorHardening(t *testing.T) {
+	// N02: Multi-cursor line commenting comments ALL active cursor lines.
+	state, _ := startDriver(t)
+	doc := state.space.Current()
+	doc.Name = "demo.go"
+	doc.Editor.Insert("a := 1\nb := 2\nc := 3\n")
+	state.configureCode(doc)
+	doc.Editor.SetSelection(text.Range{Start: 14, End: 14})
+	state.multiSelections[0] = multiSelectionState{
+		doc:    doc,
+		value:  doc.Editor.String(),
+		ranges: []text.Range{{Start: 0, End: 0}, {Start: 14, End: 14}}, // line 1 and line 3
+		active: true,
+	}
+	state.applyCommentCommand(doc, "Toggle Single Line Comment")
+	if got := doc.Editor.String(); got != "// a := 1\nb := 2\n// c := 3\n" {
+		t.Fatalf("multi-cursor Toggle Single Line Comment got %q", got)
+	}
+
+	// N04: Outline expanded signature must NOT self-cancel when toggling 2 nodes simultaneously.
+	m1 := map[string]bool{"$.a": true, "$.b": true}
+	m2 := map[string]bool{"$.a": false, "$.b": false}
+	if outlineExpandedSignature(m1) == outlineExpandedSignature(m2) {
+		t.Fatal("outlineExpandedSignature self-canceled on toggling even pair of nodes")
+	}
+
+	// N05: Overview ruler PointerExit clears dragging & 2-line doc reaches line 2.
+	state.overviewRulerDragging = true
+	state.handleOverviewRulerPointer(gfx.PointerEvent{Kind: gfx.PointerExit, Captured: false})
+	if state.overviewRulerDragging {
+		t.Fatal("PointerExit did not clear overviewRulerDragging")
+	}
+	doc2 := state.space.NewDocument()
+	doc2.Editor.Insert("line1\nline2")
+	state.paneDocs[0] = doc2
+	state.overviewRulerBounds[0] = gfx.Rect{X: 0, Y: 0, Width: 8, Height: 100}
+	state.jumpOverviewRulerY(0, 90)
+	if ln, _ := doc2.Position(); ln != 2 {
+		t.Fatalf("2-line overview ruler jump at 90%% got line %d, want 2", ln)
+	}
+
+	// N08: RuleSet round-trips LevelMask and Exclude.
+	lf := state.ensureLogFilter()
+	lf.levelMask = logfilter.LevelBitError | logfilter.LevelBitWarn
+	lf.query = text.NewEditor("timeout")
+	lf.excludeQuery = text.NewEditor("healthcheck")
+	exportPath := filepath.Join(t.TempDir(), "rule.json")
+	if err := state.exportLogRuleSetToFile(exportPath); err != nil {
+		t.Fatal(err)
+	}
+	count, err := state.importLogRuleSetsFromFile(exportPath)
+	if err != nil || count != 1 {
+		t.Fatalf("importLogRuleSetsFromFile failed: count=%d err=%v", count, err)
+	}
+	imported := state.savedLogRuleSets[len(state.savedLogRuleSets)-1]
+	if imported.LevelMask != (logfilter.LevelBitError|logfilter.LevelBitWarn) || imported.Exclude != "healthcheck" {
+		t.Fatalf("RuleSet lost LevelMask or Exclude on round-trip: %+v", imported)
+	}
+	state.applyLogRuleSet(imported)
+	if lf.levelMask != imported.LevelMask {
+		t.Fatalf("applyLogRuleSet did not restore LevelMask: got %d want %d", lf.levelMask, imported.LevelMask)
+	}
+
+	// CB-m3: openFolderFileInSplit rolls back splitEnabled/activePane on error.
+	state.splitEnabled = false
+	state.activePane = 0
+	state.openFolderFileInSplit(filepath.Join(t.TempDir(), "does-not-exist.txt"))
+	if state.splitEnabled || state.activePane != 0 {
+		t.Fatalf("openFolderFileInSplit leaked split state on failure: split=%v pane=%d", state.splitEnabled, state.activePane)
+	}
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/app"
@@ -152,20 +153,24 @@ func (state *model) importVSCodeThemeFromFile(path string) error {
 	if err != nil {
 		return err
 	}
+	nextThemes := slices.Clone(state.customThemes)
 	replaced := false
-	for i := range state.customThemes {
-		if strings.EqualFold(state.customThemes[i].Name, th.Name) {
-			state.customThemes[i] = th
+	for i := range nextThemes {
+		if strings.EqualFold(nextThemes[i].Name, th.Name) {
+			nextThemes[i] = th
 			replaced = true
 			break
 		}
 	}
 	if !replaced {
-		state.customThemes = append(state.customThemes, th)
+		nextThemes = append(nextThemes, th)
 	}
 	if savePath := state.customThemesPath(); savePath != "" {
-		_ = themeimport.SaveCustomThemes(savePath, state.customThemes)
+		if err := themeimport.SaveCustomThemes(savePath, nextThemes); err != nil {
+			return err
+		}
 	}
+	state.customThemes = nextThemes
 	state.applyPortableThemeByName(th.Name)
 	return nil
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
+	"vivapad/internal/external"
 	"vivapad/internal/foldertree"
 )
 
@@ -144,6 +145,9 @@ func (state *model) openFolderFileInSplit(path string) {
 		state.notice = err.Error()
 		return
 	}
+	prevSplit := state.splitEnabled
+	prevPane := state.activePane
+	prevDocs := state.paneDocs
 	targetPane := 1 - state.activePane
 	if !state.splitEnabled {
 		state.splitEnabled = true
@@ -154,7 +158,11 @@ func (state *model) openFolderFileInSplit(path string) {
 	if err := state.openIntoWorkspace(func() error {
 		return state.openPathOrCompressed(path, state.space.Open)
 	}); err != nil {
-		state.notice = "Cannot open " + filepath.Base(path) + ": " + err.Error()
+		state.splitEnabled = prevSplit
+		state.paneDocs = prevDocs
+		state.activatePane(prevPane)
+		state.notice = state.tr("Cannot open ", "无法打开：") + filepath.Base(path) + ": " + err.Error()
+		state.invalidator.Invalidate()
 		return
 	}
 	opened := state.space.Current()
@@ -297,8 +305,13 @@ func (state *model) paintFolderContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 		}
 	case canvas.Clicked(revealOSID):
 		target := ctx.path
+		isDir := ctx.directory
 		ctx.state = ctx.state.Dismiss()
-		if state.revealPath == nil {
+		if isDir {
+			if err := external.OpenFolder(target); err != nil {
+				state.notice = err.Error()
+			}
+		} else if state.revealPath == nil {
 			state.notice = state.tr("Containing folder is unavailable", "无法在系统中显示目录")
 		} else if err := state.revealPath(target); err != nil {
 			state.notice = err.Error()

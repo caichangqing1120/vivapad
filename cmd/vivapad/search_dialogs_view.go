@@ -235,6 +235,13 @@ func (state *model) paintSearch(canvas *gfx.Canvas, width, y float32) {
 		})
 		if canvas.Clicked(option.id) {
 			*option.checked = !*option.checked
+			if option.id == searchInSelectionID {
+				if state.searchInSelection {
+					state.captureSearchSelectionScope(state.space.Current())
+				} else {
+					state.searchSelectionScope = searchSelectionBounds{}
+				}
+			}
 			if option.id == matchCaseID || option.id == wholeWordID || option.id == regexID {
 				state.livePreviewFindMatch()
 			}

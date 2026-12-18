@@ -98,6 +98,8 @@ type pipelineUIState struct {
 	history     []string
 	historyIdx  int
 	generation  uint64
+	resultValid bool
+	resultGen   uint64
 	running     bool
 	job         *pipelineAsyncJob
 	fullJob     *pipelineAsyncJob
@@ -131,7 +133,11 @@ func (state *model) cancelPipelineJob() {
 		}
 		ui.fullJob = nil
 	}
+	ui.generation++
 	ui.running = false
+	ui.resultValid = false
+	ui.lastDoc = nil
+	ui.lastSpec = "\x00"
 }
 
 func (state *model) recordPipelineHistory(spec string) {
@@ -150,11 +156,14 @@ func (state *model) recordPipelineHistory(spec string) {
 func (ui *pipelineUIState) applyPipelineResult(src string, res pipeline.Result, err error) {
 	if err != nil {
 		ui.errText = err.Error()
+		ui.resultValid = false
 		ui.diffRows = nil
 		return
 	}
 	ui.errText = ""
 	ui.result = res
+	ui.resultValid = true
+	ui.resultGen = ui.generation
 	trimmed := strings.TrimSuffix(res.Output, "\n")
 	if trimmed == "" && res.OutputLines == 0 {
 		ui.lines = nil
@@ -255,13 +264,11 @@ func (state *model) runPipelineOnFullLargeFile(doc *document.Document) {
 		return
 	}
 	state.recordPipelineHistory(spec)
-	var srcReader io.Reader
-	if ov := doc.Overlay(); ov != nil {
-		srcReader = io.NewSectionReader(ov, 0, min(ov.Len(), int64(pipeline.MaxOutputBytes)))
-	} else {
-		srcReader = io.NewSectionReader(doc.LargeFile(), 0, min(doc.LargeContentLen(), int64(pipeline.MaxOutputBytes)))
-	}
-	capped := doc.LargeContentLen() > int64(pipeline.MaxOutputBytes)
+	snap := captureDocumentSnapshot(doc)
+	totalLen := snap.size
+	readLen := min(totalLen, int64(pipeline.MaxOutputBytes))
+	capped := totalLen > int64(pipeline.MaxOutputBytes)
+	srcReader := io.NewSectionReader(snap.reader(), 0, readLen)
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &pipelineAsyncJob{doc: doc, full: true, cancel: cancel, reply: make(chan pipelineAsyncReply, 1)}
 	ui.fullJob = job
@@ -295,6 +302,11 @@ func (state *model) runPipelineOnFullLargeFile(doc *document.Document) {
 		}
 		if lines >= maxLines {
 			capped = true
+		}
+		if !snap.currentFile() {
+			job.reply <- pipelineAsyncReply{err: errors.New("document changed while running pipeline; run again"), full: true}
+			wake()
+			return
 		}
 		res, err := pipeline.ExecuteContext(ctx, b.String(), spec)
 		job.reply <- pipelineAsyncReply{result: res, err: err, full: true, capped: capped}
@@ -493,12 +505,15 @@ func (state *model) syncPipelinePreviewMode(doc *document.Document, forceSync bo
 	spec := ui.query.String()
 	if ui.lastDoc == doc && ui.lastSigLen == sigLen && ui.lastSigH == sigH &&
 		ui.lastSpec == spec && ui.lastSelA == selA && ui.lastSelB == selB && ui.scope == scope {
-		if forceSync && ui.running {
+		if forceSync && (!ui.resultValid || ui.running || ui.resultGen != ui.generation) {
 			if ui.job != nil && ui.job.cancel != nil {
 				ui.job.cancel()
 			}
 			ui.job, ui.running = nil, false
-			res, err := pipeline.Execute(src, spec)
+			ui.generation++
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			res, err := pipeline.ExecuteContext(ctx, src, spec)
 			ui.applyPipelineResult(src, res, err)
 		}
 		return
@@ -508,6 +523,7 @@ func (state *model) syncPipelinePreviewMode(doc *document.Document, forceSync bo
 	ui.scope = scope
 	ui.scopeLines = pipelineInputLineCount(src)
 	ui.offset = 0
+	ui.resultValid = false
 
 	if ui.job != nil && ui.job.cancel != nil {
 		ui.job.cancel()
@@ -518,7 +534,9 @@ func (state *model) syncPipelinePreviewMode(doc *document.Document, forceSync bo
 
 	if forceSync || len(src) <= pipelineAsyncThreshold {
 		ui.running = false
-		res, err := pipeline.Execute(src, spec)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		res, err := pipeline.ExecuteContext(ctx, src, spec)
 		ui.applyPipelineResult(src, res, err)
 		return
 	}
@@ -545,13 +563,18 @@ func (state *model) syncPipelinePreviewMode(doc *document.Document, forceSync bo
 
 func (state *model) applyPipelineToDocument() {
 	ui := state.ensurePipelineUI()
+	if strings.TrimSpace(ui.query.String()) == "" {
+		return
+	}
 	doc := state.space.Current()
 	if state.splitEnabled {
 		doc = state.paneDocument(state.activePane)
 	}
 	state.syncPipelinePreviewNow(doc)
-	if ui.errText != "" {
-		state.notice = ui.errText
+	if ui.errText != "" || !ui.resultValid || ui.running {
+		if ui.errText != "" {
+			state.notice = ui.errText
+		}
 		return
 	}
 	state.recordPipelineHistory(ui.query.String())
@@ -575,13 +598,18 @@ func (state *model) applyPipelineToDocument() {
 
 func (state *model) openPipelineInNewTab() {
 	ui := state.ensurePipelineUI()
+	if strings.TrimSpace(ui.query.String()) == "" {
+		return
+	}
 	doc := state.space.Current()
 	if state.splitEnabled {
 		doc = state.paneDocument(state.activePane)
 	}
 	state.syncPipelinePreviewNow(doc)
-	if ui.errText != "" {
-		state.notice = ui.errText
+	if ui.errText != "" || !ui.resultValid || ui.running {
+		if ui.errText != "" {
+			state.notice = ui.errText
+		}
 		return
 	}
 	state.recordPipelineHistory(ui.query.String())
@@ -698,6 +726,7 @@ func (state *model) paintPipelinePanel(canvas *gfx.Canvas, width, y, height floa
 	}
 	canvas.DrawIcon(closeIcon, closeBtn.Inset(gfx.All(4)), palette.muted)
 	if hitButton(canvas, pipelineCloseID, closeBtn, state.tr("Close Text Pipeline", "关闭流式管道")) {
+		state.cancelPipelineJob()
 		ui.open = false
 		state.activeBottomDock = ""
 		canvas.RequestFocus(state.commandEditorFocusID())
@@ -735,12 +764,15 @@ func (state *model) paintPipelinePanel(canvas *gfx.Canvas, width, y, height floa
 	}
 	if width >= 720 {
 		if actionBtn(pipelineCopyID, state.tr("Copy", "复制"), false) {
-			if ui.errText == "" {
-				_ = app.SetClipboardText(ui.result.Output)
-				state.recordClipboardHistory(ui.result.Output)
-				msg := state.tr("Copied pipeline output", "已复制管道结果")
-				state.notice = msg
-				state.showToast(msg)
+			if strings.TrimSpace(ui.query.String()) != "" {
+				state.syncPipelinePreviewNow(doc)
+				if ui.errText == "" && ui.resultValid && !ui.running {
+					_ = app.SetClipboardText(ui.result.Output)
+					state.recordClipboardHistory(ui.result.Output)
+					msg := state.tr("Copied pipeline output", "已复制管道结果")
+					state.notice = msg
+					state.showToast(msg)
+				}
 			}
 		}
 	}

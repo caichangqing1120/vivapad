@@ -296,6 +296,9 @@ func (state *model) handleEditorAndDialogBodyKey(event gfx.KeyEvent) gfx.EventRe
 	}
 	if state.filesDialogOpen {
 		if event.Key == gfx.KeyEnter && state.filesDialogField(event.Target) {
+			if event.Repeat {
+				return gfx.EventResult{Handled: true}
+			}
 			if state.filesReplaceMode {
 				state.startReplacePreview()
 			} else {

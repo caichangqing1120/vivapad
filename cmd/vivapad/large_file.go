@@ -52,6 +52,10 @@ type largeView struct {
 	preserveTop                                   bool
 	end                                           bool
 	hit                                           largefile.Match
+	hitQuery                                      string
+	hitOptions                                    document.SearchOptions
+	hitOverlayVersion                             uint64
+	hitHasIdentity                                bool
 	windowFocus                                   largefile.Match
 	selectHit                                     bool
 }
@@ -260,6 +264,7 @@ func (view *largeView) move(top int) {
 	view.contentAnchor = largefile.LineAnchor{}
 	view.selectHit = false
 	view.hit = largefile.Match{}
+	view.hitHasIdentity = false
 	view.windowFocus = largefile.Match{}
 }
 
@@ -269,8 +274,24 @@ func (state *model) jumpLarge(doc *document.Document, line int, hit largefile.Ma
 	view.targetLine, view.jump, view.end = line, true, false
 	view.preserveTop = false
 	view.hit, view.selectHit = hit, hit.Line != 0
+	view.hitHasIdentity = false
 	view.windowFocus = hit
 	state.invalidator.Invalidate()
+}
+
+func (state *model) clearLargeSearchHit(doc *document.Document) {
+	if doc == nil || doc.LargeFile() == nil {
+		return
+	}
+	if views, ok := state.largeViews[doc]; ok {
+		for _, view := range views {
+			if view != nil {
+				view.hit = largefile.Match{}
+				view.hitHasIdentity = false
+				view.selectHit = false
+			}
+		}
+	}
 }
 
 func (state *model) focusLargePosition(doc *document.Document, pane, line int, offset int64, column int) {

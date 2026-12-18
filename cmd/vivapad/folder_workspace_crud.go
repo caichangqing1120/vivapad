@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
+	"vivapad/internal/document"
 	"vivapad/internal/foldertree"
 )
 
@@ -45,6 +46,7 @@ type folderWorkspaceOps struct {
 	mode         folderOpMode
 	targetPath   string
 	targetIsDir  bool
+	targetInfo   os.FileInfo
 	nameBuf      *text.Editor
 	focusName    bool
 	errorMsg     string
@@ -199,6 +201,7 @@ func (state *model) startFolderDelete() {
 	state.folderOps.mode = folderOpDeleteConfirm
 	state.folderOps.targetPath = target
 	state.folderOps.targetIsDir = info.IsDir()
+	state.folderOps.targetInfo = info
 	state.folderOps.errorMsg = ""
 	state.folderOps.focusName = false
 	state.invalidator.Invalidate()
@@ -208,6 +211,7 @@ func (state *model) cancelFolderCrud() {
 	state.folderOps.mode = folderOpNone
 	state.folderOps.targetPath = ""
 	state.folderOps.targetIsDir = false
+	state.folderOps.targetInfo = nil
 	state.folderOps.errorMsg = ""
 	state.folderOps.focusName = false
 	state.invalidator.Invalidate()
@@ -230,22 +234,34 @@ func (state *model) confirmFolderCrud() bool {
 			state.folderOps.errorMsg = err.Error()
 			return false
 		}
+		if state.folderOps.targetInfo != nil && (!os.SameFile(state.folderOps.targetInfo, info) || info.IsDir() != state.folderOps.targetIsDir) {
+			state.folderOps.errorMsg = state.tr("Target changed on disk; cancel and select again", "目标在磁盘上已变化，请取消后重新选择")
+			return false
+		}
 		if info.IsDir() {
+			canonTarget := target
+			if resolved, err := filepath.EvalSymlinks(target); err == nil {
+				canonTarget = resolved
+			}
+			var toClose []*document.Document
 			for _, doc := range state.space.Documents {
-				if doc != nil && doc.Path != "" && foldertree.Contains(target, doc.Path) && doc.Dirty() {
-					state.folderOps.errorMsg = state.tr("Save modified files inside folder before deleting", "请先保存该目录内已修改的文件")
-					return false
+				if doc != nil && doc.Path != "" && foldertree.Contains(canonTarget, doc.Path) {
+					if doc.Dirty() {
+						state.folderOps.errorMsg = state.tr("Save modified files inside folder before deleting", "请先保存该目录内已修改的文件")
+						return false
+					}
+					toClose = append(toClose, doc)
 				}
 			}
 			if err := os.RemoveAll(target); err != nil {
 				state.folderOps.errorMsg = err.Error()
 				return false
 			}
-			for i := len(state.space.Documents) - 1; i >= 0; i-- {
-				doc := state.space.Documents[i]
-				if doc != nil && doc.Path != "" && foldertree.Contains(target, doc.Path) && !doc.Dirty() {
-					_ = state.space.Close(i, true)
+			for _, doc := range toClose {
+				if idx := state.documentIndex(doc); idx >= 0 {
+					_ = state.space.Close(idx, true)
 					state.releaseDocument(doc)
+					state.rebindClosedDocument(doc)
 				}
 			}
 		} else {

@@ -10,6 +10,9 @@ import (
 func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 	if event.Kind == gfx.PointerDown || event.Kind == gfx.PointerExit && !event.Captured {
 		state.selectionDragDoc = nil
+		if event.Kind == gfx.PointerExit && !event.Captured {
+			state.overviewRulerDragging = false
+		}
 	}
 	if state.overlayModal() {
 		return gfx.EventResult{}

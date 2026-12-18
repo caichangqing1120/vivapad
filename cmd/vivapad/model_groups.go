@@ -130,6 +130,7 @@ type modelSearchReplaceState struct {
 	replaceExcluded               map[string]bool
 	liveSearchDoc                 *document.Document
 	liveSearchMark                text.Span
+	searchSelectionScope          searchSelectionBounds
 	markdownPreviewOpen           bool
 	markdownSplitRatio            float32
 	markdownSplitBounds           gfx.Rect

@@ -86,7 +86,8 @@ func (doc *Document) ReplaceCurrentWithEdit(query, replacement string, options S
 	if selection.Start == selection.End {
 		return false, ReplacementEdit{}, nil
 	}
-	from, to := byteAtRune(value, selection.Start), byteAtRune(value, selection.End)
+	selStart, selEnd := min(selection.Start, selection.End), max(selection.Start, selection.End)
+	from, to := byteAtRune(value, selStart), byteAtRune(value, selEnd)
 	if !options.Regex {
 		var matched bool
 		scanLiteralRegion(value, query, from, to, options, func(match text.Span) literalMatchDecision {
@@ -153,13 +154,24 @@ func (doc *Document) replaceAllWithEdits(query, replacement string, options Sear
 	if err := doc.checkDocumentSearch(query, options); err != nil {
 		return 0, nil, err
 	}
-	edits, err := ReplacementEditsInText(doc.Editor.String(), query, replacement, options)
+	value := doc.Editor.String()
+	expression, err := compileSearchWithTimeout(query, options, searchUITimeout)
+	if err != nil || expression == nil {
+		return 0, nil, err
+	}
+	if err := checkSearchEngine(value, expression); err != nil {
+		return 0, nil, err
+	}
+	ctx, cancel := uiSearchContext(expression)
+	defer cancel()
+	edits, err := replacementEditsWithExpression(ctx, value, query, replacement, options, expression)
 	if err != nil {
 		return 0, nil, err
 	}
 	if inSelection {
 		selection := doc.Editor.Selection()
-		from, to := doc.Editor.ByteOffset(selection.Start), doc.Editor.ByteOffset(selection.End)
+		selStart, selEnd := min(selection.Start, selection.End), max(selection.Start, selection.End)
+		from, to := doc.Editor.ByteOffset(selStart), doc.Editor.ByteOffset(selEnd)
 		selected := edits[:0]
 		for _, edit := range edits {
 			if edit.Start >= from && edit.End <= to {
@@ -174,18 +186,80 @@ func (doc *Document) replaceAllWithEdits(query, replacement string, options Sear
 	return len(edits), edits, nil
 }
 
+// ReplaceAllInByteRangeWithEdits replaces only matches fully inside [fromByte, toByte].
+func (doc *Document) ReplaceAllInByteRangeWithEdits(query, replacement string, options SearchOptions, fromByte, toByte int) (int, []ReplacementEdit, error) {
+	if doc.large != nil {
+		return 0, nil, ErrLargeFileReadOnly
+	}
+	if err := doc.checkDocumentSearch(query, options); err != nil {
+		return 0, nil, err
+	}
+	value := doc.Editor.String()
+	fromByte = min(max(0, fromByte), len(value))
+	toByte = min(max(fromByte, toByte), len(value))
+	if fromByte >= toByte {
+		return 0, nil, nil
+	}
+	expression, err := compileSearchWithTimeout(query, options, searchUITimeout)
+	if err != nil || expression == nil {
+		return 0, nil, err
+	}
+	if err := checkSearchEngine(value, expression); err != nil {
+		return 0, nil, err
+	}
+	ctx, cancel := uiSearchContext(expression)
+	defer cancel()
+	edits, err := replacementEditsWithExpression(ctx, value, query, replacement, options, expression)
+	if err != nil {
+		return 0, nil, err
+	}
+	selected := edits[:0]
+	for _, edit := range edits {
+		if edit.Start >= fromByte && edit.End <= toByte {
+			selected = append(selected, edit)
+		}
+	}
+	edits = selected
+	if err := doc.applyTargetEdits(edits); err != nil {
+		return 0, nil, err
+	}
+	return len(edits), edits, nil
+}
+
 // ReplacementEditsInText computes replacement targets against an immutable UTF-8 snapshot.
 func ReplacementEditsInText(value, query, replacement string, options SearchOptions) ([]ReplacementEdit, error) {
-	return replacementEditsInTextContext(context.Background(), value, query, replacement, options)
+	expression, err := compileSearchWithTimeout(query, options, searchUITimeout)
+	if err != nil || expression == nil {
+		return nil, err
+	}
+	if err := checkSearchEngine(value, expression); err != nil {
+		return nil, err
+	}
+	ctx, cancel := uiSearchContext(expression)
+	defer cancel()
+	return replacementEditsWithExpression(ctx, value, query, replacement, options, expression)
 }
 
 func replacementEditsInTextContext(ctx context.Context, value, query, replacement string, options SearchOptions) ([]ReplacementEdit, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, searchError(err)
 	}
-	expression, err := compileSearch(query, options)
+	expression, err := compileSearchWithTimeout(query, options, searchUITimeout)
 	if err != nil || expression == nil {
 		return nil, err
+	}
+	if err := checkSearchEngine(value, expression); err != nil {
+		return nil, err
+	}
+	return replacementEditsWithExpression(ctx, value, query, replacement, options, expression)
+}
+
+func replacementEditsWithExpression(ctx context.Context, value, query, replacement string, options SearchOptions, expression *searchExpression) ([]ReplacementEdit, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, searchError(err)
+	}
+	if expression == nil {
+		return nil, nil
 	}
 	if !options.Regex && options.WholeWord {
 		edits := make([]ReplacementEdit, 0)

@@ -10,6 +10,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"vivapad/internal/document"
+	"vivapad/internal/drafttrash"
 	"vivapad/internal/syntax"
 	"vivapad/internal/themeimport"
 )
@@ -416,7 +417,7 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 		snapshot.CompositionStart = doc.Editor.ByteOffset(composition.Start)
 		snapshot.CompositionEnd = doc.Editor.ByteOffset(composition.End)
 	}
-	if view := state.comparison; view != nil && view.docs[pane] == doc {
+	if view := state.activeComparison(); view != nil && view.docs[pane] == doc {
 		view.decorate(&snapshot, pane, palette)
 	}
 	bounds = state.paintTokenMarkerBar(canvas, bounds, pane, doc, value, provisional)
@@ -507,8 +508,16 @@ func (state *model) paintCloseDialog(canvas *gfx.Canvas, size gfx.Size) {
 	defer closeShell()
 	x, y := shell.X, shell.Y
 	bodyText := state.tr("Your unsaved changes to this file will be lost if you discard them.", "放弃后，对该文件未保存的修改将丢失。")
-	if doc.Path == "" {
-		bodyText = state.tr("Discarding moves this draft to Closed Drafts Trash (kept for 7 days).", "放弃后，该草稿将移入已关闭草稿箱（保留 7 天，可随时恢复）。")
+	if doc.Path == "" && doc.Editor != nil {
+		rawLen := len(doc.Editor.String())
+		switch {
+		case rawLen > drafttrash.MaxEntryBytes:
+			bodyText = state.tr("Exceeds 256 KiB trash limit: discarding only keeps the first 256 KiB. Save to keep everything.", "超过 256 KiB 草稿箱上限：放弃后仅保留前 256 KiB，完整保留请先保存。")
+		case state.draftTrashPath == "" && state.sessionPath == "":
+			bodyText = state.tr("Closed Drafts Trash storage is unavailable; discarding permanently loses changes.", "草稿箱存储不可用，放弃后修改将永久丢失。")
+		default:
+			bodyText = state.tr("Discarding moves this draft to Closed Drafts Trash (kept for 7 days, up to 256 KiB).", "放弃后移入已关闭草稿箱（保留 7 天，单条上限 256 KiB）。")
+		}
 	}
 	for i, line := range canvas.WrapLines(nil, bodyText, state.interfaceSize(12), gfx.WeightRegular, width-40, 2) {
 		state.interfaceLabel(canvas, line, gfx.Rect{X: x + 20, Y: y + 54 + float32(i)*19, Width: width - 40, Height: 20}, palette.muted, 12)

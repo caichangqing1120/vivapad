@@ -312,6 +312,7 @@ func (state *model) paintSearchAssistOverlay(canvas *gfx.Canvas, size gfx.Size) 
 			if hitButton(canvas, id, row, label) {
 				state.searchOptions.Regex = true
 				setSearchFieldText(state.query, preset.pattern)
+				state.clearLargeSearchHit(state.space.Current())
 				state.livePreviewFindMatch()
 				state.searchAssist.popover = searchPopoverNone
 				canvas.RequestFocusOnce(queryID)
@@ -324,6 +325,7 @@ func (state *model) paintSearchAssistOverlay(canvas *gfx.Canvas, size gfx.Size) 
 		if hitButton(canvas, id, row, display) {
 			if state.searchAssist.popover == searchPopoverFindHistory {
 				setSearchFieldText(state.query, entry)
+				state.clearLargeSearchHit(state.space.Current())
 				state.livePreviewFindMatch()
 				canvas.RequestFocusOnce(queryID)
 			} else {

@@ -106,6 +106,9 @@ func intersectFoldedWithRegions(folded map[int]bool, regions []syntax.FoldRegion
 
 func (state *model) foldRegions(doc *document.Document) []syntax.FoldRegion {
 	value, mode := state.cachedDocText(doc), state.languageFor(doc)
+	if len(value) >= asyncFoldThresholdBytes || (doc != nil && doc.Lightweight()) {
+		return state.asyncFoldRegions(doc, mode, value)
+	}
 	cached, ok := state.foldCache[doc]
 	if ok && cached.value == value && cached.mode == mode {
 		return cached.regions

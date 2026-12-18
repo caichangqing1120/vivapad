@@ -108,7 +108,9 @@ func (state *model) tickAutoSave() {
 		}
 		rev := uint64(0)
 		if doc.Editor != nil {
-			rev, _ = doc.Editor.LFLabelRevision()
+			editRev := doc.Editor.TrackEdits()
+			lfRev, _ := doc.Editor.LFLabelRevision()
+			rev = editRev ^ (lfRev * 0x9e3779b97f4a7c15)
 		}
 		prevRev, seen := state.autoSave.revisions[doc]
 		if !seen || prevRev != rev {

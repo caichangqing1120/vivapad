@@ -62,8 +62,6 @@ func UpdateNDJSONLine(src string, targetRow int, key, newValue string) (string, 
 					return src[:pos] + updatedBody + src[lineEnd:], nil
 				}
 				rowIdx++
-			} else if rowIdx == targetRow {
-				return "", ErrNDJSONReadOnlyLine
 			}
 		}
 		if nlLen == 0 {

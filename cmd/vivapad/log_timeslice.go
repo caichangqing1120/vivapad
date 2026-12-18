@@ -245,14 +245,7 @@ func (state *model) runTimeSliceExtract() {
 		MaxLines:  logfilter.DefaultSliceMaxLines,
 		MaxBytes:  logfilter.DefaultSliceMaxBytes,
 	}
-	overlayReader := doc.Overlay()
-	largeReader := doc.LargeFile()
-	largeSize := doc.LargeContentLen()
-	inMemText := ""
-	if largeReader == nil && doc.Editor != nil {
-		inMemText = doc.Editor.String()
-	}
-
+	snap := captureDocumentSnapshot(doc)
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &timeSliceJob{doc: doc, cancel: cancel, reply: make(chan timeSliceReply, 1)}
 	ui.job = job
@@ -260,13 +253,10 @@ func (state *model) runTimeSliceExtract() {
 
 	crashguard.Go(func() {
 		var reply timeSliceReply
-		switch {
-		case overlayReader != nil:
-			reply.result, reply.err = logfilter.SliceTimeWindowReadAt(ctx, overlayReader, overlayReader.Len(), opts)
-		case largeReader != nil:
-			reply.result, reply.err = logfilter.SliceTimeWindowReadAt(ctx, largeReader, largeSize, opts)
-		default:
-			reply.result, reply.err = logfilter.SliceTimeWindow(ctx, strings.NewReader(inMemText), opts)
+		if snap.file != nil {
+			reply.result, reply.err = logfilter.SliceTimeWindowReadAt(ctx, snap.reader(), snap.size, opts)
+		} else {
+			reply.result, reply.err = logfilter.SliceTimeWindow(ctx, strings.NewReader(snap.value), opts)
 		}
 		job.reply <- reply
 		wake()

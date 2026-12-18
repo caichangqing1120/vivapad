@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"sort"
 
 	"github.com/vivaui/viva/components"
@@ -103,7 +104,7 @@ func (state *model) paintOverviewRuler(
 	}
 
 	// 2. Compare diff ticks (full inner lane).
-	if view := state.comparison; view != nil && view.docs[pane] == doc && len(view.bars[pane]) > 0 {
+	if view := state.activeComparison(); view != nil && view.docs[pane] == doc && len(view.bars[pane]) > 0 {
 		bars := view.bars[pane]
 		step := max(1, len(bars)/256)
 		for i := 0; i < len(bars); i += step {
@@ -169,7 +170,7 @@ func (state *model) paintOverviewRuler(
 
 func (state *model) handleOverviewRulerPointer(event gfx.PointerEvent) (gfx.EventResult, bool) {
 	if state.overviewRulerDragging {
-		if event.Kind == gfx.PointerUp {
+		if event.Kind == gfx.PointerUp || (event.Kind == gfx.PointerExit && !event.Captured) {
 			state.overviewRulerDragging = false
 			return gfx.EventResult{Handled: true}, true
 		}
@@ -212,7 +213,7 @@ func (state *model) jumpOverviewRulerY(pane int, y float32) {
 		ratio = 1
 	}
 	totalLines := max(1, doc.LineCount())
-	targetIdx := int(ratio * float32(max(0, totalLines-1)))
+	targetIdx := int(math.Round(float64(ratio) * float64(max(0, totalLines-1))))
 	if targetIdx < 0 {
 		targetIdx = 0
 	} else if targetIdx >= totalLines {

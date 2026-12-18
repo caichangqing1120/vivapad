@@ -591,18 +591,49 @@ func (state *model) writeBackComparisonNormalized(view *compareView) {
 	if view == nil {
 		return
 	}
-	written := 0
+	type preparedWrite struct {
+		doc   *document.Document
+		batch *document.TargetBatch
+	}
+	var pending []preparedWrite
 	for side := 0; side < 2; side++ {
 		doc := view.docs[side]
 		if doc == nil || doc.Editor == nil || state.isReadOnly(doc) {
 			continue
 		}
 		current := doc.Editor.String()
-		if canonical, ok := canonicalizeStructuredPayload(current); ok && current != canonical {
-			if _, err := applyToolReplacement(doc, "Normalize JSON/XML", current, 0, len(current), canonical); err == nil {
-				written++
-			}
+		canonical, ok := canonicalizeStructuredPayload(current)
+		if !ok || current == canonical {
+			continue
 		}
+		converted := toolLineEndings.Replace(canonical)
+		if converted == current {
+			continue
+		}
+		if int64(len(converted)) >= document.LightweightThreshold {
+			msg := fmt.Sprintf(state.tr("Write back aborted: %s exceeds editable tool size limit", "写回已中止：%s 超过可编辑工具大小上限"), doc.Name)
+			state.notice = msg
+			state.showToastKind(msg, toastError)
+			return
+		}
+		batch, err := doc.PrepareTargetEdits([]document.ReplacementEdit{{Start: 0, End: len(current), Text: converted}})
+		if err != nil {
+			msg := fmt.Sprintf(state.tr("Write back aborted for %s: %v", "写回已中止（%s）：%v"), doc.Name, err)
+			state.notice = msg
+			state.showToastKind(msg, toastError)
+			return
+		}
+		pending = append(pending, preparedWrite{doc: doc, batch: batch})
+	}
+	written := 0
+	for _, item := range pending {
+		if err := item.batch.Apply(); err != nil {
+			msg := fmt.Sprintf(state.tr("Write back failed for %s: %v", "写回失败（%s）：%v"), item.doc.Name, err)
+			state.notice = msg
+			state.showToastKind(msg, toastError)
+			break
+		}
+		written++
 	}
 	view.forceRefresh = true
 	view.refresh()

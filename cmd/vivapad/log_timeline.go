@@ -316,26 +316,17 @@ func (state *model) sliceTimelineBucketRange(doc *document.Document, lo, hi int)
 			MaxLines:  logfilter.DefaultSliceMaxLines,
 			MaxBytes:  logfilter.DefaultSliceMaxBytes,
 		}
-		overlayReader := doc.Overlay()
-		largeReader := doc.LargeFile()
-		largeSize := doc.LargeContentLen()
-		inMemText := ""
-		if largeReader == nil && doc.Editor != nil {
-			inMemText = state.cachedDocText(doc)
-		}
+		snap := captureDocumentSnapshot(doc)
 		ctx, cancel := context.WithCancel(context.Background())
 		job := &timeSliceJob{doc: doc, cancel: cancel, reply: make(chan timeSliceReply, 1)}
 		ui.job = job
 		wake := state.invalidator.Invalidate
 		crashguard.Go(func() {
 			var reply timeSliceReply
-			switch {
-			case overlayReader != nil:
-				reply.result, reply.err = logfilter.SliceTimeWindowReadAt(ctx, overlayReader, overlayReader.Len(), opts)
-			case largeReader != nil:
-				reply.result, reply.err = logfilter.SliceTimeWindowReadAt(ctx, largeReader, largeSize, opts)
-			default:
-				reply.result, reply.err = logfilter.SliceTimeWindow(ctx, strings.NewReader(inMemText), opts)
+			if snap.file != nil {
+				reply.result, reply.err = logfilter.SliceTimeWindowReadAt(ctx, snap.reader(), snap.size, opts)
+			} else {
+				reply.result, reply.err = logfilter.SliceTimeWindow(ctx, strings.NewReader(snap.value), opts)
 			}
 			job.reply <- reply
 			wake()
@@ -471,7 +462,7 @@ func (state *model) applyLogRuleSet(rs logfilter.RuleSet) {
 	lf := state.ensureLogFilter()
 	lf.open = true
 	state.activeBottomDock = "logfilter"
-	lf.levelMask = 0
+	lf.levelMask = rs.LevelMask
 	lf.invert = false
 	lf.regex = rs.Regex
 	lf.matchCase = rs.MatchCase
@@ -561,7 +552,7 @@ func (state *model) saveCurrentLogRuleSet(name string) {
 			name = name[:22]
 		}
 	}
-	rs := logfilter.RuleSet{Name: name, Regex: lf.regex, MatchCase: lf.matchCase}
+	rs := logfilter.RuleSet{Name: name, Regex: lf.regex, MatchCase: lf.matchCase, LevelMask: lf.levelMask}
 	if lf.invert {
 		rs.Exclude = q
 	} else {
@@ -580,7 +571,11 @@ func (state *model) saveCurrentLogRuleSet(name string) {
 		state.savedLogRuleSets = append(state.savedLogRuleSets, rs)
 	}
 	if p := state.logRuleSetsPath(); p != "" {
-		_ = logfilter.SaveRuleSets(p, state.savedLogRuleSets)
+		if err := logfilter.SaveRuleSets(p, state.savedLogRuleSets); err != nil {
+			state.notice = state.tr("Rule set not saved: ", "规则集保存失败：") + err.Error()
+			state.showToastKind(state.notice, toastError)
+			return
+		}
 	}
 	state.showToast(fmt.Sprintf(state.tr("Saved rule set: %s", "已保存规则集：%s"), rs.Name))
 }
@@ -591,13 +586,17 @@ func (state *model) exportLogRuleSetToFile(path string) error {
 		Name:      "VivaPad Filter",
 		Regex:     lf.regex,
 		MatchCase: lf.matchCase,
+		LevelMask: lf.levelMask,
 	}
 	if lf.invert {
 		rs.Exclude = strings.TrimSpace(lf.query.String())
 	} else {
 		rs.Include = strings.TrimSpace(lf.query.String())
+		if lf.excludeQuery != nil {
+			rs.Exclude = strings.TrimSpace(lf.excludeQuery.String())
+		}
 	}
-	if rs.Include == "" && rs.Exclude == "" && len(state.savedLogRuleSets) > 0 {
+	if rs.Include == "" && rs.Exclude == "" && rs.LevelMask == 0 && len(state.savedLogRuleSets) > 0 {
 		rs = state.savedLogRuleSets[len(state.savedLogRuleSets)-1]
 	}
 	data, err := logfilter.ExportRuleSetJSON(rs)

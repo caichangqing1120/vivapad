@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -120,8 +121,16 @@ func (state *model) snippetDisplayName(s snippets.Snippet) string {
 
 func (state *model) openSnippetsDialog() {
 	ui := state.ensureSnippetsUI()
-	items, _ := snippets.Load(state.snippetsStorePath())
-	ui.items = items
+	items, err := snippets.Load(state.snippetsStorePath())
+	if err != nil {
+		state.notice = state.tr("Snippets load failed: ", "代码片段加载失败：") + err.Error()
+		state.showToastKind(state.notice, toastError)
+		if !ui.loaded {
+			ui.items = items
+		}
+	} else {
+		ui.items = items
+	}
 	ui.loaded = true
 	ui.open = true
 	ui.creating = false
@@ -603,11 +612,13 @@ func (state *model) paintSnippetsDialog(canvas *gfx.Canvas, size gfx.Size) {
 			if name == "" || strings.TrimSpace(body) == "" {
 				state.notice = state.tr("Name and body are required", "请填写片段名称和内容")
 			} else {
-				if ui.editingIdx >= 0 && ui.editingIdx < len(ui.items) && !ui.items[ui.editingIdx].Builtin {
-					ui.items[ui.editingIdx].Name = name
-					ui.items[ui.editingIdx].Prefix = strings.TrimSpace(ui.newPrefix.String())
-					ui.items[ui.editingIdx].Language = ui.newLang
-					ui.items[ui.editingIdx].Body = body
+				prevItems := slices.Clone(ui.items)
+				nextItems := slices.Clone(ui.items)
+				if ui.editingIdx >= 0 && ui.editingIdx < len(nextItems) && !nextItems[ui.editingIdx].Builtin {
+					nextItems[ui.editingIdx].Name = name
+					nextItems[ui.editingIdx].Prefix = strings.TrimSpace(ui.newPrefix.String())
+					nextItems[ui.editingIdx].Language = ui.newLang
+					nextItems[ui.editingIdx].Body = body
 				} else {
 					created := snippets.Snippet{
 						ID:       fmt.Sprintf("custom-%d", time.Now().UnixNano()),
@@ -616,18 +627,24 @@ func (state *model) paintSnippetsDialog(canvas *gfx.Canvas, size gfx.Size) {
 						Language: ui.newLang,
 						Body:     body,
 					}
-					ui.items = append([]snippets.Snippet{created}, ui.items...)
+					nextItems = append([]snippets.Snippet{created}, nextItems...)
 				}
-				_ = snippets.Save(state.snippetsStorePath(), ui.items)
-				ui.newLang = ""
-				ui.newName, ui.newPrefix, ui.newBody = text.NewEditor(""), text.NewEditor(""), text.NewEditor("")
-				wasEdit := ui.editingIdx >= 0
-				ui.creating = false
-				ui.editingIdx = -1
-				ui.lastFilter = "\x00"
-				state.syncSnippetsFilter(ui)
-				if !wasEdit {
-					ui.selected = 0
+				if err := snippets.Save(state.snippetsStorePath(), nextItems); err != nil {
+					ui.items = prevItems
+					state.notice = state.tr("Snippets not saved: ", "代码片段保存失败：") + err.Error()
+					state.showToastKind(state.notice, toastError)
+				} else {
+					ui.items = nextItems
+					ui.newLang = ""
+					ui.newName, ui.newPrefix, ui.newBody = text.NewEditor(""), text.NewEditor(""), text.NewEditor("")
+					wasEdit := ui.editingIdx >= 0
+					ui.creating = false
+					ui.editingIdx = -1
+					ui.lastFilter = "\x00"
+					state.syncSnippetsFilter(ui)
+					if !wasEdit {
+						ui.selected = 0
+					}
 				}
 			}
 		}
@@ -657,10 +674,16 @@ func (state *model) paintSnippetsDialog(canvas *gfx.Canvas, size gfx.Size) {
 			btnCursorX = delRect.X - 8
 			if state.settingsButton(canvas, snippetsDeleteID, delRect, delLabel, false) {
 				targetIdx := ui.filtered[ui.selected]
-				ui.items = append(ui.items[:targetIdx], ui.items[targetIdx+1:]...)
-				_ = snippets.Save(state.snippetsStorePath(), ui.items)
-				ui.lastFilter = "\x00"
-				state.syncSnippetsFilter(ui)
+				nextItems := slices.Clone(ui.items)
+				nextItems = append(nextItems[:targetIdx], nextItems[targetIdx+1:]...)
+				if err := snippets.Save(state.snippetsStorePath(), nextItems); err != nil {
+					state.notice = state.tr("Snippets not saved: ", "代码片段保存失败：") + err.Error()
+					state.showToastKind(state.notice, toastError)
+				} else {
+					ui.items = nextItems
+					ui.lastFilter = "\x00"
+					state.syncSnippetsFilter(ui)
+				}
 			}
 		}
 		editLabel := state.tr("Edit", "编辑")

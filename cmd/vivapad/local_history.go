@@ -33,6 +33,8 @@ type localHistoryUIState struct {
 	offset         int
 	visible        int
 	preview        string
+	previewEntryID string
+	previewErr     string
 	previewOffset  int
 	previewVisible int
 	diffRows       []historyDiffRow
@@ -95,6 +97,12 @@ func (state *model) openLocalHistoryDialog() {
 		ui.selected = 0
 		if raw, err := store.Read(doc.Path, entries[0].ID); err == nil {
 			ui.preview = string(raw)
+			ui.previewEntryID = entries[0].ID
+			ui.previewErr = ""
+		} else {
+			ui.preview = ""
+			ui.previewEntryID = ""
+			ui.previewErr = err.Error()
 		}
 	}
 	state.localHistoryUI = ui
@@ -122,10 +130,16 @@ func (state *model) selectLocalHistoryEntry(idx int) {
 	} else if ui.visible > 0 && idx >= ui.offset+ui.visible {
 		ui.offset = idx - ui.visible + 1
 	}
+	ui.preview = ""
+	ui.previewEntryID = ""
+	ui.previewErr = ""
 	store := state.ensureLocalHistoryStore()
 	if store != nil && ui.doc != nil {
 		if raw, err := store.Read(ui.doc.Path, ui.entries[idx].ID); err == nil {
 			ui.preview = string(raw)
+			ui.previewEntryID = ui.entries[idx].ID
+		} else {
+			ui.previewErr = err.Error()
 		}
 	}
 }
@@ -135,8 +149,12 @@ func (state *model) compareSelectedLocalHistory() {
 	if ui == nil || ui.selected < 0 || ui.selected >= len(ui.entries) || ui.doc == nil {
 		return
 	}
-	doc := ui.doc
 	entry := ui.entries[ui.selected]
+	if ui.previewErr != "" || ui.previewEntryID != entry.ID {
+		state.notice = state.tr("Snapshot unavailable: ", "快照读取失败：") + ui.previewErr
+		return
+	}
+	doc := ui.doc
 	previewText := strings.ReplaceAll(strings.ReplaceAll(ui.preview, "\r\n", "\n"), "\r", "\n")
 	state.closeLocalHistoryDialog()
 	if !canCompareDocument(doc) {
@@ -172,6 +190,9 @@ func (state *model) handleLocalHistoryKey(event gfx.KeyEvent) gfx.EventResult {
 	ui := state.localHistoryUI
 	if ui == nil || !ui.open {
 		return gfx.EventResult{Handled: true}
+	}
+	if event.Key == gfx.KeyTab {
+		return gfx.EventResult{}
 	}
 	if event.Release {
 		return gfx.EventResult{Handled: true}
@@ -339,7 +360,8 @@ func (state *model) paintLocalHistoryDialog(canvas *gfx.Canvas, size gfx.Size) {
 	// Footer actions
 	footerY := y + height - 46
 	canvas.Fill(gfx.Rect{X: x + 1, Y: footerY, Width: width - 2, Height: 1}, surface.border)
-	canAct := ui.selected >= 0 && ui.selected < len(ui.entries) && ui.doc != nil && ui.doc.LargeFile() == nil && !state.isReadOnly(ui.doc)
+	previewReady := ui.selected >= 0 && ui.selected < len(ui.entries) && ui.previewErr == "" && ui.previewEntryID == ui.entries[ui.selected].ID
+	canAct := previewReady && ui.doc != nil && ui.doc.LargeFile() == nil && !state.isReadOnly(ui.doc)
 
 	rx := x + width - 16
 	closeLabel := state.tr("Close", "关闭")
@@ -356,7 +378,7 @@ func (state *model) paintLocalHistoryDialog(canvas *gfx.Canvas, size gfx.Size) {
 	compareW := state.settingsButtonWidth(canvas, compareLabel)
 	compareBtn := gfx.Rect{X: rx - compareW, Y: footerY + 9, Width: compareW, Height: 28}
 
-	if state.paintDialogButton(canvas, localHistoryCompareID, compareBtn, compareLabel, true, ui.selected < 0 || ui.doc == nil) {
+	if state.paintDialogButton(canvas, localHistoryCompareID, compareBtn, compareLabel, true, !previewReady || ui.doc == nil) {
 		state.compareSelectedLocalHistory()
 	}
 	if state.paintDialogButton(canvas, localHistoryRestoreID, restoreBtn, restoreLabel, false, !canAct) {
