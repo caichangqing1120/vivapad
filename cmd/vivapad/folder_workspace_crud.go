@@ -461,6 +461,8 @@ func (state *model) paintFolderToolbarAndFilter(canvas *gfx.Canvas, area gfx.Rec
 		{folderNewDirBtnID, folderIcon, state.tr("New Folder", "新建文件夹"), false, state.startFolderNewFolder},
 		{folderRenameBtnID, replaceIcon, state.tr("Rename", "重命名"), !canModifyTarget, state.startFolderRename},
 		{folderDeleteBtnID, trashIcon, state.tr("Delete", "删除"), !canModifyTarget, state.startFolderDelete},
+		{folderRevealActiveID, searchIcon, state.tr("Reveal Active File", "定位当前文件"), state.space.Current() == nil || state.space.Current().Path == "", func() { state.folderRevealActiveFile() }},
+		{folderCollapseAllID, collapseAllIcon, state.tr("Collapse All Folders", "折叠全部文件夹"), len(state.folderExpanded) == 0, state.folderCollapseAll},
 	}
 	bx := area.X + 6
 	for _, act := range actions {

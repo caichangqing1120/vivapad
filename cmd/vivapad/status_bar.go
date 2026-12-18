@@ -145,6 +145,17 @@ func (state *model) paintStatus(canvas *gfx.Canvas, width, y float32) {
 	if large && state.canEnableOverlay(doc) && width >= 920 {
 		shown = append(shown, statusCell{statusLargeModeID, state.tr("Large Mode", "大文件模式"), 86})
 	}
+	if !large && width >= 780 {
+		indentLabel := state.statusIndentLabel(doc)
+		indentW := max(float32(66), canvas.TextWidth(indentLabel, 11)+18)
+		shown = append(shown, statusCell{statusIndentID, indentLabel, indentW})
+	}
+	if fontSize := state.paneFontSize(state.activePane); fontSize != 13 && width >= 720 {
+		pct := (fontSize*100 + 6) / 13
+		zoomLabel := fmt.Sprintf("%d%%", pct)
+		zoomW := max(float32(46), canvas.TextWidth(zoomLabel, 11)+16)
+		shown = append(shown, statusCell{statusZoomID, zoomLabel, zoomW})
+	}
 	shown = append(shown,
 		statusCell{statusGoToID, fmt.Sprintf(state.tr("Ln: %d  Col: %d", "行：%d 列：%d"), line, column), lnColWidth},
 		statusCell{statusEncodingID, encoding, encWidth},

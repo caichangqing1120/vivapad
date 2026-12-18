@@ -27,6 +27,8 @@ var (
 	hexDialogID       = tree.ID(page, "hex-dialog")
 	hexPathID         = tree.ID(page, "hex-path")
 	hexOpenID         = tree.ID(page, "hex-open")
+	hexBrowseOpenID   = tree.ID(page, "hex-browse-open")
+	hexBrowseSaveID   = tree.ID(page, "hex-browse-save")
 	hexCloseID        = tree.ID(page, "hex-close")
 	hexGridID         = tree.ID(page, "hex-grid")
 	hexBarID          = tree.ID(page, "hex-scrollbar")
@@ -73,6 +75,8 @@ type hexDialog struct {
 	failed, focus, follow, decoded, low, textSearch             bool
 	confirmClose, saveAs                                        bool
 	cursor, top                                                 int64
+	selAnchor                                                   int64
+	hasSel                                                      bool
 	bytesPerRow, visible                                        int
 	encoding                                                    hexview.Encoding
 	job                                                         *hexSearchJob
@@ -157,6 +161,111 @@ func hexInputPath(value string) (string, error) {
 	}
 	return filepath.Abs(value)
 }
+func (state *model) browseHexOpenFile() {
+	d := state.hexView
+	if d == nil || state.nativePickerActive {
+		return
+	}
+	if d.dirty() {
+		state.hexMessage(state.tr("Save or discard changes before opening another file", "请先保存或丢弃修改，再打开其他文件"), true)
+		return
+	}
+	paths, err := state.openFilesNative(app.OpenFileOptions{Title: state.tr("Open Binary File in Hex View", "在十六进制视图中打开文件")})
+	if err != nil || len(paths) == 0 || paths[0] == "" {
+		return
+	}
+	d.path = text.NewEditor(paths[0])
+	state.loadHexPath()
+	state.invalidator.Invalidate()
+}
+
+func (state *model) browseHexSaveAsFile() {
+	d := state.hexView
+	if d == nil || d.buffer == nil || state.nativePickerActive {
+		return
+	}
+	suggested := filepath.Base(d.filename)
+	if suggested == "" || suggested == "." {
+		suggested = "edited.bin"
+	}
+	path, err := state.saveFileNative(app.SaveFileOptions{
+		Title:         state.tr("Save Binary File As", "另存十六进制文件"),
+		SuggestedName: suggested,
+	})
+	if err != nil || path == "" {
+		return
+	}
+	d.savePath = text.NewEditor(path)
+	state.saveHexView(true)
+	state.invalidator.Invalidate()
+}
+
+func (state *model) copyHexSelection() bool {
+	d := state.hexView
+	if d == nil || d.size() <= 0 {
+		return false
+	}
+	lo, hi := d.cursor, d.cursor
+	if d.hasSel {
+		lo, hi = min(d.selAnchor, d.cursor), max(d.selAnchor, d.cursor)
+	}
+	if lo < 0 {
+		lo = 0
+	}
+	if hi >= d.size() {
+		hi = d.size() - 1
+	}
+	if hi < lo {
+		return false
+	}
+	const maxCopyBytes = 64 << 10
+	count := hi - lo + 1
+	if count > maxCopyBytes {
+		count = maxCopyBytes
+	}
+	buf := make([]byte, count)
+	var n int
+	var err error
+	if d.buffer != nil {
+		n, err = d.buffer.ReadAt(buf, lo)
+	} else if d.source != nil {
+		n, err = d.source.ReadAt(buf, lo)
+	}
+	if n <= 0 && err != nil {
+		return false
+	}
+	buf = buf[:n]
+	var out string
+	if d.decoded {
+		var sb strings.Builder
+		for _, b := range buf {
+			if b >= 0x20 && b <= 0x7e {
+				sb.WriteByte(b)
+			} else {
+				sb.WriteByte('.')
+			}
+		}
+		out = sb.String()
+	} else {
+		var sb strings.Builder
+		sb.Grow(len(buf) * 3)
+		for i, b := range buf {
+			if i > 0 {
+				sb.WriteByte(' ')
+			}
+			fmt.Fprintf(&sb, "%02X", b)
+		}
+		out = sb.String()
+	}
+	if err := app.SetClipboardText(out); err != nil {
+		state.hexMessage(err.Error(), true)
+		return true
+	}
+	state.recordClipboardHistory(out)
+	state.hexMessage(fmt.Sprintf(state.tr("Copied %d bytes", "已复制 %d 字节"), len(buf)), false)
+	return true
+}
+
 func (state *model) loadHexPath() {
 	d := state.hexView
 	if d.dirty() {
@@ -491,6 +600,10 @@ func (state *model) hexKey(event gfx.KeyEvent, shortcut bool) gfx.EventResult {
 			d.reveal(max(0, d.size()-1))
 			return handled
 		}
+		if strings.EqualFold(event.Text, "c") {
+			state.copyHexSelection()
+			return handled
+		}
 		if d.buffer != nil {
 			switch strings.ToLower(event.Text) {
 			case "s":
@@ -527,18 +640,28 @@ func (state *model) hexKey(event gfx.KeyEvent, shortcut bool) gfx.EventResult {
 		d.revealColumn = true
 		d.low = false
 		return handled
-	case gfx.KeyLeft:
-		d.reveal(d.cursor - 1)
-	case gfx.KeyRight:
-		d.reveal(d.cursor + 1)
-	case gfx.KeyUp:
-		d.reveal(d.cursor - int64(d.bytesPerRow))
-	case gfx.KeyDown:
-		d.reveal(d.cursor + int64(d.bytesPerRow))
-	case gfx.KeyPageUp:
-		d.reveal(d.cursor - int64(d.bytesPerRow*max(1, d.visible-1)))
-	case gfx.KeyPageDown:
-		d.reveal(d.cursor + int64(d.bytesPerRow*max(1, d.visible-1)))
+	case gfx.KeyLeft, gfx.KeyRight, gfx.KeyUp, gfx.KeyDown, gfx.KeyPageUp, gfx.KeyPageDown:
+		extend := event.Modifiers&gfx.ModifierShift != 0
+		if extend && !d.hasSel {
+			d.selAnchor = d.cursor
+			d.hasSel = true
+		} else if !extend {
+			d.hasSel = false
+		}
+		switch event.Key {
+		case gfx.KeyLeft:
+			d.reveal(d.cursor - 1)
+		case gfx.KeyRight:
+			d.reveal(d.cursor + 1)
+		case gfx.KeyUp:
+			d.reveal(d.cursor - int64(d.bytesPerRow))
+		case gfx.KeyDown:
+			d.reveal(d.cursor + int64(d.bytesPerRow))
+		case gfx.KeyPageUp:
+			d.reveal(d.cursor - int64(d.bytesPerRow*max(1, d.visible-1)))
+		case gfx.KeyPageDown:
+			d.reveal(d.cursor + int64(d.bytesPerRow*max(1, d.visible-1)))
+		}
 	case gfx.KeyHome:
 		d.reveal(0)
 	case gfx.KeyEnd:

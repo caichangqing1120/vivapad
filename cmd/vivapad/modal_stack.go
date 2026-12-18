@@ -530,22 +530,7 @@ func init() {
 			},
 			inputTarget: func(s *model, target gfx.ID) bool { return s.snippetFieldTarget(target) != nil },
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
-				if event.Key == gfx.KeyEscape {
-					if !event.Release {
-						if s.snippetsUI.creating {
-							s.snippetsUI.creating = false
-						} else {
-							s.closeSnippetsDialog()
-							return gfx.EventResult{Handled: true, Repaint: true, Focus: s.commandEditorFocusID()}, true
-						}
-						return gfx.EventResult{Handled: true, Repaint: true}, true
-					}
-					return gfx.EventResult{Handled: true}, true
-				}
-				if s.snippetFieldTarget(event.Target) != nil {
-					return gfx.EventResult{}, true
-				}
-				return gfx.EventResult{Handled: true, Repaint: true}, true
+				return s.handleSnippetsKey(event), true
 			},
 		},
 		{

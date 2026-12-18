@@ -9,6 +9,8 @@ import (
 	"vivapad/internal/document"
 )
 
+var tabContextColorScope = tree.Sub(page, tree.Name("tab-context-colors"))
+
 type tabContextMenu struct {
 	state components.ContextMenuState
 	point gfx.Point
@@ -93,13 +95,14 @@ func (state *model) paintTabContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 	rightTargets := state.tabContextRightTargets(ctx.doc, ctx.pane)
 	canCloseRight := len(rightTargets) > 0
 
-	const itemCount = 10
-	const chromePad = float32(26) // 2 separators + menu padding
-	rowHeight := float32(26)
+	const itemCount = 16
+	const swatchRowH = float32(28)
+	const chromePad = float32(42) + swatchRowH // separators + padding + inline swatch row
+	rowHeight := float32(23)
 	if maxH := max(180, size.Height-16); float32(itemCount)*rowHeight+chromePad > maxH {
-		rowHeight = max(20, (maxH-chromePad)/float32(itemCount))
+		rowHeight = max(17, (maxH-chromePad)/float32(itemCount))
 	}
-	menuWidth := min(float32(246), max(180, size.Width-16))
+	menuWidth := min(float32(252), max(192, size.Width-16))
 	menuHeight := float32(itemCount)*rowHeight + chromePad
 	menu := components.BeginContextMenu(canvas, state.uiTheme(), gfx.Rect{
 		X: ctx.point.X, Y: ctx.point.Y,
@@ -109,7 +112,7 @@ func (state *model) paintTabContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 		Viewport: gfx.Rect{Width: size.Width, Height: size.Height}, RowHeight: rowHeight,
 	})
 
-	// Preserve indices 0..3 for existing test compatibility.
+	// Preserve indices 0..9 for existing test compatibility.
 	compareItemID := tabContextItems.At(0)
 	closeItemID := tabContextItems.At(1)
 	closeOthersID := tabContextItems.At(2)
@@ -120,6 +123,12 @@ func (state *model) paintTabContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 	reloadDiskID := tabContextItems.At(7)
 	pinTabID := tabContextItems.At(8)
 	closeRightID := tabContextItems.At(9)
+	moveOtherID := tabContextItems.At(10)
+	cloneOtherID := tabContextItems.At(11)
+	localHistID := tabContextItems.At(12)
+	readOnlyID := tabContextItems.At(13)
+	renameID := tabContextItems.At(14)
+	closeUnmodID := tabContextItems.At(15)
 
 	// Group 1: Path & Disk operations
 	menu.AddItem(components.ContextMenuItem{
@@ -145,6 +154,18 @@ func (state *model) paintTabContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 		Icon:     refreshIcon,
 		Disabled: !hasPath,
 	})
+	menu.AddItem(components.ContextMenuItem{
+		ID:       localHistID,
+		Label:    state.tr("Local History…", "本地历史记录…"),
+		Icon:     historyIcon,
+		Disabled: !hasPath,
+	})
+	menu.AddItem(components.ContextMenuItem{
+		ID:       renameID,
+		Label:    state.preferenceText("Rename..."),
+		Icon:     replaceIcon,
+		Disabled: !hasPath,
+	})
 	menu.AddSeparator()
 
 	// Group 2: Tab state & windowing
@@ -157,11 +178,30 @@ func (state *model) paintTabContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 		Label: pinLabel,
 		Icon:  pinIcon,
 	})
+	roLabel := state.tr("Mark Read-Only", "设为只读")
+	if state.isReadOnly(ctx.doc) {
+		roLabel = state.tr("Clear Read-Only", "取消只读")
+	}
+	menu.AddItem(components.ContextMenuItem{
+		ID:       readOnlyID,
+		Label:    roLabel,
+		Disabled: ctx.doc.LargeFile() != nil,
+	})
 	menu.AddItem(components.ContextMenuItem{
 		ID:       compareItemID,
 		Label:    state.tr("Compare with Active Tab", "与当前标签页对比"),
 		Icon:     diffIcon,
 		Disabled: !canCompare,
+	})
+	menu.AddItem(components.ContextMenuItem{
+		ID:    moveOtherID,
+		Label: state.preferenceText("Move to Other View"),
+		Icon:  splitIcon,
+	})
+	menu.AddItem(components.ContextMenuItem{
+		ID:    cloneOtherID,
+		Label: state.preferenceText("Clone to Other View"),
+		Icon:  splitIcon,
 	})
 	menu.AddItem(components.ContextMenuItem{
 		ID:       moveNewWinID,
@@ -187,7 +227,61 @@ func (state *model) paintTabContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 		Label:    state.tr("Close Tabs to the Right", "关闭右侧全部"),
 		Disabled: !canCloseRight,
 	})
+	menu.AddItem(components.ContextMenuItem{
+		ID:    closeUnmodID,
+		Label: state.preferenceText("Close All Unchanged"),
+	})
+	menu.AddSeparator()
+	swatchBar := menu.AddContent(swatchRowH)
+	if swatchBar.Height > 0 {
+		palette := state.palette()
+		menu.BeginContent()
+		lbl := state.tr("Tab Color", "标签色")
+		lblW := canvas.TextWidth(lbl, 10.5) + 12
+		smallLabel(canvas, lbl, gfx.Rect{X: swatchBar.X + 8, Y: swatchBar.Y, Width: lblW, Height: swatchBar.Height}, palette.muted, 10.5)
+		dotSize := float32(16)
+		gap := float32(5)
+		sx := swatchBar.X + swatchBar.Width - 8 - float32(6)*dotSize - float32(5)*gap
+		activeColor := state.tabColors[ctx.doc]
+		for ci := 0; ci < 6; ci++ {
+			r := gfx.Rect{X: sx + float32(ci)*(dotSize+gap), Y: swatchBar.Y + (swatchBar.Height-dotSize)/2, Width: dotSize, Height: dotSize}
+			cid := tabContextColorScope.At(ci)
+			if ci < 5 {
+				border := palette.border
+				if activeColor == uint8(ci+1) {
+					border = palette.text
+				}
+				canvas.RoundedBorder(r, dotSize/2, 1.5, border, tabColorAccents[ci])
+				if hitButton(canvas, cid, r, state.preferenceText(tabColorCommands[ci])) {
+					state.tabColors[ctx.doc] = uint8(ci + 1)
+					ctx.state = ctx.state.Dismiss()
+				}
+			} else {
+				bg := palette.toolbar
+				if canvas.Hovered() == cid {
+					bg = palette.hover
+				}
+				canvas.RoundedBorder(r, dotSize/2, 1, palette.border, bg)
+				canvas.LabelCenter("×", r, gfx.TextStyle{Size: 10.5, Color: palette.muted})
+				if hitButton(canvas, cid, r, state.preferenceText(tabColorCommands[5])) {
+					delete(state.tabColors, ctx.doc)
+					ctx.state = ctx.state.Dismiss()
+				}
+			}
+		}
+		menu.EndContent()
+	}
 	menu.End()
+
+	selectCtxDoc := func(target *document.Document, pane int) {
+		if idx := state.documentIndex(target); idx >= 0 {
+			if state.splitEnabled && pane >= 0 {
+				state.activatePane(pane)
+			}
+			state.space.Select(idx)
+			state.showInActivePane(target)
+		}
+	}
 
 	switch {
 	case hasPath && canvas.Clicked(copyFullPathID):
@@ -278,6 +372,34 @@ func (state *model) paintTabContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 		ctx.state = ctx.state.Dismiss()
 		state.cancelMacroForCommand()
 		state.startBatchTargets(rightTargets, target)
+	case hasPath && canvas.Clicked(localHistID):
+		target, pane := ctx.doc, ctx.pane
+		ctx.state = ctx.state.Dismiss()
+		selectCtxDoc(target, pane)
+		state.command(localHistoryCommand)
+	case hasPath && canvas.Clicked(renameID):
+		target, pane := ctx.doc, ctx.pane
+		ctx.state = ctx.state.Dismiss()
+		selectCtxDoc(target, pane)
+		state.command("Rename...")
+	case ctx.doc.LargeFile() == nil && canvas.Clicked(readOnlyID):
+		target, pane := ctx.doc, ctx.pane
+		ctx.state = ctx.state.Dismiss()
+		selectCtxDoc(target, pane)
+		state.command("Read-Only on Current Document")
+	case canvas.Clicked(moveOtherID):
+		target, pane := ctx.doc, ctx.pane
+		ctx.state = ctx.state.Dismiss()
+		selectCtxDoc(target, pane)
+		state.command("Move to Other View")
+	case canvas.Clicked(cloneOtherID):
+		target, pane := ctx.doc, ctx.pane
+		ctx.state = ctx.state.Dismiss()
+		selectCtxDoc(target, pane)
+		state.command("Clone to Other View")
+	case canvas.Clicked(closeUnmodID):
+		ctx.state = ctx.state.Dismiss()
+		state.command("Close All Unchanged")
 	case canvas.Clicked(tabContextDismissID):
 		ctx.state = ctx.state.OutsidePress()
 	}

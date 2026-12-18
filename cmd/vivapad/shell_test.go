@@ -996,15 +996,15 @@ func TestToolbarUndoRedoAndClipboard(t *testing.T) {
 		t.Fatal("toolbar redo did not restore typing")
 	}
 	state.space.Current().Editor.SetSelection(text.Range{Start: 0, End: 5})
-	clickID(t, driver, copyID)
+	state.command("Copy")
 	if driver.Clipboard() != "hello" || state.space.Current().Editor.String() != "hello" {
 		t.Fatal("copy changed text or missed clipboard")
 	}
-	clickID(t, driver, cutID)
+	state.command("Cut")
 	if state.space.Current().Editor.String() != "" || driver.Clipboard() != "hello" {
 		t.Fatal("cut did not move selection to clipboard")
 	}
-	clickID(t, driver, pasteID)
+	state.command("Paste")
 	if state.space.Current().Editor.String() != "hello" {
 		t.Fatal("paste did not restore clipboard text")
 	}

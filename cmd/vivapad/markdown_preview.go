@@ -15,7 +15,11 @@ import (
 
 const markdownPreviewCommand = "Markdown Preview"
 
-var markdownLinkScope = tree.Sub(page, tree.Name("markdown-preview-links"))
+var (
+	markdownLinkScope     = tree.Sub(page, tree.Name("markdown-preview-links"))
+	markdownCodeCopyScope = tree.Sub(page, tree.Name("markdown-code-copy"))
+	markdownSplitterID    = tree.ID(page, "markdown-preview-splitter")
+)
 
 func (state *model) shouldShowMarkdownPreview(doc *document.Document) bool {
 	if !state.markdownPreviewOpen || doc == nil || doc.Lightweight() || doc.LargeFile() != nil {
@@ -27,13 +31,29 @@ func (state *model) shouldShowMarkdownPreview(doc *document.Document) bool {
 
 func (state *model) paintMarkdownSplit(canvas *gfx.Canvas, bounds gfx.Rect, doc *document.Document) {
 	palette := state.palette()
-	half := max(220, bounds.Width/2)
-	left := gfx.Rect{X: bounds.X, Y: bounds.Y, Width: half - 1, Height: bounds.Height}
-	divider := gfx.Rect{X: bounds.X + half - 1, Y: bounds.Y, Width: 2, Height: bounds.Height}
-	right := gfx.Rect{X: bounds.X + half + 1, Y: bounds.Y, Width: max(120, bounds.Width-half-1), Height: bounds.Height}
+	state.markdownSplitBounds = bounds
+	ratio := state.markdownSplitRatio
+	if ratio <= 0 {
+		ratio = 0.5
+	}
+	minSide := min(float32(220), max(120, bounds.Width*0.25))
+	splitW := min(max(bounds.Width*ratio, minSide), max(minSide, bounds.Width-minSide))
+	left := gfx.Rect{X: bounds.X, Y: bounds.Y, Width: splitW - 3, Height: bounds.Height}
+	divider := gfx.Rect{X: bounds.X + splitW - 3, Y: bounds.Y, Width: 6, Height: bounds.Height}
+	right := gfx.Rect{X: bounds.X + splitW + 3, Y: bounds.Y, Width: max(120, bounds.Width-splitW-3), Height: bounds.Height}
 	state.paintPane(canvas, left, 0, doc)
 	state.syncPreviewFromEditor(state.codeEditorForPane(0), doc)
-	canvas.Fill(divider, palette.border)
+	canvas.Fill(divider, palette.tabs)
+	lineColor := palette.border
+	if canvas.Hovered() == markdownSplitterID || state.markdownSplitDragging {
+		lineColor = palette.accent
+	}
+	canvas.Fill(gfx.Rect{X: divider.X + 2, Y: divider.Y, Width: 2, Height: divider.Height}, lineColor)
+	canvas.HitWithOptions(markdownSplitterID, divider, state.tr("Resize Markdown preview", "拖拽调整 Markdown 预览宽度"), gfx.HitOptions{
+		Role:      gfx.RoleSlider,
+		Cursor:    gfx.PointerCursorResizeHorizontal,
+		SkipFocus: true,
+	})
 	state.paintMarkdownPreview(canvas, right, doc)
 }
 
@@ -107,6 +127,7 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 		monoCellW = 7.2
 	}
 	linkSeq := 0
+	codeSeq := 0
 
 	canvas.Clip(body)
 	defer canvas.Unclip()
@@ -153,10 +174,23 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 						if rect.Y >= body.Y+2 && rect.Y+rect.Height <= body.Y+body.Height-2 && rect.Width >= 6 {
 							canvas.HitWithOptions(linkID, rect, f.text, gfx.HitOptions{Role: gfx.RoleButton, Hint: f.url, SkipFocus: true})
 							if canvas.Clicked(linkID) && f.url != "" {
-								_ = app.SetClipboardText(f.url)
-								msg := state.tr("Copied link URL: ", "已复制链接地址：") + f.url
-								state.notice = msg
-								state.showToast(msg)
+								lower := strings.ToLower(strings.TrimSpace(f.url))
+								if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+									openFn := state.openURLFn
+									if openFn == nil {
+										openFn = app.OpenURL
+									}
+									if err := openFn(f.url); err != nil {
+										_ = app.SetClipboardText(f.url)
+										state.notice = state.tr("Copied link URL: ", "无法打开浏览器，已复制链接：") + f.url
+									} else {
+										state.notice = state.tr("Opened link in browser: ", "已在默认浏览器打开：") + f.url
+									}
+								} else {
+									_ = app.SetClipboardText(f.url)
+									state.notice = state.tr("Copied link URL: ", "已复制链接地址：") + f.url
+								}
+								state.showToast(state.notice)
 							}
 						}
 					default:
@@ -188,18 +222,37 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 		case markdown.CodeBlock:
 			codeLines := strings.Split(b.Text, "\n")
 			lineH := float32(19)
-			headH := float32(0)
-			if strings.TrimSpace(b.Language) != "" {
-				headH = 22
-			}
+			headH := float32(22)
 			boxH := headH + float32(len(codeLines))*lineH + 14
+			copyBtnID := markdownCodeCopyScope.At(codeSeq)
+			codeSeq++
 			if curY+boxH >= 0 && curY <= body.Height {
 				box := gfx.Rect{X: body.X + padX, Y: body.Y + curY, Width: contentW, Height: boxH}
 				canvas.RoundedBorder(box, 8, 1, palette.border, palette.dock)
-				if headH > 0 {
-					hdr := gfx.Rect{X: box.X + 1, Y: box.Y + 1, Width: box.Width - 2, Height: headH}
-					canvas.Fill(gfx.Rect{X: hdr.X, Y: hdr.Y + hdr.Height - 1, Width: hdr.Width, Height: 1}, palette.border)
-					smallLabel(canvas, strings.ToUpper(strings.TrimSpace(b.Language)), gfx.Rect{X: hdr.X + 10, Y: hdr.Y, Width: hdr.Width - 20, Height: hdr.Height}, palette.muted, 10)
+				hdr := gfx.Rect{X: box.X + 1, Y: box.Y + 1, Width: box.Width - 2, Height: headH}
+				canvas.Fill(gfx.Rect{X: hdr.X, Y: hdr.Y + hdr.Height - 1, Width: hdr.Width, Height: 1}, palette.border)
+				langLabel := strings.ToUpper(strings.TrimSpace(b.Language))
+				if langLabel == "" {
+					langLabel = "CODE"
+				}
+				copyLbl := state.tr("Copy", "复制")
+				copyW := max(float32(38), canvas.TextWidth(copyLbl, 10)+12)
+				copyRect := gfx.Rect{X: hdr.X + hdr.Width - copyW - 6, Y: hdr.Y + 2, Width: copyW, Height: headH - 4}
+				smallLabel(canvas, langLabel, gfx.Rect{X: hdr.X + 10, Y: hdr.Y, Width: max(20, copyRect.X-hdr.X-16), Height: hdr.Height}, palette.muted, 10)
+				if copyRect.Y >= body.Y+2 && copyRect.Y+copyRect.Height <= body.Y+body.Height-2 {
+					cbg := surface.card
+					if canvas.Hovered() == copyBtnID {
+						cbg = palette.hover
+					}
+					canvas.RoundedBorder(copyRect, 4, 1, palette.border, cbg)
+					canvas.LabelCenter(copyLbl, copyRect, gfx.TextStyle{Size: 10, Color: palette.text})
+					if hitButton(canvas, copyBtnID, copyRect, state.tr("Copy code block", "复制代码块")) {
+						_ = app.SetClipboardText(b.Text)
+						state.recordClipboardHistory(b.Text)
+						msg := state.tr("Copied code block", "已复制代码块内容")
+						state.notice = msg
+						state.showToast(msg)
+					}
 				}
 				fenceMode := syntax.NormalizeFenceLanguage(b.Language)
 				y := box.Y + headH + 7

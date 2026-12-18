@@ -321,6 +321,9 @@ func (state *model) handleEditorAndDialogBodyKey(event gfx.KeyEvent) gfx.EventRe
 	if result := state.folderWorkspaceKey(event); result.Handled {
 		return result
 	}
+	if res, ok := state.outlinePanelKey(event); ok {
+		return res
+	}
 	if res, ok := state.handleCSVTableKey(event); ok {
 		return res
 	}

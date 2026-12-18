@@ -20,6 +20,7 @@ var (
 	outlineExpandAllID    = tree.ID(page, "outline-expand-all")
 	outlineCollapseAllID  = tree.ID(page, "outline-collapse-all")
 	outlineQueryExtractID = tree.ID(page, "outline-query-extract")
+	outlineQueryPreviewID = tree.ID(page, "outline-query-preview")
 	outlineRowCopyScope   = tree.Sub(page, tree.Name("outline-row-copy"))
 )
 
@@ -139,7 +140,114 @@ func (state *model) outlineFilterKey(event gfx.KeyEvent) (gfx.EventResult, bool)
 		state.requestEditorCommandFocus()
 		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}, true
 	}
+	if event.Key == gfx.KeyUp || event.Key == gfx.KeyDown || event.Key == gfx.KeyEnter {
+		return state.outlinePanelKey(event)
+	}
 	return gfx.EventResult{}, false
+}
+
+func (state *model) outlinePanelKey(event gfx.KeyEvent) (gfx.EventResult, bool) {
+	if !state.outlineVisible || state.activeDock() != "outline" || len(state.outlineFlat) == 0 {
+		return gfx.EventResult{}, false
+	}
+	isOutlineTarget := event.Target == outlinePanelID || event.Target == outlineFilterID || event.Target.Scope() == outlineRowScope
+	if !isOutlineTarget {
+		return gfx.EventResult{}, false
+	}
+	if event.Target == outlineFilterID && (event.Key == gfx.KeyLeft || event.Key == gfx.KeyRight) {
+		return gfx.EventResult{}, false
+	}
+	switch event.Key {
+	case gfx.KeyUp, gfx.KeyDown, gfx.KeyLeft, gfx.KeyRight, gfx.KeyEnter:
+		if event.Release {
+			return gfx.EventResult{Handled: true}, true
+		}
+	default:
+		return gfx.EventResult{}, false
+	}
+	selIdx := -1
+	for i, fn := range state.outlineFlat {
+		if fn.Node.Path == state.outlineSelectedPath && state.outlineSelectedPath != "" {
+			selIdx = i
+			break
+		}
+	}
+	switch event.Key {
+	case gfx.KeyUp, gfx.KeyDown:
+		if selIdx < 0 {
+			selIdx = 0
+		} else if event.Key == gfx.KeyDown {
+			selIdx = min(len(state.outlineFlat)-1, selIdx+1)
+		} else {
+			selIdx = max(0, selIdx-1)
+		}
+		item := state.outlineFlat[selIdx]
+		state.outlineSelectedPath = item.Node.Path
+		state.outlineSelectedLine = item.Node.Line
+		if selIdx < state.outlineOffset {
+			state.outlineOffset = selIdx
+		} else if state.outlinePageRows > 0 && selIdx >= state.outlineOffset+state.outlinePageRows {
+			state.outlineOffset = selIdx - state.outlinePageRows + 1
+		}
+		return gfx.EventResult{Handled: true, Repaint: true}, true
+	case gfx.KeyRight:
+		if selIdx >= 0 && state.outlineFlat[selIdx].HasChildren && !state.outlineFlat[selIdx].Expanded {
+			if state.outlineExpanded == nil {
+				state.outlineExpanded = make(map[string]bool)
+			}
+			state.outlineExpanded[state.outlineFlat[selIdx].Node.Path] = true
+			state.outlineExpandedGen++
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		}
+		return gfx.EventResult{Handled: true}, true
+	case gfx.KeyLeft:
+		if selIdx >= 0 && state.outlineFlat[selIdx].HasChildren && state.outlineFlat[selIdx].Expanded {
+			if state.outlineExpanded == nil {
+				state.outlineExpanded = make(map[string]bool)
+			}
+			state.outlineExpanded[state.outlineFlat[selIdx].Node.Path] = false
+			state.outlineExpandedGen++
+			return gfx.EventResult{Handled: true, Repaint: true}, true
+		}
+		return gfx.EventResult{Handled: true}, true
+	case gfx.KeyEnter:
+		if selIdx < 0 {
+			selIdx = 0
+		}
+		item := state.outlineFlat[selIdx]
+		doc := state.space.Current()
+		if state.splitEnabled {
+			doc = state.paneDocument(state.activePane)
+		}
+		if doc != nil {
+			state.outlineSelectedPath = item.Node.Path
+			state.outlineSelectedLine = item.Node.Line
+			if lf := doc.LargeFile(); lf != nil {
+				v := state.largeView(doc, state.activePane)
+				v.top = max(1, item.Node.Line)
+				v.fraction = 0
+			} else if doc.Editor != nil {
+				val := state.cachedDocText(doc)
+				off := min(max(0, item.Node.Offset), len(val))
+				doc.Editor.MoveTo(doc.Editor.RuneIndex(off), false)
+				state.codeEditor().Reveal(off)
+			}
+		}
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}, true
+	}
+	return gfx.EventResult{}, false
+}
+
+func outlineCaretHighlightPath(flat []outline.FlatNode, caretLine int) string {
+	best := ""
+	bestLine := -1
+	for _, item := range flat {
+		if item.Node.Line <= caretLine && item.Node.Line >= bestLine {
+			bestLine = item.Node.Line
+			best = item.Node.Path
+		}
+	}
+	return best
 }
 
 func (state *model) paintOutlinePanel(canvas *gfx.Canvas, bounds gfx.Rect) {
@@ -284,11 +392,18 @@ func (state *model) paintOutlinePanel(canvas *gfx.Canvas, bounds gfx.Rect) {
 				state.invalidator.Invalidate()
 			}
 			previewLines := strings.Split(strings.TrimRight(qRes.Formatted, "\n"), "\n")
+			state.outlineQueryTotal = len(previewLines)
+			state.outlineQueryVisible = 5
+			state.outlineQueryScroll = min(max(0, state.outlineQueryScroll), max(0, len(previewLines)-state.outlineQueryVisible))
+			previewRect := gfx.Rect{X: qBox.X + 4, Y: qBox.Y + 32, Width: qBox.Width - 8, Height: max(16, qBox.Height-36)}
+			canvas.HitWithOptions(outlineQueryPreviewID, previewRect, state.tr("JSONPath query preview", "路径查询结果预览"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
+			canvas.Clip(previewRect)
 			py := qBox.Y + 34
-			for i := 0; i < len(previewLines) && i < 5; i++ {
+			for i := 0; i < state.outlineQueryVisible && state.outlineQueryScroll+i < len(previewLines); i++ {
 				lr := gfx.Rect{X: qBox.X + 9, Y: py + float32(i)*15.5, Width: qBox.Width - 18, Height: 15}
-				canvas.Label(canvas.FitLine(previewLines[i], 10.5, gfx.WeightRegular, lr.Width), lr, gfx.TextStyle{Size: 10.5, Color: palette.text, Mono: true})
+				canvas.Label(canvas.FitLine(previewLines[state.outlineQueryScroll+i], 10.5, gfx.WeightRegular, lr.Width), lr, gfx.TextStyle{Size: 10.5, Color: palette.text, Mono: true})
 			}
+			canvas.Unclip()
 		}
 		treeTop += qH + 6
 	}
@@ -341,16 +456,27 @@ func (state *model) paintOutlinePanel(canvas *gfx.Canvas, bounds gfx.Rect) {
 	toggleCur := false
 	copiedRowPath := ""
 
+	caretOutlinePath := ""
+	if doc != nil && doc.LargeFile() == nil && doc.Editor != nil && len(state.outlineFlat) > 0 {
+		caretLine, _ := doc.Position()
+		caretOutlinePath = outlineCaretHighlightPath(state.outlineFlat, caretLine)
+	}
 	for pos := state.outlineOffset; pos < len(state.outlineFlat) && pos-state.outlineOffset < state.outlinePageRows; pos++ {
 		item := state.outlineFlat[pos]
 		row := gfx.Rect{X: 4, Y: rowArea.Y + float32(pos-state.outlineOffset)*23, Width: rowArea.Width - 7, Height: 23}
 		rowID := outlineRowScope.At(pos & functionRowIndexMask)
 		copyRowID := outlineRowCopyScope.At(pos & functionRowIndexMask)
 		selected := item.Node.Path == state.outlineSelectedPath && state.outlineSelectedPath != ""
+		followActive := !selected && caretOutlinePath != "" && item.Node.Path == caretOutlinePath
 		rowHovered := canvas.Hovered() == rowID || canvas.Hovered() == copyRowID
 		if selected {
 			canvas.Rounded(row, 5, palette.selectedRow)
 			canvas.Rounded(gfx.Rect{X: row.X + 2, Y: row.Y + 4, Width: 2, Height: row.Height - 8}, 1, palette.accent)
+		} else if followActive {
+			tint := palette.accent
+			tint.Alpha = 0.12
+			canvas.Rounded(row, 5, tint)
+			canvas.Rounded(gfx.Rect{X: row.X + 2, Y: row.Y + 6, Width: 2, Height: row.Height - 12}, 1, palette.accent)
 		} else if rowHovered {
 			canvas.Rounded(row, 5, palette.hover)
 		}

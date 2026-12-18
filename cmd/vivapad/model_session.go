@@ -359,7 +359,7 @@ func (state *model) buildSessionCloseState() (session.State, session.DraftState)
 		}
 	}
 	if state.closingSplit {
-		stored.View = session.ViewState{Split: true, ActivePane: state.closingActivePane, Divider: state.closingDivider}
+		stored.View = session.ViewState{Split: true, Horizontal: state.closingSplitHorizontal, ActivePane: state.closingActivePane, Divider: state.closingDivider}
 		if doc := state.closingPaneDocs[0]; doc != nil {
 			stored.View.Left = doc.Path
 		}

@@ -131,6 +131,9 @@ type modelSearchReplaceState struct {
 	liveSearchDoc                 *document.Document
 	liveSearchMark                text.Span
 	markdownPreviewOpen           bool
+	markdownSplitRatio            float32
+	markdownSplitBounds           gfx.Rect
+	markdownSplitDragging         bool
 	markdownSync                  markdownPreviewSyncState
 	incrementOpen                 bool
 	incrementMatchCase            bool
@@ -217,6 +220,7 @@ type modelMenuOverlayState struct {
 	pendingMenuFocus      gfx.ID
 	editorContext         editorContextMenu
 	tabContext            tabContextMenu
+	folderContext         folderContextMenu
 	statusPopup           statusPopup
 	fileMenuOffset        int
 	fileMenuVisible       int
@@ -335,6 +339,9 @@ type modelTabDockState struct {
 	outlineSelectedLine        int
 	outlineOffset              int
 	outlinePageRows            int
+	outlineQueryScroll         int
+	outlineQueryVisible        int
+	outlineQueryTotal          int
 	outlineCacheDoc            *document.Document
 	outlineCacheLen            int
 	outlineCacheHash           uint64
@@ -349,6 +356,7 @@ type modelTabDockState struct {
 	paneTabOffset              [2]int
 	paneTabVisible             [2]int
 	paneTabIndex               [2]int
+	paneTabBounds              [2]gfx.Rect
 	paneTabAnchor              [2]*document.Document
 	paneTabScratch             [2][]*document.Document
 	splitEnabled               bool
@@ -407,6 +415,7 @@ type modelTabDockState struct {
 	closingTabSettings         map[*document.Document]sessionTabSettings
 	closingPaneDocs            [2]*document.Document
 	closingSplit               bool
+	closingSplitHorizontal     bool
 	closingActivePane          int
 	openFolderFn               func(string) error
 	activeKeymapPreset         string

@@ -135,7 +135,7 @@ func (state *model) handleCloseRequest(allow func()) {
 	state.closingDocs = append(state.closingDocs[:0], state.space.Documents...)
 	state.closingTabSettings = nil
 	state.closingActive = state.space.Current()
-	state.closingPaneDocs, state.closingSplit = state.paneDocs, state.splitEnabled
+	state.closingPaneDocs, state.closingSplit, state.closingSplitHorizontal = state.paneDocs, state.splitEnabled, state.splitHorizontal
 	state.closingActivePane, state.closingDivider = state.activePane, state.splitRatio
 	state.closingOwners = make(map[*document.Document]int, len(state.paneOwner))
 	for doc, pane := range state.paneOwner {

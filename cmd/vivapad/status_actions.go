@@ -3,6 +3,7 @@ package main
 import (
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/vivaui/viva/app"
@@ -14,6 +15,8 @@ import (
 
 var (
 	statusGoToID           = tree.ID(page, "status-go-to")
+	statusIndentID         = tree.ID(page, "status-indent")
+	statusZoomID           = tree.ID(page, "status-zoom")
 	statusEncodingID       = tree.ID(page, "status-encoding")
 	statusEOLID            = tree.ID(page, "status-eol")
 	statusLanguageID       = tree.ID(page, "status-language")
@@ -39,6 +42,33 @@ type statusPopup struct {
 
 var quickEncodings = []string{"UTF-8", "UTF-8 BOM", "UTF-16 LE", "UTF-16 BE", "GB18030", "Windows-1252"}
 
+var quickIndentChoices = []string{
+	"Indent: Spaces",
+	"Indent: Tabs",
+	"Indent: Language Default",
+	"Tab Width: 2",
+	"Tab Width: 4",
+	"Tab Width: 8",
+	"TAB to Space",
+	"Space to TAB (Leading)",
+}
+
+func (state *model) statusIndentLabel(doc *document.Document) string {
+	useTabs := state.indentMode == "tabs"
+	if state.indentMode == "language" && doc != nil {
+		lang := state.languageFor(doc)
+		useTabs = lang == ".go" || lang == ".makefile" || strings.EqualFold(doc.Name, "Makefile")
+	}
+	width := state.tabWidth
+	if width <= 0 {
+		width = 4
+	}
+	if useTabs {
+		return state.tr("Tabs: ", "制表符: ") + strconv.Itoa(width)
+	}
+	return state.tr("Spaces: ", "空格: ") + strconv.Itoa(width)
+}
+
 var quickLanguages = func() []string {
 	commands := slices.Clone(menuCommands[5])
 	for _, language := range languageCommands {
@@ -53,6 +83,8 @@ func (popup statusPopup) choices() ([]string, string) {
 	switch popup.kind {
 	case statusEOLID:
 		return eolCommands[:], "Line endings"
+	case statusIndentID:
+		return quickIndentChoices, "Indentation"
 	case statusEncodingID:
 		return quickEncodings, "Encodings"
 	case statusLanguageID:
@@ -213,6 +245,10 @@ func (state *model) paintStatusAction(canvas *gfx.Canvas, id gfx.ID, bounds gfx.
 		switch id {
 		case statusGoToID:
 			hint = state.preferenceText("Go to Line")
+		case statusIndentID:
+			hint = state.tr("Change indentation & tab width", "切换缩进方式与宽度")
+		case statusZoomID:
+			hint = state.tr("Click to reset zoom (100%)", "点击恢复默认缩放 (100%)")
 		case statusEOLID:
 			hint = state.preferenceText("Change line endings")
 		case statusEncodingID:
@@ -285,6 +321,11 @@ func (state *model) useStatusAction(canvas *gfx.Canvas, id gfx.ID, bounds gfx.Re
 	if id == statusLargeEditID {
 		state.statusPopup = statusPopup{}
 		state.command(enableLargeEditCommand)
+		return
+	}
+	if id == statusZoomID {
+		state.statusPopup = statusPopup{}
+		state.command("Restore Default Zoom")
 		return
 	}
 	if id == statusGoToID {

@@ -221,18 +221,52 @@ func (state *model) paintSplitTabs(canvas *gfx.Canvas, width, origin float32) {
 	state.paintPaneTabs(canvas, 1, gfx.Rect{X: startX + position + 8, Y: y, Width: rightWidth, Height: stripH})
 }
 
+var (
+	leftTabNewID     = tree.ID(page, "left-tab-new")
+	rightTabNewID    = tree.ID(page, "right-tab-new")
+	leftTabPickerID  = tree.ID(page, "left-tab-picker")
+	rightTabPickerID = tree.ID(page, "right-tab-picker")
+)
+
+func (state *model) tabTooltipText(doc *document.Document) string {
+	if doc == nil {
+		return ""
+	}
+	tip := doc.Path
+	if tip == "" {
+		tip = state.localizedUntitledName(doc)
+	}
+	var tags []string
+	if state.isReadOnly(doc) {
+		tags = append(tags, state.tr("Read-Only", "只读"))
+	}
+	if doc.LargeFile() != nil {
+		tags = append(tags, state.tr("Large File", "大文件"))
+	}
+	if state.monitors[doc] != nil {
+		tags = append(tags, state.tr("Live Tail", "实时跟随"))
+	}
+	if len(tags) > 0 {
+		tip += "  [" + strings.Join(tags, " · ") + "]"
+	}
+	return tip
+}
+
 func (state *model) paintPaneTabs(canvas *gfx.Canvas, pane int, bounds gfx.Rect) {
 	palette := state.palette()
+	state.paneTabBounds[pane] = bounds
 	canvas.Fill(bounds, palette.tabs)
 	canvas.Fill(gfx.Rect{X: bounds.X, Y: bounds.Y + bounds.Height - 1, Width: bounds.Width, Height: 1}, palette.chromeLine)
 	paneID := leftPaneID
 	tabScope, closeScope := leftTabScope, leftCloseScope
 	backID, nextID := leftTabsBackID, leftTabsNextID
 	pinScope := leftPinScope
+	newBtnID, pickerBtnID := leftTabNewID, leftTabPickerID
 	if pane == 1 {
 		paneID, tabScope, closeScope = rightPaneID, rightTabScope, rightCloseScope
 		backID, nextID = rightTabsBackID, rightTabsNextID
 		pinScope = rightPinScope
+		newBtnID, pickerBtnID = rightTabNewID, rightTabPickerID
 	}
 	canvas.HitWithOptions(paneID, bounds, state.preferenceText("Activate editor view"), gfx.HitOptions{Role: gfx.RoleGroup})
 	if state.tabsInTitlebar() && state.customTitlebar {
@@ -242,12 +276,12 @@ func (state *model) paintPaneTabs(canvas *gfx.Canvas, pane int, bounds gfx.Rect)
 		state.activatePane(pane)
 	}
 	docs := state.paneTabs(pane)
-	tabWidth := min(float32(157), max(90, bounds.Width-16))
-	visible := max(1, int((bounds.Width-10)/(tabWidth+4)))
+	tabWidth := min(float32(157), max(90, bounds.Width-42))
+	visible := max(1, int((bounds.Width-36)/(tabWidth+4)))
 	overflow := len(docs) > visible
 	if overflow {
-		tabWidth = min(157, max(90, bounds.Width-68))
-		visible = max(1, int((bounds.Width-58)/(tabWidth+4)))
+		tabWidth = min(157, max(82, bounds.Width-114))
+		visible = max(1, int((bounds.Width-104)/(tabWidth+4)))
 	}
 	selected := state.paneDocument(pane)
 	selectedIndex := 0
@@ -297,8 +331,12 @@ func (state *model) paintPaneTabs(canvas *gfx.Canvas, pane int, bounds gfx.Rect)
 		showCloseIcon := !showDirtyDot && (tabSelected || tabHovered || focused == closeID)
 		nextSelected := local+1 < len(docs) && docs[local+1] == selected
 		showSeparator := !tabHovered && local+1 < len(docs) && local-state.paneTabOffset[pane]+1 < visible && !nextSelected
+		tip := state.tabTooltipText(doc)
 		state.paintTabFace(canvas, doc, rect, id, pinID, closeID, label, tabSelected, showPin, showDirtyDot || showCloseIcon, showSeparator)
-		canvas.HitWithOptions(id, rect, label, gfx.HitOptions{Role: gfx.RoleTab, Selected: tabSelected})
+		canvas.HitWithOptions(id, rect, label, gfx.HitOptions{Role: gfx.RoleTab, Selected: tabSelected, Hint: tip})
+		if tip != "" {
+			canvas.HoverHint(page, rect, tip, id)
+		}
 		if canvas.Clicked(id) {
 			chosen = global
 		}
@@ -353,8 +391,31 @@ func (state *model) paintPaneTabs(canvas *gfx.Canvas, pane int, bounds gfx.Rect)
 	}
 	if overflow {
 		btnY := bounds.Y + (bounds.Height-22)/2
+		newBtn := gfx.Rect{X: bounds.X + bounds.Width - 95, Y: btnY, Width: 20, Height: 22}
+		picker := gfx.Rect{X: bounds.X + bounds.Width - 73, Y: btnY, Width: 22, Height: 22}
 		left := gfx.Rect{X: bounds.X + bounds.Width - 49, Y: btnY, Width: 22, Height: 22}
 		right := gfx.Rect{X: bounds.X + bounds.Width - 25, Y: btnY, Width: 22, Height: 22}
+		if canvas.Hovered() == newBtnID {
+			canvas.Rounded(newBtn, 5, palette.toolbarHover)
+		}
+		canvas.LabelCenter("+", newBtn, gfx.TextStyle{Size: 13, Weight: gfx.WeightSemibold, Color: palette.muted})
+		if hitButton(canvas, newBtnID, newBtn, state.tr("New tab in pane", "在此分屏新建标签")) {
+			state.activatePane(pane)
+			doc := state.space.NewDocument()
+			state.paneOwner[doc] = pane
+			state.paneDocs[pane] = doc
+			state.showInActivePane(doc)
+			state.focusEditorOnTabClick(canvas)
+		}
+		if canvas.Hovered() == pickerBtnID {
+			canvas.Rounded(picker, 5, palette.toolbarHover)
+		}
+		canvas.Border(picker, 1, palette.border, palette.toolbar)
+		canvas.DrawIcon(downIcon, controlIconBounds(picker), palette.text)
+		if hitButton(canvas, pickerBtnID, picker, state.tr("List all open tabs", "展开全部标签页列表")) {
+			state.activatePane(pane)
+			state.openTabOverflowPicker()
+		}
 		canvas.Border(left, 1, palette.border, palette.toolbar)
 		canvas.Border(right, 1, palette.border, palette.toolbar)
 		canvas.DrawIcon(leftIcon, controlIconBounds(left), palette.text)
@@ -364,6 +425,25 @@ func (state *model) paintPaneTabs(canvas *gfx.Canvas, pane int, bounds gfx.Rect)
 		}
 		if hitButton(canvas, nextID, right, state.preferenceText("Next view tabs")) {
 			state.paneTabOffset[pane] = min(len(docs)-visible, state.paneTabOffset[pane]+1)
+		}
+	} else {
+		shownCount := min(visible, len(docs)-state.paneTabOffset[pane])
+		plusX := bounds.X + 7 + float32(shownCount)*(tabWidth+4) + 2
+		if plusX+22 <= bounds.X+bounds.Width-4 {
+			btnY := bounds.Y + (bounds.Height-22)/2
+			newBtn := gfx.Rect{X: plusX, Y: btnY, Width: 22, Height: 22}
+			if canvas.Hovered() == newBtnID {
+				canvas.Rounded(newBtn, 5, palette.toolbarHover)
+			}
+			canvas.LabelCenter("+", newBtn, gfx.TextStyle{Size: 13.5, Weight: gfx.WeightSemibold, Color: palette.muted})
+			if hitButton(canvas, newBtnID, newBtn, state.tr("New tab in pane", "在此分屏新建标签")) {
+				state.activatePane(pane)
+				doc := state.space.NewDocument()
+				state.paneOwner[doc] = pane
+				state.paneDocs[pane] = doc
+				state.showInActivePane(doc)
+				state.focusEditorOnTabClick(canvas)
+			}
 		}
 	}
 }

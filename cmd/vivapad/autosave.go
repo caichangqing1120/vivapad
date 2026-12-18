@@ -19,7 +19,10 @@ type autoSaveState struct {
 	wakeAt     time.Time
 }
 
-var autoSaveModeScope = tree.Sub(page, tree.Name("preferences-auto-save"))
+var (
+	autoSaveModeScope  = tree.Sub(page, tree.Name("preferences-auto-save"))
+	autoSaveDelayScope = tree.Sub(page, tree.Name("preferences-auto-save-delay"))
+)
 
 func (a *autoSaveState) normalizedMode() string {
 	switch a.mode {
@@ -133,7 +136,7 @@ func (state *model) paintAutoSavePreferenceRow(canvas *gfx.Canvas, row gfx.Rect)
 	modes := []string{"off", "afterDelay", "onFocusChange"}
 	labels := []string{
 		state.tr("Off", "关闭"),
-		state.tr("After Delay", "延迟 1.5s"),
+		state.tr("After Delay", "延迟保存"),
 		state.tr("On Blur", "失焦保存"),
 	}
 	selected := slices.Index(modes, state.autoSave.normalizedMode())
@@ -141,6 +144,23 @@ func (state *model) paintAutoSavePreferenceRow(canvas *gfx.Canvas, row gfx.Rect)
 		state.autoSave.mode = modes[index]
 		if state.autoSave.mode == "afterDelay" && state.autoSave.delayMs == 0 {
 			state.autoSave.delayMs = defaultAutoSaveDelayMs
+		}
+		state.saveGeneralPreferences()
+	}
+}
+
+func (state *model) paintAutoSaveDelayRow(canvas *gfx.Canvas, row gfx.Rect) {
+	delays := []int{500, 1500, 3000, 5000}
+	labels := []string{"0.5s", "1.5s", "3s", "5s"}
+	cur := state.autoSave.delayMs
+	if cur == 0 {
+		cur = defaultAutoSaveDelayMs
+	}
+	selected := slices.Index(delays, cur)
+	if index := state.settingsSegments(canvas, row, state.tr("Auto Save delay", "自动保存延迟"), autoSaveDelayScope, labels, labels, selected); index >= 0 {
+		state.autoSave.delayMs = delays[index]
+		if state.autoSave.normalizedMode() == "off" {
+			state.autoSave.mode = "afterDelay"
 		}
 		state.saveGeneralPreferences()
 	}

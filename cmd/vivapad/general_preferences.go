@@ -160,21 +160,20 @@ func (state *model) paintGeneralPreferences(canvas *gfx.Canvas, body gfx.Rect, h
 			state.paintWindowsShellIntegrationRow(canvas, card.row(canvas, h1*3+hSub, hSub))
 		}
 		body.Y += cardH + cardGap
-		headingH2 := state.settingsSectionHeading(canvas, body, state.tr("Shortcuts & Configuration", "快捷入口与配置"))
+		headingH2 := state.settingsSectionHeading(canvas, body, state.tr("Configuration & Reset", "配置与恢复"))
 		body.Y += headingH2
 
 		surface := state.settingsColors()
 		tileGap := float32(10)
-		tileW := (body.Width - tileGap*2) / 3
+		tileW := (body.Width - tileGap) / 2
 		tileH := min(float32(124), max(96, body.Height-cardH-cardGap-headingH2-28))
-		actions := [3]struct {
+		actions := [2]struct {
 			id       gfx.ID
 			icon     gfx.Icon
 			title    string
 			subtitle string
 			danger   bool
 		}{
-			{openShortcutMapperPrefID, keyboardIcon, state.tr("Shortcut Mapper", "快捷键管理"), state.tr("Edit keybindings", "查看并自定义快捷键"), false},
 			{openConfigFolderID, folderIcon, state.tr("Config Folder", "打开配置目录"), state.tr("Local JSON configs", "浏览本地配置文件"), false},
 			{resetPreferencesID, historyIcon, state.tr("Reset Defaults", "恢复默认设置"), state.tr("Keep docs & keys", "重置偏好并保留文档"), true},
 		}
@@ -204,10 +203,6 @@ func (state *model) paintGeneralPreferences(canvas *gfx.Canvas, body gfx.Rect, h
 			state.interfaceLabel(canvas, act.subtitle, gfx.Rect{X: tile.X + 14, Y: tile.Y + 74, Width: tile.Width - 28, Height: 16}, palette.muted, 10.5)
 			if hitButton(canvas, act.id, tile, act.title) {
 				switch act.id {
-				case openShortcutMapperPrefID:
-					state.closePreferences()
-					state.openShortcutMapper()
-					return
 				case openConfigFolderID:
 					state.openConfigFolder()
 				case resetPreferencesID:
@@ -218,17 +213,17 @@ func (state *model) paintGeneralPreferences(canvas *gfx.Canvas, body gfx.Rect, h
 		return
 	}
 	showWinShell := shellIntegrationEnabledFn()
-	totalRows := float32(6)
+	totalRows := float32(5)
 	if showWinShell {
-		totalRows = 7
+		totalRows = 6
 	}
 	height = min(height, max(24, (body.Height-settingsCardGap)/totalRows))
 	card := state.settingsCard(canvas, body, height*3)
 	paintInterfaceRows(card, height)
 	body.Y += height*3 + settingsCardGap
-	actionRows := float32(3)
+	actionRows := float32(2)
 	if showWinShell {
-		actionRows = 4
+		actionRows = 3
 	}
 	card = state.settingsCard(canvas, body, height*actionRows)
 	rowTop := float32(0)
@@ -236,26 +231,28 @@ func (state *model) paintGeneralPreferences(canvas *gfx.Canvas, body gfx.Rect, h
 		state.paintWindowsShellIntegrationRow(canvas, card.row(canvas, rowTop, height))
 		rowTop += height
 	}
-	if state.settingsAction(canvas, card.row(canvas, rowTop, height), state.tr("Keyboard shortcuts", "快捷键"), openShortcutMapperPrefID, state.tr("Shortcut Mapper", "快捷键管理")) {
-		state.closePreferences()
-		state.openShortcutMapper()
-		return
-	}
-	if state.settingsAction(canvas, card.row(canvas, rowTop+height, height), state.tr("Configuration", "配置文件"), openConfigFolderID, state.tr("Open Config Folder", "打开配置目录")) {
+	if state.settingsAction(canvas, card.row(canvas, rowTop, height), state.tr("Configuration", "配置文件"), openConfigFolderID, state.tr("Open Config Folder", "打开配置目录")) {
 		state.openConfigFolder()
 	}
-	if state.settingsAction(canvas, card.row(canvas, rowTop+height*2, height), state.tr("Default preferences", "默认设置"), resetPreferencesID, state.tr("Reset Defaults", "恢复默认设置")) {
+	if state.settingsAction(canvas, card.row(canvas, rowTop+height, height), state.tr("Default preferences", "默认设置"), resetPreferencesID, state.tr("Reset Defaults", "恢复默认设置")) {
 		state.resetPreferencesPending = true
 	}
 }
 
 func (state *model) paintSessionPreferences(canvas *gfx.Canvas, body gfx.Rect, height float32) {
 	spacious := body.Height >= 380 && body.Width >= 460
-	if spacious {
-		height = min(float32(43), (body.Height-44-settingsCardGap)/7)
-		body.Y += state.settingsSectionHeading(canvas, body, state.tr("Workspace & Draft Recovery", "工作区与草稿恢复"))
+	showDelay := spacious || state.autoSave.normalizedMode() == "afterDelay"
+	firstRows := float32(4)
+	if showDelay {
+		firstRows = 5
 	}
-	card := state.settingsCard(canvas, body, height*4)
+	if spacious {
+		height = min(float32(41), (body.Height-44-settingsCardGap)/(firstRows+3))
+		body.Y += state.settingsSectionHeading(canvas, body, state.tr("Workspace & Draft Recovery", "工作区与草稿恢复"))
+	} else {
+		height = min(height, max(24, (body.Height-settingsCardGap)/(firstRows+3)))
+	}
+	card := state.settingsCard(canvas, body, height*firstRows)
 	parentLabel := state.tr("Restore previous session", "恢复上次会话")
 	if state.paintPreferenceToggleState(canvas, restorePreviousSessionID, card.row(canvas, 0, height), parentLabel, parentLabel, state.restorePreviousSession, true) {
 		state.restorePreviousSession = !state.restorePreviousSession
@@ -282,7 +279,10 @@ func (state *model) paintSessionPreferences(canvas *gfx.Canvas, body gfx.Rect, h
 		state.saveGeneralPreferences()
 	}
 	state.paintAutoSavePreferenceRow(canvas, card.row(canvas, height*3, height))
-	body.Y += height*4 + settingsCardGap
+	if showDelay {
+		state.paintAutoSaveDelayRow(canvas, card.row(canvas, height*4, height))
+	}
+	body.Y += height*firstRows + settingsCardGap
 	if spacious {
 		body.Y += state.settingsSectionHeading(canvas, body, state.tr("Privileged Save", "提权保存"))
 	}

@@ -17,6 +17,19 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 	if state.hexView != nil {
 		return state.hexPointer(event)
 	}
+	if ui := state.snippetsUI; ui != nil && ui.open && ui.creating &&
+		(event.Target == snippetsBodyID || event.Target == snippetsBodyScrollID || event.Target == snippetsBodyHorizID) {
+		res := ui.bodyEditor.Pointer(event)
+		if event.Kind == gfx.PointerDown && event.Target == snippetsBodyID {
+			if offset, ok := ui.bodyEditor.OffsetAt(gfx.Point{X: event.X, Y: event.Y}); ok {
+				ui.newBody.MoveTo(ui.newBody.RuneIndex(offset), event.Modifiers&gfx.ModifierShift != 0)
+			}
+			res.Focus = snippetsBodyID
+			res.Repaint = true
+		}
+		res.Handled = true
+		return res
+	}
 	if state.m5 != nil || state.batchConvert != nil || state.nppImport != nil || state.commandPalette != nil {
 		return gfx.EventResult{}
 	}
@@ -47,6 +60,11 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 		!state.editorCommandFocusBlocked() && state.statusPopup.kind.IsZero() {
 		if doc, pane, ok := state.tabByHitTarget(event.Target); ok {
 			return state.openTabContextMenu(event, doc, pane)
+		}
+		if state.folderVisible && state.activeDock() == "workspace" {
+			if hit, ok := state.folderHitForTarget(event.Target); ok {
+				return state.openFolderContextMenu(event, hit)
+			}
 		}
 	}
 	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary &&
@@ -148,6 +166,21 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 		state.persistLayoutSizes()
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
+	if state.markdownSplitDragging {
+		if event.Kind == gfx.PointerMove && state.markdownSplitBounds.Width > 0 {
+			ratio := (event.X - state.markdownSplitBounds.X) / state.markdownSplitBounds.Width
+			state.markdownSplitRatio = min(0.75, max(0.25, ratio))
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+		if event.Kind == gfx.PointerUp {
+			state.markdownSplitDragging = false
+			return gfx.EventResult{Handled: true}
+		}
+	}
+	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary && event.Target == markdownSplitterID {
+		state.markdownSplitDragging = true
+		return gfx.EventResult{Handled: true}
+	}
 	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary && event.Target == resultsSplitterID {
 		state.resultResizing = true
 		state.resultResizeStartY = event.Y
@@ -172,6 +205,20 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 					state.moveTabToNewWindow(doc)
 				} else if splitZone > 0 {
 					state.dropDraggedTabToSplit(doc, splitZone)
+				} else if state.splitEnabled && pane >= 0 && pointInMenuRect(gfx.Point{X: event.X, Y: event.Y}, state.paneTabBounds[1-pane]) {
+					other := 1 - pane
+					state.paneOwner[doc] = other
+					state.paneDocs[other] = doc
+					state.activePane = other
+					if idx := state.documentIndex(doc); idx >= 0 {
+						state.space.Select(idx)
+					}
+					if state.paneDocs[pane] == doc {
+						if remaining := state.paneTabs(pane); len(remaining) > 0 {
+							state.paneDocs[pane] = remaining[0]
+						}
+					}
+					state.paneTabScratch = [2][]*document.Document{}
 				} else {
 					state.reorderDraggedTab(doc, pane, target)
 				}

@@ -449,7 +449,7 @@ func TestWindowsTwoLayerSchemeAAndSchemeBHeadlessE2E(t *testing.T) {
 
 		// Layer 2 [36, 74): full left-hand toolbar + centered command center + right view/theme/settings buttons.
 		for _, id := range []gfx.ID{
-			newID, openID, saveID, undoID, redoID, cutID, copyID, pasteID, searchID,
+			newID, openID, saveID, undoID, redoID, searchID, toolbarCompareID, toolbarPipelineID,
 			toolbarCommandCenterID,
 			toolbarContextModeID, toolbarSidebarID, toolbarSplitID, toolbarWrapID,
 			toolbarThemeID, toolbarSettingsID,

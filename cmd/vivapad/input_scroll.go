@@ -192,8 +192,13 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.functionListVisible && state.activeDock() == "functions" && (event.Target == functionPanelID || event.Target.Scope() == functionSymbolScope) {
 		return state.scrollFunctionList(event)
 	}
-	if state.outlineVisible && state.activeDock() == "outline" && (event.Target == outlinePanelID || event.Target.Scope() == outlineRowScope || event.Target.Scope() == outlineToggleScope) {
-		return state.scrollOutlinePanel(event)
+	if state.outlineVisible && state.activeDock() == "outline" {
+		if event.Target == outlineQueryPreviewID {
+			return scrollBoundedOffset(&state.outlineQueryScroll, state.outlineQueryTotal, max(1, state.outlineQueryVisible), 2, 15.5, event)
+		}
+		if event.Target == outlinePanelID || event.Target.Scope() == outlineRowScope || event.Target.Scope() == outlineToggleScope {
+			return state.scrollOutlinePanel(event)
+		}
 	}
 	if state.archiveExplorer.visible && state.activeDock() == "archive" && (event.Target == archivePanelID || event.Target.Scope() == archiveRowScope || event.Target.Scope() == archiveCheckScope) {
 		return state.scrollArchivePanel(event)
@@ -201,8 +206,13 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 	if state.markdownPreviewOpen && event.Target == markdownPreviewID {
 		return state.scrollMarkdownPreview(event)
 	}
-	if state.snippetsUI != nil && state.snippetsUI.open && (event.Target == snippetsListID || event.Target.Scope() == snippetsRowScope) {
-		return scrollBoundedOffset(&state.snippetsUI.offset, len(state.snippetsUI.filtered), max(1, state.snippetsUI.visible), 1, 44, event)
+	if state.snippetsUI != nil && state.snippetsUI.open {
+		if state.snippetsUI.creating && (event.Target == snippetsBodyID || event.Target == snippetsBodyScrollID || event.Target == snippetsBodyHorizID) {
+			return state.snippetsUI.bodyEditor.Scroll(event)
+		}
+		if event.Target == snippetsListID || event.Target.Scope() == snippetsRowScope {
+			return scrollBoundedOffset(&state.snippetsUI.offset, len(state.snippetsUI.filtered), max(1, state.snippetsUI.visible), 1, 44, event)
+		}
 	}
 	if event.Target == csvInspectorPanelID || event.Target.Scope() == csvInspectorCopyScope {
 		if doc := state.activeCSVTableDoc(); state.isCSVTableActive(doc) {

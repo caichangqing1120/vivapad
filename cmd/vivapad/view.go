@@ -9,6 +9,8 @@ import (
 
 var (
 	toolbarContextModeID = tree.ID(page, "toolbar-context-mode")
+	toolbarCompareID     = tree.ID(page, "toolbar-compare")
+	toolbarPipelineID    = tree.ID(page, "toolbar-pipeline")
 	winAppMenuButtonID   = tree.ID(page, "win-app-menu-button")
 	winAppMenuPanelID    = tree.ID(page, "win-app-menu-panel")
 )
@@ -544,6 +546,7 @@ func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.paintToast(canvas, size, status)
 	state.paintEditorContextMenu(canvas, size)
 	state.paintTabContextMenu(canvas, size)
+	state.paintFolderContextMenu(canvas, size)
 	state.paintSearchAssistOverlay(canvas, size)
 	state.paintPendingFocusSettlements(canvas)
 }
