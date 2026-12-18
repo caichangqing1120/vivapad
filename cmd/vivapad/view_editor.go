@@ -377,7 +377,7 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 			})
 		}
 	}
-	if len(snapshot.GutterMarkers) == 0 && len(state.changeMarginLines(doc)) == 0 {
+	if len(snapshot.GutterMarkers) == 0 {
 		snapshot.MarkerGutter = false
 	}
 	for style, color := range palette.tokenMarks {
@@ -445,7 +445,7 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 	if dec, ok := snapshot.Decorations.(*components.CodeEditorDecorations); ok && dec != nil && dec.GutterWidth > 0 {
 		decorationLane = dec.GutterWidth
 	}
-	state.paintStickyScroll(canvas, editorBounds, pane, doc, value, snapshot.FoldGutter || len(snapshot.FoldMarkers) > 0, decorationLane)
+	state.paintStickyScroll(canvas, editorBounds, pane, doc, value, snapshot.FoldGutter || len(snapshot.FoldMarkers) > 0, snapshot.MarkerGutter || len(snapshot.GutterMarkers) > 0, decorationLane)
 	for _, marker := range snapshot.FoldMarkers {
 		if !canvas.Clicked(marker.ID) && !canvas.Clicked(marker.PlaceholderID) {
 			continue

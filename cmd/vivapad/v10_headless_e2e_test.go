@@ -260,6 +260,12 @@ func TestV10HeadlessEndToEndAndVisualAudit(t *testing.T) {
 
 		// Click Extract Highlighted Lines on Large File!
 		clickID(t, driver, tokenMarkerExtractScope.At(0))
+		extractDeadline := time.Now().Add(3 * time.Second)
+		for state.largeExtract != nil && time.Now().Before(extractDeadline) {
+			state.consumeLargeExtract()
+			_ = driver.Pump()
+			time.Sleep(2 * time.Millisecond)
+		}
 		extractedDoc := state.space.Current()
 		if extractedDoc == doc || !strings.Contains(extractedDoc.Editor.String(), "trace_99") || strings.Contains(extractedDoc.Editor.String(), "healthy heartbeat") {
 			t.Fatalf("unexpected extracted lines tab content:\n%s", extractedDoc.Editor.String())

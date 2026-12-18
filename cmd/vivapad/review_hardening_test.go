@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/vivaui/viva/gfx"
+	"github.com/vivaui/viva/headless"
 	"github.com/vivaui/viva/text"
 	"vivapad/internal/csvtable"
 	"vivapad/internal/document"
@@ -654,5 +655,50 @@ func TestRound2CodexClaudeFindings(t *testing.T) {
 	}
 	if got := emoDoc.Editor.String(); got != "hix\nloy\n" {
 		t.Fatalf("PERF-05 regression: local grapheme backspace got %q, want %q", got, "hix\nloy\n")
+	}
+}
+
+func TestFirstEditDoesNotShiftEditorGutterLayout(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "clean.go")
+	if err := os.WriteFile(path, []byte("package demo\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state := newStartupModelMode([]string{path}, filepath.Join(dir, "session.json"), false)
+	defer closeBenchModel(state)
+	sess, err := headless.Open(newConfig(state), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+	drv := sess.Driver()
+	if err := drv.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	doc := state.space.Current()
+	ed := state.codeEditorForPane(0)
+	beforeCaret, ok := ed.CaretBounds()
+	if !ok {
+		t.Fatal("expected caret bounds before edit")
+	}
+
+	// First edit populates change history margin bars; because snapshot.Decorations
+	// already reserves its own 9px lane, MarkerGutter must stay false so the text
+	// origin does not jump right by a dead 15px marker lane or trigger a full relayout.
+	doc.Editor.Insert("a")
+	state.invalidator.Invalidate()
+	if err := drv.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if len(state.changeMarginLines(doc)) == 0 {
+		t.Fatal("expected change margin bars after first edit")
+	}
+	afterCaret, ok := ed.CaretBounds()
+	if !ok {
+		t.Fatal("expected caret bounds after edit")
+	}
+	deltaX := afterCaret.X - beforeCaret.X
+	if deltaX <= 0 || deltaX > 14 {
+		t.Fatalf("first edit shifted text origin unexpectedly: before.X=%.2f after.X=%.2f delta=%.2f (expected single-char advance without MarkerGutter jump)", beforeCaret.X, afterCaret.X, deltaX)
 	}
 }
