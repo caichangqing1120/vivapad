@@ -100,6 +100,19 @@ func explorerContextEntries(program string) []entry {
 	}
 }
 
+// directoryContextEntries registers Explorer folder and folder-background context
+// menu entries so a directory can be opened directly as a VivaPad workspace.
+func directoryContextEntries(program string) []entry {
+	return []entry{
+		{Path: `Software\Classes\Directory\shell\VivaPad`, Value: "Open Folder with VivaPad"},
+		{Path: `Software\Classes\Directory\shell\VivaPad`, Name: "Icon", Value: program + ",0"},
+		{Path: `Software\Classes\Directory\shell\VivaPad\command`, Value: `"` + program + `" "%1"`},
+		{Path: `Software\Classes\Directory\Background\shell\VivaPad`, Value: "Open Folder with VivaPad"},
+		{Path: `Software\Classes\Directory\Background\shell\VivaPad`, Name: "Icon", Value: program + ",0"},
+		{Path: `Software\Classes\Directory\Background\shell\VivaPad\command`, Value: `"` + program + `" "%V"`},
+	}
+}
+
 // applicationEntries registers VivaPad under Applications\vivapad.exe so it is
 // discoverable in Windows "Open With" without writing per-extension
 // OpenWithProgids. Writing OpenWithProgids at runtime for extensions backed by
@@ -164,6 +177,10 @@ func unregisterKeyTrees() []string {
 	return []string{
 		`Software\Classes\*\shell\VivaPad\command`,
 		`Software\Classes\*\shell\VivaPad`,
+		`Software\Classes\Directory\Background\shell\VivaPad\command`,
+		`Software\Classes\Directory\Background\shell\VivaPad`,
+		`Software\Classes\Directory\shell\VivaPad\command`,
+		`Software\Classes\Directory\shell\VivaPad`,
 		`Software\Classes\Applications\vivapad.exe\SupportedTypes`,
 		`Software\Classes\Applications\vivapad.exe\shell\open\command`,
 		`Software\Classes\Applications\vivapad.exe\shell\open`,

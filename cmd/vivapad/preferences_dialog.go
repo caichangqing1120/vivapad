@@ -255,8 +255,8 @@ type preferencesCategory struct {
 
 func preferencesCategories() []preferencesCategory {
 	return []preferencesCategory{
-		{preferencesGeneralID, preferencesGeneralPage, settingsIcon, 0, "General", "Language, text size, and startup", "语言、文字大小和启动选项", "general language chinese english ui text size tab numbers updates shortcut mapper config reset explorer shell context menu register unregister 通用 语言 中文 英文 界面 字号 序号 更新 快捷键 配置 重置 资源管理器 右键 菜单 注册 清理"},
-		{preferencesSessionID, preferencesSessionPage, historyIcon, 0, "Session", "Restore session, drafts, and admin cache", "恢复上次会话、草稿与提权保存缓存", "session restore unsaved temp admin cache duration timeout clear 会话 恢复 未保存 临时 提权 缓存 时长"},
+		{preferencesGeneralID, preferencesGeneralPage, settingsIcon, 0, "General", "Language, text size, and startup", "语言、文字大小和启动选项", "general language chinese english ui text size tab numbers updates shortcut mapper config reset explorer shell context menu register unregister global hotkey scratchpad 通用 语言 中文 英文 界面 字号 序号 更新 快捷键 配置 重置 资源管理器 右键 菜单 注册 清理 全局热键 草稿"},
+		{preferencesSessionID, preferencesSessionPage, historyIcon, 0, "Session", "Restore session, drafts, and admin cache", "恢复上次会话、草稿与提权保存缓存", "session restore unsaved temp draft trash archive undo admin cache duration timeout clear 会话 恢复 未保存 临时 草稿箱 归档 撤销 提权 缓存 时长"},
 		{preferencesEditingID, preferencesEditingPage, codeIcon, 0, "Editing", "Tabs, indentation, and brackets", "制表符、缩进和括号", "editing tab width indent spaces tabs auto bracket detect editorconfig rainbow csv 编辑 制表符 缩进 空格 括号 自动检测"},
 		{preferencesViewID, preferencesViewPage, eyeIcon, 0, "View", "Appearance and editor display", "主题和编辑器显示", "view theme light dark monokai font wrap line numbers whitespace eol indent guide zoom header layout compact tabs minimal menu toolbar 视图 外观 主题 深色 浅色 字体 换行 行号 空白 行尾 缩进 缩放 顶栏 布局 紧凑标签 极简菜单 汉堡"},
 		{preferencesSymbolsID, preferencesSymbolsPage, hashIcon, 0, "Symbols", "Non-printing characters", "不可打印字符", "symbols non-printing npc control unicode eol identity abbreviation codepoint 符号 不可打印 控制字符 码位 缩写"},

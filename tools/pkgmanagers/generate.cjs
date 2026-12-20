@@ -308,11 +308,25 @@ Name=VivaPad
 GenericName=Text Editor
 Comment=Fast, lightweight cross-platform native text and log editor
 Exec="\${BIN_DIR}/vivapad" %F
+TryExec=\${BIN_DIR}/vivapad
 Icon=\${ICON_NAME}
 Terminal=false
 Categories=Utility;TextEditor;Development;
-MimeType=text/plain;text/markdown;application/json;application/xml;text/csv;
+MimeType=text/plain;text/markdown;text/x-markdown;application/json;application/x-ndjson;application/xml;text/xml;text/csv;text/tab-separated-values;application/x-yaml;text/yaml;application/toml;text/x-log;text/x-go;text/x-python;text/x-java;text/x-csrc;text/x-chdr;text/x-c++src;text/x-rust;text/html;text/css;text/javascript;application/x-shellscript;application/sql;
+Actions=new-window;new-empty-window;
 StartupWMClass=VivaPad
+
+[Desktop Action new-window]
+Name=Open New Window
+Name[zh_CN]=在新窗口打开
+Exec="\${BIN_DIR}/vivapad" --new-window %F
+Icon=\${ICON_NAME}
+
+[Desktop Action new-empty-window]
+Name=New Empty Window
+Name[zh_CN]=新建空白窗口
+Exec="\${BIN_DIR}/vivapad" --new-window
+Icon=\${ICON_NAME}
 EOF
     if command -v update-desktop-database >/dev/null 2>&1; then
       update-desktop-database "$APPS_DIR" 2>/dev/null || true

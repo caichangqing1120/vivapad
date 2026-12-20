@@ -1569,6 +1569,8 @@ func (state *model) menuSelected(command string) bool {
 		return state.folderVisible
 	case "Document Map":
 		return state.documentMapVisible
+	case logTimelineCommand:
+		return state.logTimelineVisible
 	case "Monitoring (tail -f)":
 		return state.monitors[state.paneDocument(state.activePane)] != nil
 	case "Function List":

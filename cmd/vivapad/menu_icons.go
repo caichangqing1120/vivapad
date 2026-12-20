@@ -246,6 +246,8 @@ func menuCommandIcon(command string) (gfx.Icon, bool) {
 
 	case "Document List", "Document Map", archiveExplorerCommand:
 		return sidebarIcon, true
+	case logTimelineCommand:
+		return historyIcon, true
 	case "Function List", outlinePanelCommand:
 		return codeIcon, true
 	case stickyScrollCommand:

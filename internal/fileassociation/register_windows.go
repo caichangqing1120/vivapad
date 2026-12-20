@@ -53,11 +53,15 @@ func registerAtMode(root registry.Key, prefix, program string, force bool, notif
 		if err != nil {
 			errs = append(errs, err)
 		}
+		dirChanged, err := writeEntriesIfChanged(root, prefix, directoryContextEntries(program))
+		if err != nil {
+			errs = append(errs, err)
+		}
 		appChanged, err := writeEntriesIfChanged(root, prefix, applicationEntries(program))
 		if err != nil {
 			errs = append(errs, err)
 		}
-		changed = changed || ctxChanged || appChanged
+		changed = changed || ctxChanged || dirChanged || appChanged
 		if hasDocumentIcons() {
 			docChanged, err := writeEntriesIfChanged(root, prefix, documentEntries(program))
 			if err != nil {

@@ -20,6 +20,7 @@ var (
 var editorContextCommands = [...]string{
 	"Undo", "Redo", "Cut", "Copy", "Paste", "Delete", "Select All",
 	"Select and Find Next", highlightTokenAutoCommand, "Replace...", "Duplicate Line", formatDocumentCommand, compareClipboardCommand,
+	copyMarkdownSnippetCommand,
 }
 
 type editorContextMenu struct {
@@ -144,6 +145,8 @@ func (state *model) editorContextEnabled(command string, readonly, selected, rec
 		return !readonly && !rectangular && !multiple && state.canFormatDocument(doc)
 	case compareClipboardCommand:
 		return canCompareDocument(doc)
+	case copyMarkdownSnippetCommand:
+		return doc != nil && (doc.LargeFile() != nil || (doc.Editor != nil && doc.Editor.RuneCount() != 0))
 	}
 	return false
 }
@@ -249,6 +252,14 @@ func (state *model) paintEditorContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 				state.query = text.NewEditor(query)
 				state.searchOptions.Regex = false
 			}
+		}
+		if action == copyMarkdownSnippetCommand {
+			if idx := state.documentIndex(context.doc); idx >= 0 {
+				state.space.Select(idx)
+				state.showInActivePane(context.doc)
+			}
+			state.copyMarkdownSnippet()
+			return
 		}
 		state.command(action)
 		if action == "Replace..." {

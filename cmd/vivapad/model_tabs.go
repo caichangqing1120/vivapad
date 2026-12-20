@@ -23,7 +23,9 @@ func (state *model) closeTab(index int) {
 	}
 	forceClose := state.isLiveStreamDoc(closed) && state.isReadOnly(closed)
 	if err := state.space.Close(index, forceClose); errors.Is(err, workspace.ErrDirty) {
-		state.pendingClose = index
+		if !state.autoArchiveDraftClose(index) {
+			state.pendingClose = index
+		}
 	} else if err != nil {
 		state.notice = err.Error()
 	} else if len(state.space.Documents) == 1 && state.space.Documents[0] == closed {
@@ -282,6 +284,7 @@ func (state *model) releaseDocument(doc *document.Document) {
 			}
 		}
 	}
+	state.fireLaunchWaitersForDoc(doc)
 }
 
 func (state *model) clearCloseSnapshot() {

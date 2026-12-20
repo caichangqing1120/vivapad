@@ -7,9 +7,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"unicode/utf8"
 
 	"vivapad/internal/datetime"
+	"vivapad/internal/globalhotkey"
 	"vivapad/internal/printing"
 	"vivapad/internal/privatejson"
 	"vivapad/internal/websearch"
@@ -17,7 +19,7 @@ import (
 
 const (
 	maxSize = 64 << 10
-	version = 12
+	version = 13
 )
 
 type Theme string
@@ -39,38 +41,41 @@ func (theme Theme) Normalized() Theme {
 }
 
 type State struct {
-	Language               string `json:"language,omitempty"`
-	UITextSize             string `json:"ui_text_size,omitempty"`
-	HeaderLayout           string `json:"header_layout,omitempty"`
-	ShowTabNumbers         bool   `json:"show_tab_numbers,omitempty"`
-	RestorePreviousSession bool   `json:"restore_previous_session"`
-	RestoreUnsavedChanges  bool   `json:"restore_unsaved_changes,omitempty"`
-	RestoreTemporaryFiles  bool   `json:"restore_temporary_files,omitempty"`
-	AdminSaveCacheMinutes  int    `json:"admin_save_cache_minutes"`
-	AutoCheckUpdates       bool   `json:"auto_check_updates,omitempty"`
-	AutoUpdate             bool   `json:"auto_update,omitempty"`
-	UpdateChannel          string `json:"update_channel,omitempty"`
-	UpdateSource           string `json:"update_source,omitempty"`
-	Styles                 Styles `json:"styles,omitzero"`
-	Theme                  Theme  `json:"theme,omitempty"`
-	CustomTheme            string `json:"custom_theme,omitempty"`
-	PreferredLightTheme    string `json:"preferred_light_theme,omitempty"`
-	PreferredDarkTheme     string `json:"preferred_dark_theme,omitempty"`
-	FontSize               int    `json:"font_size"`
-	SubFontSize            int    `json:"sub_font_size"`
-	ZoomSync               bool   `json:"zoom_sync,omitempty"`
-	TabWidth               int    `json:"tab_width"`
-	Wrap                   bool   `json:"wrap"`
-	LineNumbers            bool   `json:"line_numbers"`
-	AutoIndent             bool   `json:"auto_indent"`
-	AutoClose              bool   `json:"auto_close"`
-	IndentMode             string `json:"indent_mode"`
-	DateTimeFormat         string `json:"date_time_format,omitempty"`
-	DateTimeReverseOrder   bool   `json:"date_time_reverse_order,omitempty"`
-	ShowWhitespace         bool   `json:"show_whitespace,omitempty"`
-	ShowEOL                bool   `json:"show_eol,omitempty"`
-	ShowIndentGuides       bool   `json:"show_indent_guides,omitempty"`
-	ShowWrapSymbol         bool   `json:"show_wrap_symbol,omitempty"`
+	Language                 string `json:"language,omitempty"`
+	UITextSize               string `json:"ui_text_size,omitempty"`
+	HeaderLayout             string `json:"header_layout,omitempty"`
+	ShowTabNumbers           bool   `json:"show_tab_numbers,omitempty"`
+	RestorePreviousSession   bool   `json:"restore_previous_session"`
+	RestoreUnsavedChanges    bool   `json:"restore_unsaved_changes,omitempty"`
+	RestoreTemporaryFiles    bool   `json:"restore_temporary_files,omitempty"`
+	CloseUnsavedDraftToTrash bool   `json:"close_unsaved_draft_to_trash,omitempty"`
+	GlobalHotkeyEnabled      bool   `json:"global_hotkey_enabled"`
+	GlobalHotkeyShortcut     string `json:"global_hotkey_shortcut,omitempty"`
+	AdminSaveCacheMinutes    int    `json:"admin_save_cache_minutes"`
+	AutoCheckUpdates         bool   `json:"auto_check_updates,omitempty"`
+	AutoUpdate               bool   `json:"auto_update,omitempty"`
+	UpdateChannel            string `json:"update_channel,omitempty"`
+	UpdateSource             string `json:"update_source,omitempty"`
+	Styles                   Styles `json:"styles,omitzero"`
+	Theme                    Theme  `json:"theme,omitempty"`
+	CustomTheme              string `json:"custom_theme,omitempty"`
+	PreferredLightTheme      string `json:"preferred_light_theme,omitempty"`
+	PreferredDarkTheme       string `json:"preferred_dark_theme,omitempty"`
+	FontSize                 int    `json:"font_size"`
+	SubFontSize              int    `json:"sub_font_size"`
+	ZoomSync                 bool   `json:"zoom_sync,omitempty"`
+	TabWidth                 int    `json:"tab_width"`
+	Wrap                     bool   `json:"wrap"`
+	LineNumbers              bool   `json:"line_numbers"`
+	AutoIndent               bool   `json:"auto_indent"`
+	AutoClose                bool   `json:"auto_close"`
+	IndentMode               string `json:"indent_mode"`
+	DateTimeFormat           string `json:"date_time_format,omitempty"`
+	DateTimeReverseOrder     bool   `json:"date_time_reverse_order,omitempty"`
+	ShowWhitespace           bool   `json:"show_whitespace,omitempty"`
+	ShowEOL                  bool   `json:"show_eol,omitempty"`
+	ShowIndentGuides         bool   `json:"show_indent_guides,omitempty"`
+	ShowWrapSymbol           bool   `json:"show_wrap_symbol,omitempty"`
 	// ChangeHistoryView selects how the change history is drawn: "margin"
 	// (default lane), "indicator" (in-text marks only), "both", or "off".
 	ChangeHistoryView     string            `json:"change_history_view,omitempty"`
@@ -92,6 +97,7 @@ type State struct {
 	ResultPanelHeight     int               `json:"result_panel_height,omitempty"`
 	FindHistory           []string          `json:"find_history,omitempty"`
 	ReplaceHistory        []string          `json:"replace_history,omitempty"`
+	PipelineHistory       []string          `json:"pipeline_history,omitempty"`
 	AutoSaveMode          string            `json:"auto_save_mode,omitempty"`
 	AutoSaveDelayMs       int               `json:"auto_save_delay_ms,omitempty"`
 	OnboardingDismissed   bool              `json:"onboarding_dismissed,omitempty"`
@@ -109,6 +115,7 @@ func Default() State {
 	return State{
 		Language: "system", UITextSize: "medium",
 		RestorePreviousSession: true, AdminSaveCacheMinutes: 10,
+		GlobalHotkeyEnabled: true, GlobalHotkeyShortcut: globalhotkey.DefaultShortcut,
 		Theme: ClassicLight, FontSize: 13, SubFontSize: 13, TabWidth: 4,
 		LineNumbers: true, AutoIndent: true, AutoClose: true, IndentMode: "language",
 		DateTimeFormat: datetime.DefaultFormat, ShowIndentGuides: true, ShowControls: true,
@@ -214,6 +221,14 @@ func (state State) validate() error {
 	if err := validateSearchHistory("replace", state.ReplaceHistory); err != nil {
 		return err
 	}
+	if err := validateSearchHistory("pipeline", state.PipelineHistory); err != nil {
+		return err
+	}
+	if strings.TrimSpace(state.GlobalHotkeyShortcut) != "" {
+		if _, err := globalhotkey.Parse(state.GlobalHotkeyShortcut); err != nil {
+			return fmt.Errorf("invalid global hotkey %q: %w", state.GlobalHotkeyShortcut, err)
+		}
+	}
 	switch state.AutoSaveMode {
 	case "", "off", "afterDelay", "onFocusChange":
 	default:
@@ -303,6 +318,11 @@ func Load(path string) (State, error) {
 		stored.State.RainbowCSV = true
 		stored.State.AutoDetectLanguage = true
 		stored.State.EditorConfigEnabled = true
+	}
+	if stored.Version < 13 {
+		stored.State.CloseUnsavedDraftToTrash = false
+		stored.State.GlobalHotkeyEnabled = true
+		stored.State.GlobalHotkeyShortcut = globalhotkey.DefaultShortcut
 	}
 	if stored.State.DateTimeFormat == "" {
 		stored.State.DateTimeFormat = datetime.DefaultFormat

@@ -199,7 +199,7 @@ func defaultMenuCommands(goos string) [16][]string {
 		"Focus on Another View", "Hide Lines", textDirectionRTL, textDirectionLTR,
 		"Summary...", "Always on Top", "Toggle Full Screen Mode", distractionFreeCommand,
 		namedBrowserMenuCommand, postItCommand, splitHorizontallyCommand,
-		languageSubmenuCommand, windowSubmenuCommand, archiveExplorerCommand, themeMenuCommand,
+		languageSubmenuCommand, windowSubmenuCommand, archiveExplorerCommand, logTimelineCommand, themeMenuCommand,
 	}
 
 	encodingCmds := []string{
@@ -633,6 +633,7 @@ func (state *model) buildUnifiedMenuSpec(target menuTarget) menuBarSpec {
 		prefItem(outlinePanelCommand),
 		prefItem(archiveExplorerCommand),
 		prefItem("Document Map"),
+		prefItem(logTimelineCommand),
 		prefItem(markdownPreviewCommand),
 		prefDisabled(markdownPreviewOnlyCommand, !state.canShowMarkdownPreview(doc)),
 		prefItem(projectPanelCommand),

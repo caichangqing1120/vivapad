@@ -126,6 +126,7 @@ type modelSearchReplaceState struct {
 	outlineFilter                 *text.Editor
 	outlineFilterFocus            bool
 	pipelineUI                    *pipelineUIState
+	pipelineHistory               []string
 	replaceExcluded               map[string]bool
 	liveSearchDoc                 *document.Document
 	liveSearchMark                text.Span
@@ -271,42 +272,49 @@ type modelMenuOverlayState struct {
 // Migration note: macro-safe command eligibility is transitioning to declarative
 // workbench.MacroSafe flags queried in model_commands.go.
 type modelMacroRunState struct {
-	shortcuts          *shortcuts.Registry
-	mapper             *shortcutMapper
-	prefMapper         *shortcutMapper
-	savedMacroOffset   int
-	savedMacroVisible  int
-	macroPath          string
-	macroLast          []macro.Step
-	namedMacroPath     string
-	namedMacros        []macro.Named
-	macroSaveOpen      bool
-	macroRunOpen       bool
-	macroSourceOpen    bool
-	macroDialogFocus   bool
-	macroDialogError   string
-	macroName          *text.Editor
-	macroCount         *text.Editor
-	macroRunIndex      int
-	macroUntilEOF      bool
-	macroSourceOffset  int
-	macroSourceVisible int
-	macroSteps         []macro.Step
-	macroRecording     bool
-	macroSource        *document.Document
-	macroTextBytes     int
-	runPath            string
-	namedRuns          []runcommand.Named
-	runLast            string
-	runDialogOpen      bool
-	runSaveMode        bool
-	runVariablesOpen   bool
-	runDialogFocus     bool
-	runDialogError     string
-	runInput           *text.Editor
-	runName            *text.Editor
-	globalHotkeyHandle globalhotkey.Handle
-	launchServer       *singleinstance.Server
+	shortcuts             *shortcuts.Registry
+	mapper                *shortcutMapper
+	prefMapper            *shortcutMapper
+	savedMacroOffset      int
+	savedMacroVisible     int
+	macroPath             string
+	macroLast             []macro.Step
+	namedMacroPath        string
+	namedMacros           []macro.Named
+	macroSaveOpen         bool
+	macroRunOpen          bool
+	macroSourceOpen       bool
+	macroDialogFocus      bool
+	macroDialogError      string
+	macroName             *text.Editor
+	macroCount            *text.Editor
+	macroRunIndex         int
+	macroUntilEOF         bool
+	macroSourceOffset     int
+	macroSourceVisible    int
+	macroSteps            []macro.Step
+	macroRecording        bool
+	macroSource           *document.Document
+	macroTextBytes        int
+	runPath               string
+	namedRuns             []runcommand.Named
+	runLast               string
+	runDialogOpen         bool
+	runSaveMode           bool
+	runVariablesOpen      bool
+	runDialogFocus        bool
+	runDialogError        string
+	runInput              *text.Editor
+	runName               *text.Editor
+	globalHotkeyHandle    globalhotkey.Handle
+	globalHotkeyEnabled   bool
+	globalHotkeyShortcut  string
+	globalHotkeyDraft     *text.Editor
+	globalHotkeyStatus    string
+	globalHotkeyAction    func()
+	launchServer          *singleinstance.Server
+	launchWaiters         []*launchWaiter
+	waitCloseWindowOnDone bool
 }
 
 // modelTabDockState belongs to the Tab Bar, Split Pane, Side/Bottom Docks &
@@ -429,6 +437,7 @@ type modelDialogUIState struct {
 	commandPalette             *commandPalette
 	paletteMRU                 []string
 	toast                      toastState
+	toastAction                func()
 	summaryOpen                bool
 	helpMode                   uint8
 	helpDetails                buildDetails
@@ -549,6 +558,7 @@ type modelSessionSyncState struct {
 	closedPath                  string
 	stopAppearanceWatch         func()
 	restoreUnsavedChanges       bool
+	closeUnsavedDraftToTrash    bool
 	autoSave                    autoSaveState
 	gitStatus                   gitStatusState
 	saveSessionIncludeWorkspace bool
@@ -692,15 +702,16 @@ type modelEditorAuxState struct {
 	recoveredDocCount       int
 	asyncFoldCache          map[*document.Document]*asyncFoldEntry
 	workbenchHostState
-	editorLineHeight float32
-	logTimelineMode  bool
-	savedLogRuleSets []logfilter.RuleSet
-	logMergeUI       *logMergeDialogState
-	mergedTempFiles  []string
-	liveStreams      map[string]*document.Document
-	streamDocs       map[*document.Document]bool
-	csvStatsPending  chan string
-	csvStatsTitle    string
-	sharePackUI      sharePackDialogState
-	paintFrame       uint64
+	editorLineHeight   float32
+	logTimelineMode    bool
+	logTimelineVisible bool
+	savedLogRuleSets   []logfilter.RuleSet
+	logMergeUI         *logMergeDialogState
+	mergedTempFiles    []string
+	liveStreams        map[string]*document.Document
+	streamDocs         map[*document.Document]bool
+	csvStatsPending    chan string
+	csvStatsTitle      string
+	sharePackUI        sharePackDialogState
+	paintFrame         uint64
 }

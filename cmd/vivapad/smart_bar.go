@@ -464,8 +464,8 @@ func (state *model) computeSmartPill(doc *document.Document, value, lang, dismis
 			}
 		}
 	}
-	// 2d. JSON Lines (multi-line JSON objects).
-	if !isLog && !logFilterOpen && !pipelineOpen && !csvActive && isJSONL {
+	// 2d. JSON Lines (multi-line JSON objects), including .log files whose content is JSON Lines.
+	if !logFilterOpen && !pipelineOpen && !csvActive && isJSONL {
 		if dismissed != "jsonl" {
 			spec := smartPillSpec{
 				kind:  "jsonl",

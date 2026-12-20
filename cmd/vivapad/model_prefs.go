@@ -8,6 +8,7 @@ import (
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
+	"vivapad/internal/globalhotkey"
 	"vivapad/internal/preferences"
 	"vivapad/internal/privilegedsave"
 )
@@ -29,6 +30,84 @@ func (state *model) editorMonoFace() gfx.MonoFace {
 		return gfx.MonoSystem
 	}
 	return gfx.MonoFamily(family)
+}
+
+var registerGlobalHotkey = globalhotkey.Register
+
+func (state *model) syncGlobalHotkeyDraft() {
+	if state.globalHotkeyDraft == nil || state.globalHotkeyDraft.String() != state.globalHotkeyShortcut {
+		state.globalHotkeyDraft = text.NewEditor(state.globalHotkeyShortcut)
+	}
+}
+
+func (state *model) globalHotkeyStatusText() string {
+	if !state.globalHotkeyEnabled {
+		return state.tr("Global hotkey disabled", "全局热键已关闭")
+	}
+	supported, hintEN, hintZH := globalhotkey.PlatformStatus()
+	if !supported {
+		return state.tr("Unavailable: ", "不可用：") + state.tr(hintEN, hintZH)
+	}
+	if state.globalHotkeyStatus != "" {
+		return state.globalHotkeyStatus
+	}
+	return state.tr("Active: ", "已启用：") + state.globalHotkeyShortcut
+}
+
+func (state *model) syncGlobalHotkey() {
+	if state.globalHotkeyHandle != nil {
+		_ = state.globalHotkeyHandle.Close()
+		state.globalHotkeyHandle = nil
+	}
+	if !state.globalHotkeyEnabled {
+		state.globalHotkeyStatus = state.tr("Global hotkey disabled", "全局热键已关闭")
+		return
+	}
+	supported, hintEN, hintZH := globalhotkey.PlatformStatus()
+	if !supported {
+		state.globalHotkeyStatus = state.tr("Unavailable: ", "不可用：") + state.tr(hintEN, hintZH)
+		return
+	}
+	if state.globalHotkeyAction == nil {
+		state.globalHotkeyStatus = state.tr("Hotkey not registered in this session", "当前会话未注册全局热键")
+		return
+	}
+	spec := strings.TrimSpace(state.globalHotkeyShortcut)
+	if spec == "" {
+		spec = globalhotkey.DefaultShortcut
+	}
+	handle, err := registerGlobalHotkey(spec, state.globalHotkeyAction)
+	if err != nil {
+		state.globalHotkeyStatus = state.tr("Hotkey registration failed: ", "全局热键注册失败：") + err.Error()
+		state.preferencesNotice = state.globalHotkeyStatus
+		return
+	}
+	state.globalHotkeyHandle = handle
+	state.globalHotkeyStatus = state.tr("Active: ", "已启用：") + spec
+}
+
+func (state *model) globalHotkeyField(id gfx.ID) bool {
+	return state.preferencesOpen && state.preferencesPage == preferencesGeneralPage && id == globalHotkeyInputID
+}
+
+func (state *model) applyGlobalHotkeyDraft() {
+	raw := ""
+	if state.globalHotkeyDraft != nil {
+		raw = strings.TrimSpace(state.globalHotkeyDraft.String())
+	}
+	spec, err := globalhotkey.Parse(raw)
+	if err != nil {
+		state.preferencesNotice = state.tr("Invalid hotkey: ", "热键格式无效：") + err.Error()
+		state.globalHotkeyStatus = state.preferencesNotice
+		return
+	}
+	state.globalHotkeyShortcut = spec.String()
+	state.syncGlobalHotkeyDraft()
+	state.saveGeneralPreferences()
+	state.syncGlobalHotkey()
+	if state.globalHotkeyStatus != "" {
+		state.preferencesNotice = state.globalHotkeyStatus
+	}
 }
 
 func (state *model) persistLayoutSizes() {
@@ -57,6 +136,18 @@ func (state *model) applyPreferences(stored preferences.State) {
 	state.restorePreviousSession = stored.RestorePreviousSession
 	state.restoreUnsavedChanges = stored.RestorePreviousSession && stored.RestoreUnsavedChanges
 	state.restoreTemporaryFiles = stored.RestorePreviousSession && stored.RestoreTemporaryFiles
+	state.closeUnsavedDraftToTrash = stored.CloseUnsavedDraftToTrash
+	state.globalHotkeyEnabled = stored.GlobalHotkeyEnabled
+	state.globalHotkeyShortcut = stored.GlobalHotkeyShortcut
+	if state.globalHotkeyShortcut == "" {
+		state.globalHotkeyShortcut = globalhotkey.DefaultShortcut
+	}
+	state.pipelineHistory = append([]string(nil), stored.PipelineHistory...)
+	if state.pipelineUI != nil {
+		state.pipelineUI.history = append([]string(nil), stored.PipelineHistory...)
+		state.pipelineUI.historyIdx = -1
+	}
+	state.syncGlobalHotkeyDraft()
 	state.adminSaveCacheMinutes = stored.AdminSaveCacheMinutes
 	state.syncAdminSaveCacheDraft()
 	privilegedsave.SetSessionIdleTimeout(time.Duration(state.adminSaveCacheMinutes) * time.Minute)
@@ -151,11 +242,14 @@ func (state *model) currentPreferences() preferences.State {
 	}
 	return preferences.State{
 		Language: state.language, UITextSize: state.uiTextSize, HeaderLayout: headerLayout, ShowTabNumbers: state.showTabNumbers,
-		RestorePreviousSession: state.restorePreviousSession,
-		RestoreUnsavedChanges:  state.restorePreviousSession && state.restoreUnsavedChanges,
-		RestoreTemporaryFiles:  state.restorePreviousSession && state.restoreTemporaryFiles,
-		AdminSaveCacheMinutes:  state.adminSaveCacheMinutes,
-		AutoCheckUpdates:       state.autoCheckUpdates, AutoUpdate: state.autoUpdate, UpdateChannel: state.updateChannel, UpdateSource: state.updateSource,
+		RestorePreviousSession:   state.restorePreviousSession,
+		RestoreUnsavedChanges:    state.restorePreviousSession && state.restoreUnsavedChanges,
+		RestoreTemporaryFiles:    state.restorePreviousSession && state.restoreTemporaryFiles,
+		CloseUnsavedDraftToTrash: state.closeUnsavedDraftToTrash,
+		GlobalHotkeyEnabled:      state.globalHotkeyEnabled,
+		GlobalHotkeyShortcut:     state.globalHotkeyShortcut,
+		AdminSaveCacheMinutes:    state.adminSaveCacheMinutes,
+		AutoCheckUpdates:         state.autoCheckUpdates, AutoUpdate: state.autoUpdate, UpdateChannel: state.updateChannel, UpdateSource: state.updateSource,
 		Styles:              state.styles,
 		Theme:               state.themeChoice,
 		CustomTheme:         customThemeName,
@@ -183,6 +277,7 @@ func (state *model) currentPreferences() preferences.State {
 		ResultPanelHeight:     int(state.resultCustomHeight),
 		FindHistory:           append([]string(nil), state.searchAssist.findHistory...),
 		ReplaceHistory:        append([]string(nil), state.searchAssist.replaceHistory...),
+		PipelineHistory:       append([]string(nil), state.pipelineHistory...),
 		AutoSaveMode:          state.autoSave.normalizedMode(),
 		AutoSaveDelayMs:       state.autoSave.delayMs,
 		OnboardingDismissed:   state.onboarding.tipDismissed,

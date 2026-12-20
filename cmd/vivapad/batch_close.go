@@ -109,6 +109,10 @@ func (state *model) continueBatchClose() {
 			continue
 		}
 		if target.doc.Dirty() {
+			if state.autoArchiveDraftClose(index) {
+				state.batchClosed++
+				continue
+			}
 			state.pendingClose = index
 			return
 		}

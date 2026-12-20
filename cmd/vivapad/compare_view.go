@@ -224,6 +224,7 @@ func (state *model) clearComparison() {
 	if state.comparison != nil {
 		state.comparison = nil
 		state.syncNeedsCapture = true
+		state.fireDiffLaunchWaiters()
 	}
 }
 

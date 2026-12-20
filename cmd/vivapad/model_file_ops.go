@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/vivaui/viva/app"
@@ -335,9 +336,61 @@ func (state *model) saveCopy(index int) bool {
 	return true
 }
 
+func (state *model) openBoundNewDocument(path string) *document.Document {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil
+	}
+	base := filepath.Base(abs)
+	if base == "" || base == "." || base == ".." || base == string(filepath.Separator) {
+		return nil
+	}
+	parent := filepath.Dir(abs)
+	if info, err := os.Stat(parent); err != nil || !info.IsDir() {
+		return nil
+	}
+	for _, existing := range state.space.Documents {
+		if existing.Path == abs {
+			if idx := state.documentIndex(existing); idx >= 0 {
+				state.space.Select(idx)
+			}
+			state.showInActivePane(existing)
+			return existing
+		}
+	}
+	var doc *document.Document
+	if len(state.space.Documents) == 1 && state.space.IsSoleBlankUntitled() {
+		doc = state.space.Current()
+	} else {
+		doc = state.space.NewDocument()
+	}
+	doc.Name = base
+	doc.Path = abs
+	state.showInActivePane(doc)
+	state.configureCode(doc)
+	state.invalidator.Invalidate()
+	return doc
+}
+
 func (state *model) openArguments(paths []string, encodings map[string]string) {
+	opened := false
 	for _, path := range paths {
-		if info, err := os.Stat(path); err != nil || info.IsDir() {
+		if strings.TrimSpace(path) == "" {
+			continue
+		}
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
+			if ferr := state.addFolderRoot(path); ferr != nil {
+				state.notice = "Folder unavailable: " + ferr.Error()
+			} else {
+				opened = true
+			}
+			continue
+		}
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			if doc := state.openBoundNewDocument(path); doc != nil {
+				opened = true
+				continue
+			}
 			state.notice = "Cannot open " + path
 			continue
 		}
@@ -351,6 +404,11 @@ func (state *model) openArguments(paths []string, encodings map[string]string) {
 			state.clearHexOfferPath(cur.Path)
 			state.applyEditorConfigForDoc(cur)
 			state.rememberRecent(cur)
+			opened = true
 		}
+	}
+	if opened {
+		state.activateOpenedDocument(state.space.Current())
+		state.invalidator.Invalidate()
 	}
 }

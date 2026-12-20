@@ -12,7 +12,6 @@ import (
 	"vivapad/internal/crashguard"
 	"vivapad/internal/extension"
 	"vivapad/internal/fileassociation"
-	"vivapad/internal/globalhotkey"
 	"vivapad/internal/printing"
 	"vivapad/internal/privilegedsave"
 	"vivapad/internal/singleinstance"
@@ -45,10 +44,6 @@ func main() {
 		}
 		return
 	}
-	independent := len(args) >= 1 && args[0] == newWindowFlag
-	if independent {
-		args = args[1:]
-	}
 	plan := parseLaunchPlan(args, fileExistsOnDisk)
 	if plan.help {
 		if err := writeLaunchUsage(); err != nil {
@@ -56,14 +51,20 @@ func main() {
 		}
 		return
 	}
+	if plan.version {
+		if err := writeLaunchOutput(launchVersion()); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	independent := plan.newWindow
 	if handled, err := runShellRegistrationCommand(plan, fileassociation.RegisterShell, fileassociation.Unregister); handled {
 		if err != nil {
 			log.Fatal(err)
 		}
 		return
 	}
-	liveColdStdin := false
-	if (plan.readStdin || (len(plan.targets) == 0 && stdinIsPiped())) && !plan.formatJSON && !independent {
+	if (plan.readStdin || (len(plan.targets) == 0 && stdinIsPiped())) && !plan.formatJSON && !independent && !plan.wait {
 		sessionPath, _ := defaultSessionPath()
 		if tryStreamStdinToSingleInstance(sessionPath, os.Stdin, "stdin (live)") {
 			return
@@ -72,21 +73,18 @@ func main() {
 	var (
 		piped          string
 		pipedTruncated bool
+		liveColdStdin  bool
 	)
-	if plan.readStdin && !plan.formatJSON {
-		liveColdStdin = true
-	} else if plan.readStdin || (len(plan.targets) == 0 && stdinIsPiped()) {
-		var stdinErr error
-		piped, pipedTruncated, stdinErr = readPipedStdin(os.Stdin, maxPipedStdinBytes)
-		if stdinErr != nil {
-			log.Printf("failed to read piped stdin: %v", stdinErr)
-		}
+	stdinInput, stdinErr := resolveLaunchStdin(plan, os.Stdin)
+	if stdinErr != nil {
+		log.Printf("failed to read piped stdin: %v", stdinErr)
 	}
+	piped, pipedTruncated, liveColdStdin = stdinInput.piped, stdinInput.pipedTruncated, stdinInput.liveCold
 	sessionPath, err := defaultSessionPath()
 	if err != nil {
 		log.Printf("session storage unavailable: %v", err)
 	}
-	if !independent && tryForwardSingleInstance(sessionPath, args, piped, pipedTruncated, plan.readStdin || piped != "") {
+	if !independent && tryForwardSingleInstanceWait(sessionPath, args, piped, pipedTruncated, plan.readStdin || piped != "", plan.wait) {
 		return
 	}
 	if err := fileassociation.Register(); err != nil {
@@ -97,7 +95,10 @@ func main() {
 	}
 	var canvas gfx.Canvas
 	state := newStartupModelMode(plan.paths(), sessionPath, independent)
-	state.applyLaunchPlan(plan, piped, pipedTruncated)
+	stdinDoc := state.applyLaunchPlan(plan, piped, pipedTruncated)
+	if plan.wait {
+		state.registerColdStartWait(plan, stdinDoc)
+	}
 	defer privilegedsave.CloseSession()
 	state.systemLanguages = app.PreferredLanguages
 	state.resolveInterfaceLanguage()
@@ -139,16 +140,15 @@ func main() {
 				if err := state.listenForLaunchRequests(sessionPath); err != nil && !errors.Is(err, singleinstance.ErrAlreadyRunning) {
 					log.Printf("single-instance forwarding unavailable: %v", err)
 				}
-				if hkHandle, regErr := globalhotkey.Register(globalhotkey.DefaultShortcut, func() {
+				state.globalHotkeyAction = func() {
 					if !state.postToWindow(func() {
 						window.Show()
 						state.activateScratchpadFromHotkey()
 					}) {
 						log.Print("could not queue scratchpad activation")
 					}
-				}); regErr == nil && hkHandle != nil {
-					state.globalHotkeyHandle = hkHandle
 				}
+				state.syncGlobalHotkey()
 				if state.autoUpdate {
 					state.startAutomaticUpdates(5 * time.Second)
 				} else if state.autoCheckUpdates {
@@ -214,24 +214,27 @@ func (state *model) bindWindowModeControls(window *app.Window) {
 	}
 }
 
-const launchUsage = `Usage: vivapad [options] [--] [file[:line[:col]] ...]
+const launchUsage = `Usage: vivapad [options] [--] [file[:line[:col]] | directory ...]
        vivapad --diff <left> <right>
        vivapad --merge <log1> <log2> [log3.gz ...]
        vivapad --register-shell | --unregister-shell
        vivapad -h | --help
+       vivapad -V | --version
 
 Options:
   --diff              Open two files side by side in Compare view
   --merge             Merge multiple .log / .gz files into one timestamped timeline
   --json              Pretty-print opened JSON or piped stdin
-  --new-window        Start an independent VivaPad window
+  --new-window        Start an independent VivaPad window (any argument position)
+  -w, --wait          Wait until the opened tab/diff closes or the window exits
   --register-shell    Register Windows Explorer context menu and Open With types
   --unregister-shell  Remove Windows Explorer context menu and Open With registration
   -                   Stream piped standard input into an auto-following scratch tab
 
-Open files in the active VivaPad window (or start one). With no arguments,
-reopen the previous session if available. Use -- before a filename starting
-with '-' to open it literally.
+Open files in the active VivaPad window (or start one). Directories open as a
+folder workspace; a non-existent path whose parent directory exists opens a new
+tab bound to that path. With no arguments, reopen the previous session if
+available. Use -- before a filename starting with '-' to open it literally.
 `
 
 func parseLaunchArguments(args []string) (paths []string, help bool) {
