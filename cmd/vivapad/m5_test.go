@@ -32,8 +32,11 @@ func m5Driver(t *testing.T, paths ...string) (*model, *app.Driver) {
 func TestM5StylePreviewCancelAndSave(t *testing.T) {
 	state, driver := m5Driver(t)
 	state.themeChoice = preferences.ModernDark
-	clickID(t, driver, menuScope.At(6))
-	clickID(t, driver, menuItemScope.At(slices.Index(menuCommands[6], "Style Configurator...")))
+	state.command(styleConfiguratorCommand)
+	state.invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
 	clickID(t, driver, styleSwatches.At(0))
 	clickID(t, driver, styleSizeUpID)
 	if state.palette().editorBackground != gfx.RGB24(0xffffff) || state.paneFontSize(0) != 14 {

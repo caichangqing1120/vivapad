@@ -169,8 +169,8 @@ func (state *model) releaseDocument(doc *document.Document) {
 			delete(state.liveStreams, id)
 		}
 	}
-	if state.wb != nil && doc.Path == "" && doc.Name != "" {
-		state.wb.ClearDocumentDecorations(doc.Name)
+	if state.wb != nil {
+		state.wb.ClearDocumentDecorations(documentDecorationKey(doc))
 	}
 	if state.noChangeNoticeDoc == doc {
 		state.retireNoChangeNotice("")

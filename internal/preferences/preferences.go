@@ -17,7 +17,7 @@ import (
 
 const (
 	maxSize = 64 << 10
-	version = 12
+	version = 13
 )
 
 type Theme string
@@ -98,6 +98,7 @@ type State struct {
 	KeymapPreset          string            `json:"keymap_preset,omitempty"`
 	Print                 printing.Settings `json:"print_settings"`
 	WebSearch             websearch.Config  `json:"web_search,omitzero"`
+	Redaction             RedactionConfig   `json:"redaction"`
 }
 
 type diskState struct {
@@ -116,6 +117,7 @@ func Default() State {
 		RainbowCSV: true, AutoDetectLanguage: true, EditorConfigEnabled: true,
 		GroupLargeTypingUndo: true,
 		Print:                printing.DefaultSettings(),
+		Redaction:            DefaultRedaction(),
 	}
 }
 
@@ -303,6 +305,9 @@ func Load(path string) (State, error) {
 		stored.State.RainbowCSV = true
 		stored.State.AutoDetectLanguage = true
 		stored.State.EditorConfigEnabled = true
+	}
+	if stored.Version < 13 {
+		stored.State.Redaction = DefaultRedaction()
 	}
 	if stored.State.DateTimeFormat == "" {
 		stored.State.DateTimeFormat = datetime.DefaultFormat

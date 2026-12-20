@@ -80,7 +80,7 @@ func (state *model) commandCancelsIME(dispatchCmd string, spec workbench.Command
 	if hasSpec {
 		return spec.Flags.Has(workbench.CancelsIME)
 	}
-	checksComposition := dispatchCmd == "Replace All in Open Documents" ||
+	checksComposition := dispatchCmd == copyRedactedCommand || dispatchCmd == "Replace All in Open Documents" ||
 		dispatchCmd == "Next Search Result" || dispatchCmd == "Previous Search Result" ||
 		isCompletionCommand(dispatchCmd) || dispatchCmd == "Auto-Completion" ||
 		dispatchCmd == webSearchCommand || isCalltipCommand(dispatchCmd) ||
@@ -93,7 +93,7 @@ func (state *model) commandMacroSafe(dispatchCmd string, spec workbench.CommandS
 	if hasSpec {
 		return spec.Flags.Has(workbench.MacroSafe)
 	}
-	return dispatchCmd == columnModeHelpCommand || macroMenuSupported(dispatchCmd) || isCalltipCommand(dispatchCmd)
+	return dispatchCmd == columnModeHelpCommand || dispatchCmd == copyRedactedCommand || macroMenuSupported(dispatchCmd) || isCalltipCommand(dispatchCmd)
 }
 
 func (state *model) command(command string) {
@@ -373,6 +373,8 @@ func (state *model) command(command string) {
 		state.toggleLeftDock("documents")
 	case "Switch to Document List":
 		state.setLeftDockVisible("documents", true)
+	case structureOutlineCommand:
+		state.toggleStructureOutline(doc)
 	case outlinePanelCommand:
 		state.toggleOutlinePanel()
 	case archiveExplorerCommand:

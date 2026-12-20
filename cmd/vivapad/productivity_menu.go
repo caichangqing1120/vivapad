@@ -156,7 +156,7 @@ func (state *model) productivityMenuKey(event gfx.KeyEvent) (gfx.EventResult, bo
 		}
 	}
 	if state.menuOpen == menuIndexView || state.menuOpen == menuIndexTools {
-		commands := menuCommands[state.menuOpen]
+		commands := state.menuCommandsFor(state.menuOpen)
 		parent := state.productivityMenu
 		var parentID gfx.ID
 		for index, label := range commands {

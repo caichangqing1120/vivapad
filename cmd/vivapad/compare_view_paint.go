@@ -63,56 +63,10 @@ func (state *model) paintComparison(canvas *gfx.Canvas, bounds gfx.Rect, view *c
 		canvas.HitWithOptions(id, rect, label, gfx.HitOptions{Role: gfx.RoleButton, Disabled: disabled})
 		return !disabled && canvas.Clicked(id)
 	}
-	if bar.Width >= 660 {
-		eolBtn := gfx.Rect{X: cursorX - 42, Y: bar.Y + 4, Width: 36, Height: 24}
-		caseBtn := gfx.Rect{X: eolBtn.X - 44, Y: bar.Y + 4, Width: 40, Height: 24}
-		spaceBtn := gfx.Rect{X: caseBtn.X - 48, Y: bar.Y + 4, Width: 44, Height: 24}
-		if diffAction(compareSpaceID, spaceBtn, state.tr("Space", "空白"), view.options.IgnoreWhitespace, false) {
-			view.options.IgnoreWhitespace = !view.options.IgnoreWhitespace
-			view.forceRefresh = true
-			view.refresh()
-			state.notice = view.status()
-		}
-		if diffAction(compareCaseID, caseBtn, state.tr("Case", "大小写"), view.options.IgnoreCase, false) {
-			view.options.IgnoreCase = !view.options.IgnoreCase
-			view.forceRefresh = true
-			view.refresh()
-			state.notice = view.status()
-		}
-		if diffAction(compareEOLID, eolBtn, state.tr("EOL", "换行"), view.options.IgnoreEOL, false) {
-			view.options.IgnoreEOL = !view.options.IgnoreEOL
-			view.forceRefresh = true
-			view.refresh()
-			state.notice = view.status()
-		}
-		cursorX = spaceBtn.X
-		if bar.Width >= 780 {
-			semBtn := gfx.Rect{X: cursorX - 68, Y: bar.Y + 4, Width: 64, Height: 24}
-			if diffAction(compareSemanticID, semBtn, state.tr("JSON/XML", "语义归一"), view.semanticNormalized, false) {
-				state.toggleComparisonSemanticPreview(view)
-			}
-			cursorX = semBtn.X
-			if view.semanticNormalized && state.compareHasPendingNormalizedWriteBack(view) && bar.Width >= 900 {
-				wbLabel := state.tr("Write Back", "写回原文档")
-				wbW := max(float32(66), canvas.TextWidth(wbLabel, 11)+12)
-				wbBtn := gfx.Rect{X: cursorX - wbW - 4, Y: bar.Y + 4, Width: wbW, Height: 24}
-				if diffAction(compareWriteNormalizedID, wbBtn, wbLabel, false, false) {
-					state.writeBackComparisonNormalized(view)
-				}
-				cursorX = wbBtn.X
-			}
-			if bar.Width >= 850 {
-				foldLabel := state.tr("Fold ±3", "折叠未变")
-				foldW := max(float32(54), canvas.TextWidth(foldLabel, 11)+12)
-				foldBtn := gfx.Rect{X: cursorX - foldW - 4, Y: bar.Y + 4, Width: foldW, Height: 24}
-				if diffAction(compareFoldUnchangedID, foldBtn, foldLabel, view.foldUnchanged, false) {
-					view.foldUnchanged = !view.foldUnchanged
-					state.invalidator.Invalidate()
-				}
-				cursorX = foldBtn.X
-			}
-		}
-	}
+	optionsLabel := state.tr("Options", "选项") + " ▾"
+	optionsW := max(float32(78), canvas.TextWidth(optionsLabel, 11)+18)
+	optionsBtn := gfx.Rect{X: cursorX - optionsW - 8, Y: bar.Y + 4, Width: optionsW, Height: 24}
+	cursorX = optionsBtn.X
 	badgeW := canvas.TextWidth(badgeText, 11) + 14
 	badgeRect := gfx.Rect{X: cursorX - badgeW - 8, Y: bar.Y + 5, Width: badgeW, Height: 22}
 	if badgeRect.X > bar.X+70 {
@@ -151,6 +105,14 @@ func (state *model) paintComparison(canvas *gfx.Canvas, bounds gfx.Rect, view *c
 	if diffAction(compareCloseID, closeBtn, state.tr("Exit ×", "退出 ×"), false, false) {
 		state.command(clearCompareCommand)
 		return
+	}
+	if diffAction(compareOptionsID, optionsBtn, optionsLabel, view.optionsOpen, false) {
+		view.optionsOpen = !view.optionsOpen
+		view.targetPickerOpen = false
+		state.invalidator.Invalidate()
+	}
+	if view.optionsOpen {
+		state.paintCompareOptionsMenu(canvas, bounds, view, optionsBtn, palette, surface)
 	}
 	previewSuffix := state.tr(" (Saved)", "（已保存）")
 	previewHeaderSuffix := state.tr(" (Saved, Read-Only)", "（已保存，只读）")
@@ -747,4 +709,163 @@ func comparePreviewTargetEditor(view *compareView, target gfx.ID) (*components.C
 		}
 	}
 	return nil, -1, gfx.ID{}
+}
+
+func (state *model) paintCompareOptionsMenu(canvas *gfx.Canvas, bounds gfx.Rect, view *compareView, anchor gfx.Rect, palette *themePalette, surface settingsSurface) {
+	if view == nil {
+		return
+	}
+	canvas.PushLayer(5)
+	type menuItem struct {
+		id       gfx.ID
+		label    string
+		active   bool
+		disabled bool
+		action   func()
+	}
+	itemH := float32(26)
+	items := []menuItem{
+		{compareSpaceID, state.tr("Ignore whitespace", "忽略空白"), view.options.IgnoreWhitespace, false, func() {
+			view.options.IgnoreWhitespace = !view.options.IgnoreWhitespace
+			view.forceRefresh = true
+			view.refresh()
+			state.notice = view.status()
+		}},
+		{compareCaseID, state.tr("Ignore case", "忽略大小写"), view.options.IgnoreCase, false, func() {
+			view.options.IgnoreCase = !view.options.IgnoreCase
+			view.forceRefresh = true
+			view.refresh()
+			state.notice = view.status()
+		}},
+		{compareEOLID, state.tr("Ignore EOL", "忽略换行"), view.options.IgnoreEOL, false, func() {
+			view.options.IgnoreEOL = !view.options.IgnoreEOL
+			view.forceRefresh = true
+			view.refresh()
+			state.notice = view.status()
+		}},
+		{compareSemanticID, state.tr("JSON/XML normalize", "JSON/XML 语义归一"), view.semanticNormalized, false, func() {
+			state.toggleComparisonSemanticPreview(view)
+		}},
+		{compareFoldUnchangedID, state.tr("Fold unchanged ±3", "折叠未变 ±3"), view.foldUnchanged, false, func() {
+			view.foldUnchanged = !view.foldUnchanged
+			state.invalidator.Invalidate()
+		}},
+	}
+	if view.semanticNormalized && state.compareHasPendingNormalizedWriteBack(view) {
+		items = append(items, menuItem{compareWriteNormalizedID, state.tr("Write back original", "写回原文档"), false, false, func() {
+			state.writeBackComparisonNormalized(view)
+		}})
+	}
+	actions := []menuItem{
+		{compareSwapID, state.tr("Swap sides", "交换左右"), false, false, func() {
+			state.swapComparisonSides(view)
+		}},
+		{compareCopyUnifiedID, state.tr("Copy Unified Diff", "复制 Unified Diff"), false, len(view.result.Hunks) == 0, func() {
+			state.copyUnifiedCompareDiff(view)
+		}},
+		{compareTargetID, state.tr("Choose compare target", "选择对比目标"), view.targetPickerOpen, false, func() {
+			view.targetPickerOpen = !view.targetPickerOpen
+		}},
+	}
+	panelH := float32(len(items)+len(actions))*itemH + 8 + 9
+	panelW := float32(214)
+	panel := gfx.Rect{X: anchor.X, Y: anchor.Y + anchor.Height + 2, Width: panelW, Height: panelH}
+	if panel.X+panel.Width > bounds.X+bounds.Width-6 {
+		panel.X = bounds.X + bounds.Width - panel.Width - 6
+	}
+	if panel.Y+panel.Height > bounds.Y+bounds.Height-6 {
+		panel.Y = max(bounds.Y+4, bounds.Y+bounds.Height-panel.Height-6)
+	}
+	view.optionsPanel = panel
+	state.paintElevatedSurface(canvas, panel, 8)
+	canvas.HitWithOptions(compareOptionsPanelID, panel, state.tr("Compare options", "对比选项"), gfx.HitOptions{Role: gfx.RoleMenu})
+	rowY := panel.Y + 4
+	for _, item := range items {
+		row := gfx.Rect{X: panel.X + 4, Y: rowY, Width: panel.Width - 8, Height: itemH}
+		rowY += itemH
+		if canvas.Hovered() == item.id {
+			canvas.Rounded(row, 5, palette.hover)
+		}
+		mark := "  "
+		if item.active {
+			mark = "✓ "
+		}
+		fg := palette.text
+		if item.disabled {
+			fg = palette.muted
+		}
+		canvas.Label(canvas.FitLine(mark+item.label, 11, gfx.WeightRegular, row.Width-12), row.Inset(gfx.Insets{Left: 8, Right: 8}), gfx.TextStyle{Size: 11, Color: fg})
+		canvas.HitWithOptions(item.id, row, item.label, gfx.HitOptions{Role: gfx.RoleMenuItem, Checked: item.active, Disabled: item.disabled})
+		if !item.disabled && canvas.Clicked(item.id) {
+			item.action()
+		}
+	}
+	sepY := rowY + 4
+	canvas.Fill(gfx.Rect{X: panel.X + 8, Y: sepY, Width: panel.Width - 16, Height: 1}, surface.border)
+	rowY = sepY + 5
+	for _, item := range actions {
+		row := gfx.Rect{X: panel.X + 4, Y: rowY, Width: panel.Width - 8, Height: itemH}
+		rowY += itemH
+		if canvas.Hovered() == item.id || (item.id == compareTargetID && view.targetPickerOpen) {
+			canvas.Rounded(row, 5, palette.hover)
+		}
+		fg := palette.text
+		if item.disabled {
+			fg = palette.muted
+		}
+		canvas.Label(canvas.FitLine(item.label, 11, gfx.WeightRegular, row.Width-12), row.Inset(gfx.Insets{Left: 8, Right: 8}), gfx.TextStyle{Size: 11, Color: fg})
+		canvas.HitWithOptions(item.id, row, item.label, gfx.HitOptions{Role: gfx.RoleMenuItem, Disabled: item.disabled})
+		if !item.disabled && canvas.Clicked(item.id) {
+			if item.id != compareTargetID {
+				view.optionsOpen = false
+				view.targetPickerOpen = false
+			}
+			item.action()
+		}
+	}
+	if view.targetPickerOpen {
+		var candidates []*document.Document
+		left := view.docs[0]
+		if view.isPreview() {
+			left = view.docs[1-view.savedPane]
+		}
+		for _, doc := range state.space.Documents {
+			if doc != nil && doc != left {
+				candidates = append(candidates, doc)
+			}
+		}
+		targetW := float32(210)
+		targetH := float32(max(1, min(len(candidates), 8)))*itemH + 8
+		if len(candidates) == 0 {
+			targetH = itemH + 8
+		}
+		targetPanel := gfx.Rect{X: panel.X + panel.Width + 4, Y: panel.Y, Width: targetW, Height: targetH}
+		if targetPanel.X+targetPanel.Width > bounds.X+bounds.Width-6 {
+			targetPanel.X = panel.X
+			targetPanel.Y = panel.Y + panel.Height + 2
+		}
+		state.paintElevatedSurface(canvas, targetPanel, 8)
+		canvas.HitWithOptions(compareTargetPanelID, targetPanel, state.tr("Compare targets", "对比目标"), gfx.HitOptions{Role: gfx.RoleMenu})
+		if len(candidates) == 0 {
+			canvas.Label(canvas.FitLine(state.tr("No other open documents", "没有其他已打开文档"), 11, gfx.WeightRegular, targetPanel.Width-16), gfx.Rect{X: targetPanel.X + 8, Y: targetPanel.Y + 4, Width: targetPanel.Width - 16, Height: itemH}, gfx.TextStyle{Size: 11, Color: palette.muted})
+		}
+		for idx, doc := range candidates {
+			if idx >= 8 {
+				break
+			}
+			row := gfx.Rect{X: targetPanel.X + 4, Y: targetPanel.Y + 4 + float32(idx)*itemH, Width: targetPanel.Width - 8, Height: itemH}
+			id := compareTargetScope.At(idx)
+			if canvas.Hovered() == id {
+				canvas.Rounded(row, 5, palette.hover)
+			}
+			canvas.Label(canvas.FitLine(doc.Name, 11, gfx.WeightRegular, row.Width-12), row.Inset(gfx.Insets{Left: 8, Right: 8}), gfx.TextStyle{Size: 11, Color: palette.text})
+			canvas.HitWithOptions(id, row, doc.Name, gfx.HitOptions{Role: gfx.RoleMenuItem})
+			if canvas.Clicked(id) {
+				view.optionsOpen = false
+				view.targetPickerOpen = false
+				state.setCompareTarget(view, doc)
+			}
+		}
+	}
+	canvas.PopLayer()
 }

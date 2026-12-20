@@ -600,7 +600,7 @@ func TestV20FourStepP0ToP3HeadlessE2E(t *testing.T) {
 			"}",
 		}, "\n") + "\n")
 		state.languages[decDoc] = ".go"
-		state.ensureWorkbench().SetDecorations(decDoc.Name, "ext:log-error-summary", []workbench.LineDecoration{
+		state.ensureWorkbench().SetDecorations(documentDecorationKey(decDoc), "ext:log-error-summary", []workbench.LineDecoration{
 			{Line: 4, Badge: "HOT", Color: "#ef4444", Hover: "p99 > 250ms"},
 			{Line: 9, Badge: "OK", Color: "#22c55e", Hover: "healthy"},
 		})

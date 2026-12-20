@@ -255,13 +255,16 @@ type preferencesCategory struct {
 
 func preferencesCategories() []preferencesCategory {
 	return []preferencesCategory{
-		{preferencesGeneralID, preferencesGeneralPage, settingsIcon, 0, "General", "Language, text size, and startup", "语言、文字大小和启动选项", "general language chinese english ui text size tab numbers updates shortcut mapper config reset explorer shell context menu register unregister 通用 语言 中文 英文 界面 字号 序号 更新 快捷键 配置 重置 资源管理器 右键 菜单 注册 清理"},
+		{preferencesGeneralID, preferencesGeneralPage, settingsIcon, 0, "General", "Language, text size, and startup", "语言、文字大小和启动选项", "general language chinese english ui text size tab numbers updates shortcut mapper config reset explorer shell context menu register unregister sync folder directory share pack 通用 语言 中文 英文 界面 字号 序号 更新 快捷键 配置 重置 资源管理器 右键 菜单 注册 清理 同步 目录 分享"},
 		{preferencesSessionID, preferencesSessionPage, historyIcon, 0, "Session", "Restore session, drafts, and admin cache", "恢复上次会话、草稿与提权保存缓存", "session restore unsaved temp admin cache duration timeout clear 会话 恢复 未保存 临时 提权 缓存 时长"},
 		{preferencesEditingID, preferencesEditingPage, codeIcon, 0, "Editing", "Tabs, indentation, and brackets", "制表符、缩进和括号", "editing tab width indent spaces tabs auto bracket detect editorconfig rainbow csv 编辑 制表符 缩进 空格 括号 自动检测"},
-		{preferencesViewID, preferencesViewPage, eyeIcon, 0, "View", "Appearance and editor display", "主题和编辑器显示", "view theme light dark monokai font wrap line numbers whitespace eol indent guide zoom header layout compact tabs minimal menu toolbar 视图 外观 主题 深色 浅色 字体 换行 行号 空白 行尾 缩进 缩放 顶栏 布局 紧凑标签 极简菜单 汉堡"},
+		{preferencesViewID, preferencesViewPage, eyeIcon, 0, "View", "Appearance and editor display", "主题和编辑器显示", "view theme light dark monokai font wrap line numbers whitespace eol indent guide zoom header layout compact tabs minimal menu toolbar style token colors keyword string comment number function palette 视图 外观 主题 深色 浅色 字体 换行 行号 空白 行尾 缩进 缩放 顶栏 布局 紧凑标签 极简菜单 汉堡 样式 配色 颜色 关键字 字符串 注释 数字 函数"},
 		{preferencesSymbolsID, preferencesSymbolsPage, hashIcon, 0, "Symbols", "Non-printing characters", "不可打印字符", "symbols non-printing npc control unicode eol identity abbreviation codepoint 符号 不可打印 控制字符 码位 缩写"},
+		{preferencesRedactionID, preferencesRedactionPage, lockIcon, 0, "Privacy", "Local smart redaction (off by default)", "本地智能脱敏（默认关闭）", "redaction redact privacy sensitive secret mask bearer jwt token credential password api key ip email phone local smart 脱敏 隐私 敏感 机密 掩码 令牌 凭据 密码 邮箱 电话 智能"},
+		{preferencesStylesID, preferencesStylesPage, paletteBrushIcon, 0, "Styles", "Token color overrides", "Token 颜色覆写", "style styles colors token overrides keyword string comment number function background foreground palette 样式 配色 颜色 覆写 关键字 字符串 注释 数字 函数 背景 前景"},
 		{preferencesPrintID, preferencesPrintPage, printIcon, 1, "Print", "Margins & print fonts", "边距与打印字体", "print wysiwyg invert margin mm line numbers form feed header footer left middle right variable path date time font size bold italic typography 打印 颜色 页边距 行号 换页 页眉 页脚 变量 路径 日期 时间 打印字体 字号 粗体 斜体"},
 		{preferencesShortcutsID, preferencesShortcutsPage, keyboardIcon, 2, "Shortcuts", "Search and customize keybindings", "搜索、录制与自定义全部快捷键", "shortcuts keybindings hotkey keyboard map bind reset 快捷键 按键 绑定 映射 冲突"},
+		{preferencesSyncID, preferencesSyncPage, refreshIcon, 2, "Sync", "Serverless config sync folder", "无服务配置同步目录", "sync config folder directory share pack icloud onedrive git 同步 配置 目录 分享 云盘"},
 		{preferencesAboutID, preferencesAboutPage, infoIcon, 2, "About & Updates", "VivaPad build and software updates", "VivaPad 构建信息和软件更新", "about version build commit platform update channel beta auto check download install links github issues 关于 版本 平台 构建 更新 渠道 下载 安装 反馈"},
 	}
 }
@@ -324,13 +327,20 @@ func (state *model) paintPreferencesDialog(canvas *gfx.Canvas, size gfx.Size) {
 			gfx.Stop(1, surface.brandStops[1]),
 		})
 		canvas.DrawIcon(codeIcon, crestRect.Inset(gfx.All(6)), surface.brandText)
-		state.settingsLabel(canvas, "VivaPad", gfx.Rect{X: x + 50, Y: y + 13, Width: sidebar - 104, Height: 18}, palette.text, 13.5, gfx.WeightSemibold)
-		state.interfaceLabel(canvas, state.tr("Preferences", "偏好设置"), gfx.Rect{X: x + 50, Y: y + 32, Width: sidebar - 104, Height: 14}, palette.muted, 9.5)
-		verText := shortVersionBadge()
-		badgeW := max(28, canvas.TextWidthWeight(verText, 9.5, gfx.WeightSemibold)+12)
-		verBadge := gfx.Rect{X: x + sidebar - badgeW - 14, Y: y + 19, Width: badgeW, Height: 17}
-		canvas.RoundedBorder(verBadge, 8.5, 1, surface.accentBorder, surface.accentSoft)
-		canvas.LabelCenter(verText, verBadge, gfx.TextStyle{Size: 9.5, Color: surface.accent, Weight: gfx.WeightSemibold})
+		headerTextW := sidebar - 64
+		showVersion := sidebar >= 205
+		if showVersion {
+			headerTextW = sidebar - 104
+		}
+		state.settingsLabel(canvas, "VivaPad", gfx.Rect{X: x + 50, Y: y + 13, Width: headerTextW, Height: 18}, palette.text, 13.5, gfx.WeightSemibold)
+		state.interfaceLabel(canvas, state.tr("Preferences", "偏好设置"), gfx.Rect{X: x + 50, Y: y + 32, Width: headerTextW, Height: 14}, palette.muted, 9.5)
+		if showVersion {
+			verText := shortVersionBadge()
+			badgeW := max(28, canvas.TextWidthWeight(verText, 9.5, gfx.WeightSemibold)+12)
+			verBadge := gfx.Rect{X: x + sidebar - badgeW - 14, Y: y + 19, Width: badgeW, Height: 17}
+			canvas.RoundedBorder(verBadge, 8.5, 1, surface.accentBorder, surface.accentSoft)
+			canvas.LabelCenter(verText, verBadge, gfx.TextStyle{Size: 9.5, Color: surface.accent, Weight: gfx.WeightSemibold})
+		}
 	} else {
 		state.settingsLabel(canvas, state.tr("Settings", "设置"), gfx.Rect{X: x + 18, Y: y + 12, Width: sidebar - 32, Height: 26}, palette.text, 15, gfx.WeightSemibold)
 	}
@@ -610,6 +620,12 @@ func (state *model) paintPreferencesDialog(canvas *gfx.Canvas, size gfx.Size) {
 		state.paintShortcutsPreferences(canvas, body)
 	case preferencesAboutPage:
 		state.paintUpdatePreferences(canvas, body)
+	case preferencesRedactionPage:
+		state.paintRedactionPreferences(canvas, body, rowHeight)
+	case preferencesStylesPage:
+		state.paintStylePreferences(canvas, body, rowHeight)
+	case preferencesSyncPage:
+		state.paintSyncPreferences(canvas, body, rowHeight)
 	}
 	canvas.Unclip()
 

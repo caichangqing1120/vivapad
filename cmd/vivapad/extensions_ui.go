@@ -388,11 +388,7 @@ func (state *model) consumeExtensionResult() {
 			for i, d := range reply.result.Decorations {
 				decs[i] = workbench.LineDecoration{Line: d.Line, Badge: d.Badge, Color: d.Color, Hover: d.Hover}
 			}
-			key := job.doc.Path
-			if key == "" {
-				key = job.doc.Name
-			}
-			state.ensureWorkbench().SetDecorations(key, "ext:"+job.ext.Manifest.ID, decs)
+			state.ensureWorkbench().SetDecorations(documentDecorationKey(job.doc), "ext:"+job.ext.Manifest.ID, decs)
 		}
 		if panel := reply.result.Panel; panel != nil {
 			var pb strings.Builder

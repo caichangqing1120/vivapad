@@ -47,7 +47,7 @@ var paletteCuratedOrder = map[string]int{
 var paletteCommands = [...]struct{ command, english, chinese string }{
 	{"Preferences...", "Preferences", "偏好设置"},
 	{shortcutMapperCommand, "Shortcut Mapper", "快捷键管理"},
-	{styleConfiguratorCommand, "Style Configurator", "配色与样式配置"},
+	{smartRedactCommand, "Edit: Smart Redact Sensitive Data", "编辑：一键脱敏"},
 	{udlManagerCommand, "User Defined Language (UDL) Manager", "用户自定义语言管理"},
 	{batchConvertCommand, "Batch Convert Encoding / Line Endings", "批量转换编码与换行符"},
 	{compareSplitCommand, "Compare with Other View (Active Tabs)", "对比两个视图的活动标签页"},
@@ -140,7 +140,6 @@ var paletteCommands = [...]struct{ command, english, chinese string }{
 	{"HTML Unescape", "Encode: HTML Unescape", "编码：HTML 实体反转义"},
 	{"Decode JWT", "Encode: Decode JWT", "编码：解码 JWT"},
 	{"Line Frequency Stats", "Lines: Frequency Statistics", "行操作：统计行频次"},
-	{extractRegexMatchesCommand, "Tools: Extract Regex Matches to Tab", "工具：提取正则匹配到新标签"},
 	{extensionsCommand, "Extensions: Manage Extensions", "扩展：管理外部扩展"},
 	{timestampCommand, "Convert: Unix Timestamp", "转换：Unix 时间戳互转"},
 	{"Generate...", "Hash: Generate Digest (MD5/SHA)", "哈希：生成摘要 (MD5/SHA)"},
@@ -165,9 +164,8 @@ var paletteCommands = [...]struct{ command, english, chinese string }{
 	{"Trim Trailing Space", "Blank: Trim Trailing Space", "空白清理：去除行尾空格"},
 	// View, Panels, Encoding & Macro
 	{"Folder as Workspace", "View: Toggle Workspace Panel", "视图：切换工作区面板"},
-	{"Function List", "View: Toggle Function List", "视图：切换函数列表"},
 	{"Document List", "View: Toggle Document List", "视图：切换文档列表"},
-	{outlinePanelCommand, "View: Toggle Outline Panel", "视图：切换结构大纲面板"},
+	{structureOutlineCommand, "View: Toggle Structure Outline", "视图：切换结构大纲"},
 	{archiveExplorerCommand, "View: Toggle Archive Explorer", "视图：切换归档包浏览器"},
 	{markdownPreviewCommand, "View: Toggle Markdown Preview", "视图：切换 Markdown 实时预览"},
 	{markdownPreviewOnlyCommand, "View: Toggle Markdown Preview Only", "视图：切换 Markdown 仅预览"},
@@ -266,6 +264,9 @@ func (state *model) openCommandPalette(mode string, returnFocus gfx.ID) {
 			continue
 		}
 		if command.command == administratorWindowCommand && runtime.GOOS != "windows" {
+			continue
+		}
+		if command.command == smartRedactCommand && !state.redactionEnabled() {
 			continue
 		}
 		if (command.command == headerLayoutCompactCommand || command.command == headerLayoutMinimalCommand) && state.usesNativeMenuBar() {

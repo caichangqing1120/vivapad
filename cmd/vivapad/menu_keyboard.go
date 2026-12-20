@@ -132,7 +132,7 @@ func (state *model) menuFocusableEntries(menu int) []menuFocusEntry {
 		return entries
 	}
 
-	cmds := menuCommands[menu]
+	cmds := state.menuCommandsFor(menu)
 	count := len(cmds)
 	if menu == menuIndexFile {
 		count = fileMenuCount()
@@ -179,15 +179,15 @@ func (state *model) revealMenuVisualRow(menu, rowPos int) {
 	case menuIndexFile:
 		reveal(&state.fileMenuOffset, state.fileMenuVisible, fileMenuCount())
 	case menuIndexEdit:
-		reveal(&state.editMenuOffset, state.editMenuVisible, len(menuCommands[menuIndexEdit]))
+		reveal(&state.editMenuOffset, state.editMenuVisible, len(state.menuCommandsFor(menuIndexEdit)))
 	case menuIndexSearch:
-		reveal(&state.searchMenuOffset, state.searchMenuVisible, len(menuCommands[menuIndexSearch]))
+		reveal(&state.searchMenuOffset, state.searchMenuVisible, len(state.menuCommandsFor(menuIndexSearch)))
 	case menuIndexView:
-		reveal(&state.viewMenuOffset, state.viewMenuVisible, len(menuCommands[menuIndexView]))
+		reveal(&state.viewMenuOffset, state.viewMenuVisible, len(state.menuCommandsFor(menuIndexView)))
 	case menuIndexSettings:
-		reveal(&state.settingsMenuOffset, state.settingsMenuVisible, len(menuCommands[menuIndexSettings]))
+		reveal(&state.settingsMenuOffset, state.settingsMenuVisible, len(state.menuCommandsFor(menuIndexSettings)))
 	case menuIndexTools:
-		reveal(&state.toolsMenuOffset, state.toolsMenuVisible, len(menuCommands[menuIndexTools]))
+		reveal(&state.toolsMenuOffset, state.toolsMenuVisible, len(state.menuCommandsFor(menuIndexTools)))
 	case menuIndexWindow:
 		reveal(&state.windowRecentOffset, state.windowRecentVisible, min(40, len(state.activeViewTabs())))
 	case menuIndexLanguage:

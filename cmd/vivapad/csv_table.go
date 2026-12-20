@@ -30,6 +30,11 @@ var (
 	csvExportJSONID      = tree.ID(page, "csv-export-json")
 	csvExportMDID        = tree.ID(page, "csv-export-markdown")
 	csvExportSQLID       = tree.ID(page, "csv-export-sql")
+	csvExportMenuID      = tree.ID(page, "csv-export-menu")
+	csvColMenuCopyID     = tree.ID(page, "csv-col-menu-copy")
+	csvColMenuSortID     = tree.ID(page, "csv-col-menu-sort")
+	csvColMenuStatsID    = tree.ID(page, "csv-col-menu-stats")
+	csvColMenuPanelID    = tree.ID(page, "csv-col-menu-panel")
 	csvCloseTableID      = tree.ID(page, "csv-close-table")
 	csvCellInputID       = tree.ID(page, "csv-cell-input")
 	csvCellApplyID       = tree.ID(page, "csv-cell-apply")
@@ -87,6 +92,11 @@ type csvTableState struct {
 	statsCol        int
 	statsValid      bool
 	cachedStats     csvtable.Stats
+	exportMenuOpen  bool
+	exportMenuRect  gfx.Rect
+	colMenuOpen     bool
+	colMenuCol      int
+	colMenuPoint    gfx.Point
 }
 
 func (st *csvTableState) isVirtual() bool {
@@ -424,37 +434,17 @@ func (state *model) paintCSVTable(canvas *gfx.Canvas, bounds gfx.Rect, pane int,
 	backRect := gfx.Rect{X: rx - backW, Y: bar.Y + 5, Width: backW, Height: 26}
 	rx = backRect.X - 6
 
-	sqlLabel := "SQL"
-	sqlW := state.settingsButtonWidth(canvas, sqlLabel)
-	sqlRect := gfx.Rect{X: rx - sqlW, Y: bar.Y + 5, Width: sqlW, Height: 26}
-	rx = sqlRect.X - 4
-
-	mdLabel := "Markdown"
-	mdW := state.settingsButtonWidth(canvas, mdLabel)
-	mdRect := gfx.Rect{X: rx - mdW, Y: bar.Y + 5, Width: mdW, Height: 26}
-	rx = mdRect.X - 4
-
-	jsonLabel := "JSON"
-	jsonW := state.settingsButtonWidth(canvas, jsonLabel)
-	jsonRect := gfx.Rect{X: rx - jsonW, Y: bar.Y + 5, Width: jsonW, Height: 26}
-	rx = jsonRect.X - 4
-
 	activeDelim := ','
 	if st.table != nil && st.table.Delimiter != 0 {
 		activeDelim = st.table.Delimiter
 	} else if st.virtual != nil && st.virtual.Delimiter != 0 {
 		activeDelim = st.virtual.Delimiter
 	}
-	csvExpLabel := "CSV"
-	if activeDelim == '\t' {
-		csvExpLabel = "TSV"
-	}
-	var csvExpRect gfx.Rect
-	if bounds.Width >= 820 {
-		csvExpW := state.settingsButtonWidth(canvas, csvExpLabel)
-		csvExpRect = gfx.Rect{X: rx - csvExpW, Y: bar.Y + 5, Width: csvExpW, Height: 26}
-		rx = csvExpRect.X - 6
-	}
+	exportLabel := state.tr("Export", "导出") + " ▾"
+	exportW := state.settingsButtonWidth(canvas, exportLabel)
+	csvExpMenuRect := gfx.Rect{X: rx - exportW, Y: bar.Y + 5, Width: exportW, Height: 26}
+	rx = csvExpMenuRect.X - 6
+	st.exportMenuRect = csvExpMenuRect
 
 	statsLabel := state.tr("Stats", "列统计")
 	var statsRect gfx.Rect
@@ -584,28 +574,63 @@ func (state *model) paintCSVTable(canvas *gfx.Canvas, bounds gfx.Rect, pane int,
 	if statsRect.Width > 0 && state.settingsButton(canvas, csvStatsBtnID, statsRect, statsLabel, false) {
 		state.command(csvStreamStatsCommand)
 	}
-	if csvExpRect.Width > 0 && state.settingsButton(canvas, csvExportCSVID, csvExpRect, csvExpLabel, false) && len(cols) > 0 {
-		ext := ".csv"
-		delim := ','
-		if activeDelim == '\t' {
-			ext = ".tsv"
-			delim = '\t'
+	if state.settingsButton(canvas, csvExportMenuID, csvExpMenuRect, exportLabel, st.exportMenuOpen) {
+		st.exportMenuOpen = !st.exportMenuOpen
+		st.colMenuOpen = false
+	}
+	if st.exportMenuOpen && len(cols) > 0 {
+		items := []struct {
+			id         gfx.ID
+			label      string
+			format     func(*csvtable.Table, []int) (string, error)
+			title, ext string
+		}{
+			{csvExportCSVID, "CSV", func(tbl *csvtable.Table, idx []int) (string, error) {
+				delim := ','
+				if activeDelim == '\t' {
+					delim = '\t'
+				}
+				return tbl.ExportDelimited(idx, delim)
+			}, "", ""},
+			{csvExportJSONID, "JSON", (*csvtable.Table).ExportJSON, "export.json", ".json"},
+			{csvExportMDID, "Markdown", (*csvtable.Table).ExportMarkdown, "export.md", ".md"},
+			{csvExportSQLID, "SQL", func(tbl *csvtable.Table, idx []int) (string, error) {
+				base := strings.TrimSuffix(filepath.Base(doc.Name), filepath.Ext(doc.Name))
+				return tbl.ExportSQL(base, idx)
+			}, "export.sql", ".sql"},
 		}
-		export("filtered"+ext, ext, func(tbl *csvtable.Table, idx []int) (string, error) {
-			return tbl.ExportDelimited(idx, delim)
-		})
-	}
-	if state.settingsButton(canvas, csvExportJSONID, jsonRect, jsonLabel, false) && len(cols) > 0 {
-		export("export.json", ".json", (*csvtable.Table).ExportJSON)
-	}
-	if state.settingsButton(canvas, csvExportMDID, mdRect, mdLabel, false) && len(cols) > 0 {
-		export("export.md", ".md", (*csvtable.Table).ExportMarkdown)
-	}
-	if state.settingsButton(canvas, csvExportSQLID, sqlRect, sqlLabel, false) && len(cols) > 0 {
-		base := strings.TrimSuffix(filepath.Base(doc.Name), filepath.Ext(doc.Name))
-		export("export.sql", ".sql", func(tbl *csvtable.Table, idx []int) (string, error) {
-			return tbl.ExportSQL(base, idx)
-		})
+		if activeDelim == '\t' {
+			items[0].label = "TSV"
+		}
+		items[0].title, items[0].ext = "filtered.csv", ".csv"
+		if activeDelim == '\t' {
+			items[0].title, items[0].ext = "filtered.tsv", ".tsv"
+		}
+		canvas.PushLayer(5)
+		panelH := float32(len(items)*26 + 8)
+		panel := gfx.Rect{X: csvExpMenuRect.X, Y: csvExpMenuRect.Y + csvExpMenuRect.Height + 2, Width: max(float32(132), csvExpMenuRect.Width), Height: panelH}
+		if panel.X+panel.Width > bounds.X+bounds.Width-4 {
+			panel.X = bounds.X + bounds.Width - panel.Width - 4
+		}
+		state.paintElevatedSurface(canvas, panel, 8)
+		for index, item := range items {
+			row := gfx.Rect{X: panel.X + 4, Y: panel.Y + 4 + float32(index)*26, Width: panel.Width - 8, Height: 26}
+			id := item.id
+			if canvas.Hovered() == id {
+				canvas.Rounded(row, 5, palette.hover)
+			}
+			label := item.label
+			if index == 0 {
+				label = state.tr("Delimited (", "分隔文本 (") + item.label + ")"
+			}
+			canvas.Label(canvas.FitLine(label, 11, gfx.WeightRegular, row.Width-12), row.Inset(gfx.Insets{Left: 8, Right: 8}), gfx.TextStyle{Size: 11, Color: palette.text})
+			canvas.HitWithOptions(id, row, label, gfx.HitOptions{Role: gfx.RoleMenuItem})
+			if canvas.Clicked(id) {
+				st.exportMenuOpen = false
+				export(item.title, item.ext, item.format)
+			}
+		}
+		canvas.PopLayer()
 	}
 	if state.settingsButton(canvas, csvCloseTableID, backRect, backLabel, false) {
 		st.open = false
@@ -746,6 +771,45 @@ func (state *model) paintCSVTable(canvas *gfx.Canvas, bounds gfx.Rect, pane int,
 		}
 		resizeHit := gfx.Rect{X: rc.x + rc.width - 5, Y: headerRect.Y, Width: 9, Height: headerH}
 		canvas.HitWithOptions(resizeID, resizeHit, state.tr("Resize column", "拖拽调整列宽"), gfx.HitOptions{Role: gfx.RoleSeparator, Cursor: gfx.PointerCursorResizeHorizontal, SkipFocus: true})
+	}
+	if st.colMenuOpen && st.colMenuCol >= 0 && st.colMenuCol < len(cols) {
+		canvas.PushLayer(5)
+		menuItems := []struct {
+			id      gfx.ID
+			label   string
+			command int
+		}{
+			{csvColMenuCopyID, state.tr("Copy Column", "复制列"), 0},
+			{csvColMenuSortID, state.tr("Sort Column", "按列排序"), 1},
+			{csvColMenuStatsID, state.tr("Column Stats", "列统计"), 2},
+		}
+		panelH := float32(len(menuItems)*26 + 8)
+		panel := gfx.Rect{X: st.colMenuPoint.X, Y: st.colMenuPoint.Y, Width: 168, Height: panelH}
+		panel.X = min(max(gridBounds.X+4, panel.X), max(gridBounds.X+4, gridBounds.X+gridBounds.Width-panel.Width-4))
+		panel.Y = min(max(gridBounds.Y+4, panel.Y), max(gridBounds.Y+4, gridBounds.Y+gridBounds.Height-panelH-4))
+		state.paintElevatedSurface(canvas, panel, 8)
+		canvas.HitWithOptions(csvColMenuPanelID, panel, state.tr("Column actions", "列操作"), gfx.HitOptions{Role: gfx.RoleMenu})
+		for index, item := range menuItems {
+			row := gfx.Rect{X: panel.X + 4, Y: panel.Y + 4 + float32(index)*26, Width: panel.Width - 8, Height: 26}
+			if canvas.Hovered() == item.id {
+				canvas.Rounded(row, 5, palette.hover)
+			}
+			canvas.Label(canvas.FitLine(item.label, 11, gfx.WeightRegular, row.Width-12), row.Inset(gfx.Insets{Left: 8, Right: 8}), gfx.TextStyle{Size: 11, Color: palette.text})
+			canvas.HitWithOptions(item.id, row, item.label, gfx.HitOptions{Role: gfx.RoleMenuItem})
+			if canvas.Clicked(item.id) {
+				st.colMenuOpen = false
+				switch item.command {
+				case 0:
+					state.copyCSVColumn(st, st.colMenuCol)
+				case 1:
+					state.sortCSVColumn(st, st.colMenuCol)
+				case 2:
+					st.selectedCol = st.colMenuCol
+					state.command(csvStreamStatsCommand)
+				}
+			}
+		}
+		canvas.PopLayer()
 	}
 
 	rowH := float32(24)

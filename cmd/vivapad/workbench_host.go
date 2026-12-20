@@ -31,6 +31,16 @@ const (
 	cmdIDEcosystemInstallLang  = "ecosystem.install_lang_pack"
 )
 
+// documentDecorationKey returns the stable workbench registry key for a
+// document's extension decorations. Pointer identity survives Save As, rename,
+// and duplicate untitled names, and is cleared when the document is released.
+func documentDecorationKey(doc *document.Document) string {
+	if doc == nil {
+		return ""
+	}
+	return fmt.Sprintf("doc:%p", doc)
+}
+
 type modelCommandContext struct {
 	state *model
 }
@@ -62,6 +72,9 @@ func (c modelCommandContext) ActiveDocument() workbench.DocumentState {
 }
 
 func (c modelCommandContext) ActiveText() string {
+	if c.state == nil || c.state.space == nil {
+		return ""
+	}
 	doc := c.state.space.Current()
 	if doc == nil || doc.LargeFile() != nil {
 		return ""
@@ -70,6 +83,9 @@ func (c modelCommandContext) ActiveText() string {
 }
 
 func (c modelCommandContext) ActiveSelection() string {
+	if c.state == nil || c.state.space == nil {
+		return ""
+	}
 	doc := c.state.space.Current()
 	if doc == nil || doc.LargeFile() != nil {
 		return ""
@@ -87,10 +103,16 @@ func (c modelCommandContext) ActiveSelection() string {
 }
 
 func (c modelCommandContext) ActiveLanguage() string {
+	if c.state == nil || c.state.space == nil {
+		return ""
+	}
 	return c.state.languageFor(c.state.space.Current())
 }
 
 func (c modelCommandContext) ActiveFilePath() string {
+	if c.state == nil || c.state.space == nil {
+		return ""
+	}
 	if doc := c.state.space.Current(); doc != nil {
 		return doc.Path
 	}
@@ -113,6 +135,9 @@ func (c modelCommandContext) IsLargeFile() bool {
 }
 
 func (c modelCommandContext) ReplaceActiveText(next string) error {
+	if c.state == nil || c.state.space == nil {
+		return fmt.Errorf("no active document")
+	}
 	doc := c.state.space.Current()
 	if doc == nil {
 		return fmt.Errorf("no active document")

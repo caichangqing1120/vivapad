@@ -93,6 +93,8 @@ func (state *model) applyPreferences(stored preferences.State) {
 		state.clearPortableTheme()
 	}
 	state.styles = stored.Styles
+	state.prefStyleLoaded = false
+	state.redaction = stored.Redaction
 	state.fontSize, state.subFontSize, state.zoomSync, state.tabWidth = stored.FontSize, stored.SubFontSize, stored.ZoomSync, stored.TabWidth
 	state.wrap, state.showLineNumbers = stored.Wrap, stored.LineNumbers
 	state.indentMode, state.autoIndent, state.autoClose = stored.IndentMode, stored.AutoIndent, stored.AutoClose
@@ -189,5 +191,6 @@ func (state *model) currentPreferences() preferences.State {
 		KeymapPreset:          state.activeKeymapPreset,
 		Print:                 state.printSettings,
 		WebSearch:             state.webSearch,
+		Redaction:             state.redaction,
 	}
 }

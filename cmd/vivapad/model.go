@@ -11,6 +11,7 @@ import (
 	"vivapad/internal/document"
 	"vivapad/internal/external"
 	"vivapad/internal/foldertree"
+	"vivapad/internal/preferences"
 	"vivapad/internal/printing"
 	"vivapad/internal/recovery"
 	"vivapad/internal/runcommand"
@@ -537,6 +538,7 @@ func newModel() *model {
 		lastRecovery: recovery.State{Active: -1},
 	}
 	state.winHeaderScheme = "A"
+	state.redaction = preferences.DefaultRedaction()
 	state.markdownSplit.ratio = 0.5
 	state.fontLigatures = true
 	state.smoothWheel = true

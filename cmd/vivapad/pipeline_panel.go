@@ -41,6 +41,7 @@ var pipelineRecipes = [...]struct {
 	{"JSONL .msg", "JSONL 提取", `jq .msg | nonempty`},
 	{"Dedup & Sort", "去重排序", `trim | nonempty | uniq | sort`},
 	{"Unescape JSON", "解转义美化", `unescape`},
+	{"Redact Secrets", "脱敏敏感信息", `redact`},
 }
 
 type pipelineScopeKind uint8
@@ -96,6 +97,7 @@ type pipelineUIState struct {
 	lastSigLen   int
 	lastSigH     uint64
 	lastSpec     string
+	lastRedact   string
 	lastSelA     int
 	lastSelB     int
 	scope        pipelineScopeKind
@@ -140,10 +142,19 @@ func (state *model) ensurePipelineUI() *pipelineUIState {
 		state.pipelineUI = &pipelineUIState{
 			query:      text.NewEditor(""),
 			lastSpec:   "\x00",
+			lastRedact: "\x00",
 			historyIdx: -1,
 		}
 	}
 	return state.pipelineUI
+}
+
+func (state *model) pipelineRedactSignature() string {
+	opts := state.pipelineRedactOptions()
+	if !opts.Enabled {
+		return "off"
+	}
+	return fmt.Sprintf("%t/%t/%t/%t/%t", opts.Rules.BearerJWT, opts.Rules.CredentialAssignments, opts.Rules.IP, opts.Rules.Email, opts.Rules.Phone)
 }
 
 func (state *model) cancelPipelineJob() {
@@ -168,6 +179,7 @@ func (state *model) cancelPipelineJob() {
 	ui.resultValid = false
 	ui.lastDoc = nil
 	ui.lastSpec = "\x00"
+	ui.lastRedact = "\x00"
 }
 
 func (state *model) recordPipelineHistory(spec string) {
@@ -236,6 +248,7 @@ func (state *model) consumePipelineResult() {
 				ui.query.String() != job.spec {
 				ui.resultValid = false
 				ui.lastSpec = "\x00"
+				ui.lastRedact = "\x00"
 				state.invalidator.Invalidate()
 				return
 			}
@@ -243,6 +256,7 @@ func (state *model) consumePipelineResult() {
 			if !ok || selA != job.selA || selB != job.selB || scope != job.scope {
 				ui.resultValid = false
 				ui.lastSpec = "\x00"
+				ui.lastRedact = "\x00"
 				state.invalidator.Invalidate()
 				return
 			}
@@ -310,6 +324,7 @@ func (state *model) runPipelineOnFullLargeFile(doc *document.Document) {
 	readLen := min(totalLen, int64(pipeline.MaxOutputBytes))
 	capped := totalLen > int64(pipeline.MaxOutputBytes)
 	srcReader := io.NewSectionReader(snap.reader(), 0, readLen)
+	redactOpts := state.pipelineRedactOptions()
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &pipelineAsyncJob{doc: doc, full: true, cancel: cancel, reply: make(chan pipelineAsyncReply, 1)}
 	ui.fullJob = job
@@ -349,7 +364,7 @@ func (state *model) runPipelineOnFullLargeFile(doc *document.Document) {
 			wake()
 			return
 		}
-		res, err := pipeline.ExecuteContext(ctx, b.String(), spec)
+		res, err := pipeline.ExecuteContextWithRedact(ctx, b.String(), spec, redactOpts)
 		job.reply <- pipelineAsyncReply{result: res, err: err, full: true, capped: capped}
 		wake()
 	})
@@ -563,10 +578,11 @@ func (state *model) syncPipelinePreviewMode(doc *document.Document, forceSync bo
 	ed, srcRev, baseRev, largeTop := state.pipelineSourceIdentity(doc)
 	sigLen, sigH := contentSignature(src)
 	spec := ui.query.String()
+	redactSig := state.pipelineRedactSignature()
 	if ui.lastDoc == doc && ui.lastEditor == ed && ui.lastSrcRev == srcRev &&
 		ui.lastBaseRev == baseRev && ui.lastLargeTop == largeTop &&
 		ui.lastSigLen == sigLen && ui.lastSigH == sigH &&
-		ui.lastSpec == spec && ui.lastSelA == selA && ui.lastSelB == selB && ui.scope == scope {
+		ui.lastSpec == spec && ui.lastRedact == redactSig && ui.lastSelA == selA && ui.lastSelB == selB && ui.scope == scope {
 		if forceSync && (!ui.resultValid || ui.running || ui.resultGen != ui.generation) {
 			if ui.job != nil && ui.job.cancel != nil {
 				ui.job.cancel()
@@ -575,14 +591,14 @@ func (state *model) syncPipelinePreviewMode(doc *document.Document, forceSync bo
 			ui.generation++
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			res, err := pipeline.ExecuteContext(ctx, src, spec)
+			res, err := pipeline.ExecuteContextWithRedact(ctx, src, spec, state.pipelineRedactOptions())
 			ui.applyPipelineResult(src, res, err)
 		}
 		return
 	}
 	ui.lastDoc, ui.lastEditor, ui.lastSrcRev, ui.lastBaseRev, ui.lastLargeTop = doc, ed, srcRev, baseRev, largeTop
 	ui.lastSigLen, ui.lastSigH = sigLen, sigH
-	ui.lastSpec, ui.lastSelA, ui.lastSelB = spec, selA, selB
+	ui.lastSpec, ui.lastRedact, ui.lastSelA, ui.lastSelB = spec, redactSig, selA, selB
 	ui.scope = scope
 	ui.scopeLines = pipelineInputLineCount(src)
 	ui.offset = 0
@@ -599,12 +615,13 @@ func (state *model) syncPipelinePreviewMode(doc *document.Document, forceSync bo
 		ui.running = false
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		res, err := pipeline.ExecuteContext(ctx, src, spec)
+		res, err := pipeline.ExecuteContextWithRedact(ctx, src, spec, state.pipelineRedactOptions())
 		ui.applyPipelineResult(src, res, err)
 		return
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
+	redactOpts := state.pipelineRedactOptions()
 	job := &pipelineAsyncJob{
 		gen:      gen,
 		doc:      doc,
@@ -631,7 +648,7 @@ func (state *model) syncPipelinePreviewMode(doc *document.Document, forceSync bo
 			return
 		case <-timer.C:
 		}
-		res, err := pipeline.ExecuteContext(ctx, src, spec)
+		res, err := pipeline.ExecuteContextWithRedact(ctx, src, spec, redactOpts)
 		job.reply <- pipelineAsyncReply{gen: gen, result: res, err: err}
 		wake()
 	})

@@ -206,7 +206,7 @@ func menuCommandIcon(command string) (gfx.Icon, bool) {
 		return redoIcon, true
 	case "Cut":
 		return cutIcon, true
-	case "Copy", "Copy to Clipboard", "Copy Styled Text":
+	case "Copy", "Copy to Clipboard", "Copy Styled Text", copyRedactedCommand:
 		return copyIcon, true
 	case "Paste", pasteSpecialCommand, clipboardRingCommand:
 		return pasteIcon, true
@@ -214,7 +214,7 @@ func menuCommandIcon(command string) (gfx.Icon, bool) {
 		return selectAllIcon, true
 	case "Duplicate Line":
 		return duplicateIcon, true
-	case readOnlyCurrentCommand, "Read-Only in Notepad++":
+	case readOnlyCurrentCommand, "Read-Only in Notepad++", smartRedactCommand:
 		return lockIcon, true
 	case formatDocumentCommand:
 		return sparklesIcon, true
@@ -246,7 +246,7 @@ func menuCommandIcon(command string) (gfx.Icon, bool) {
 
 	case "Document List", "Document Map", archiveExplorerCommand:
 		return sidebarIcon, true
-	case "Function List", outlinePanelCommand:
+	case "Function List", outlinePanelCommand, structureOutlineCommand:
 		return codeIcon, true
 	case stickyScrollCommand:
 		return pinIcon, true

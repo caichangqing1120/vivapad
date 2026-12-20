@@ -1,6 +1,10 @@
 package main
 
 import (
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -35,15 +39,17 @@ type markdownSplitState struct {
 }
 
 type markdownPreviewState struct {
-	markdownPreviewOpen bool
-	markdownPreviewOnly bool
-	markdownMenuEnabled bool
-	markdownScrollY     float32
-	markdownMaxScroll   float32
-	markdownBody        gfx.Rect
-	markdownBarGrabY    float32
-	markdownSplit       markdownSplitState
-	markdownSync        markdownPreviewSyncState
+	markdownPreviewOpen    bool
+	markdownPreviewOnly    bool
+	markdownMenuEnabled    bool
+	markdownScrollY        float32
+	markdownMaxScroll      float32
+	markdownBody           gfx.Rect
+	markdownBarGrabY       float32
+	markdownSplit          markdownSplitState
+	markdownSync           markdownPreviewSyncState
+	markdownHeadingAnchors map[string]float32
+	markdownPendingAnchor  string
 }
 
 func (state *model) canShowMarkdownPreview(doc *document.Document) bool {
@@ -156,6 +162,78 @@ func (state *model) cachedMarkdownBlocks(doc *document.Document) []markdown.Bloc
 	return blocks
 }
 
+func markdownHeadingSlug(text string) string {
+	var b strings.Builder
+	lastDash := false
+	for _, r := range strings.ToLower(strings.TrimSpace(text)) {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_':
+			b.WriteRune(r)
+			lastDash = false
+		case unicode.IsSpace(r) || r == '-':
+			if b.Len() > 0 && !lastDash {
+				b.WriteByte('-')
+				lastDash = true
+			}
+		default:
+			// GitHub-style heading anchors drop punctuation.
+		}
+	}
+	return strings.Trim(b.String(), "-")
+}
+
+func (state *model) handleMarkdownLinkClick(doc *document.Document, rawURL string) {
+	trimmed := strings.TrimSpace(rawURL)
+	if strings.HasPrefix(trimmed, "#") {
+		slug := markdownHeadingSlug(strings.TrimPrefix(trimmed, "#"))
+		if y, ok := state.markdownHeadingAnchors[slug]; ok {
+			state.markdownScrollY = min(max(0, y), state.markdownMaxScroll)
+			state.notice = state.tr("Jumped to heading: ", "已跳转到标题：") + strings.TrimPrefix(trimmed, "#")
+			state.invalidator.Invalidate()
+			return
+		}
+		// Forward links may point at headings painted later in the same frame.
+		state.markdownPendingAnchor = slug
+		state.invalidator.Invalidate()
+		return
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		openFn := state.openURLFn
+		if openFn == nil {
+			openFn = app.OpenURL
+		}
+		if err := openFn(trimmed); err != nil {
+			_ = app.SetClipboardText(trimmed)
+			state.notice = state.tr("Copied link URL: ", "无法打开浏览器，已复制链接：") + trimmed
+		} else {
+			state.notice = state.tr("Opened link in browser: ", "已在默认浏览器打开：") + trimmed
+		}
+		return
+	}
+	if doc != nil && doc.Path != "" && !strings.Contains(lower, "://") && !strings.HasPrefix(lower, "mailto:") {
+		pathPart, fragment, hasFragment := strings.Cut(trimmed, "#")
+		if decoded, err := url.PathUnescape(pathPart); err == nil {
+			pathPart = decoded
+		}
+		if pathPart == "" && hasFragment {
+			state.handleMarkdownLinkClick(doc, "#"+fragment)
+			return
+		}
+		resolved := filepath.Clean(filepath.Join(filepath.Dir(doc.Path), filepath.FromSlash(pathPart)))
+		if info, err := os.Stat(resolved); err == nil && info.Mode().IsRegular() {
+			if state.openDocumentPaths([]string{resolved}) {
+				state.notice = state.tr("Opened linked file: ", "已打开链接文件：") + pathPart
+			}
+			return
+		}
+		state.notice = state.tr("Linked file not found: ", "未找到链接文件：") + pathPart
+		return
+	}
+	_ = app.SetClipboardText(trimmed)
+	state.notice = state.tr("Copied link URL: ", "已复制链接地址：") + trimmed
+}
+
 func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, doc *document.Document) {
 	palette := state.palette()
 	surface := state.settingsColors()
@@ -190,6 +268,14 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 	canvas.HitWithOptions(markdownPreviewID, body, state.tr("Markdown preview", "Markdown 预览"), gfx.HitOptions{Role: gfx.RoleGroup})
 
 	state.resetMarkdownSyncAnchors()
+	if state.markdownHeadingAnchors == nil {
+		state.markdownHeadingAnchors = make(map[string]float32)
+	} else {
+		for key := range state.markdownHeadingAnchors {
+			delete(state.markdownHeadingAnchors, key)
+		}
+	}
+	headingSlugCounts := make(map[string]int)
 	blocks := state.cachedMarkdownBlocks(doc)
 	if len(blocks) == 0 {
 		smallLabel(canvas, state.tr("Empty Markdown document", "Markdown 文档为空"), body.Inset(gfx.All(16)), palette.muted, 12)
@@ -254,22 +340,7 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 						if rect.Y >= body.Y+2 && rect.Y+rect.Height <= body.Y+body.Height-2 && rect.Width >= 6 {
 							canvas.HitWithOptions(linkID, rect, f.text, gfx.HitOptions{Role: gfx.RoleButton, Hint: f.url, SkipFocus: true})
 							if canvas.Clicked(linkID) && f.url != "" {
-								lower := strings.ToLower(strings.TrimSpace(f.url))
-								if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
-									openFn := state.openURLFn
-									if openFn == nil {
-										openFn = app.OpenURL
-									}
-									if err := openFn(f.url); err != nil {
-										_ = app.SetClipboardText(f.url)
-										state.notice = state.tr("Copied link URL: ", "无法打开浏览器，已复制链接：") + f.url
-									} else {
-										state.notice = state.tr("Opened link in browser: ", "已在默认浏览器打开：") + f.url
-									}
-								} else {
-									_ = app.SetClipboardText(f.url)
-									state.notice = state.tr("Copied link URL: ", "已复制链接地址：") + f.url
-								}
+								state.handleMarkdownLinkClick(doc, f.url)
 								state.showToast(state.notice)
 							}
 						}
@@ -289,6 +360,15 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 		startCurY := curY
 		switch b.Kind {
 		case markdown.HeadingBlock:
+			slug := markdownHeadingSlug(b.Text)
+			if slug != "" {
+				count := headingSlugCounts[slug]
+				headingSlugCounts[slug] = count + 1
+				if count > 0 {
+					slug = slug + "-" + strconv.Itoa(count)
+				}
+				state.markdownHeadingAnchors[slug] = blockTop
+			}
 			sz := float32(22 - min(b.Level-1, 5)*2)
 			lineH := sz * 1.45
 			paintRichLines(b.Spans, b.Text, sz, gfx.WeightSemibold, lineH, body.X+padX, contentW, palette.text)
@@ -443,8 +523,23 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 	}
 	totalH += padY
 	state.markdownMaxScroll = max(0, totalH-body.Height)
+	anchorJumped := false
+	if pending := state.markdownPendingAnchor; pending != "" {
+		state.markdownPendingAnchor = ""
+		if y, ok := state.markdownHeadingAnchors[pending]; ok {
+			state.markdownScrollY = min(max(0, y), state.markdownMaxScroll)
+			state.notice = state.tr("Jumped to heading: ", "已跳转到标题：") + pending
+			anchorJumped = true
+		} else {
+			state.notice = state.tr("Heading not found: ", "未找到标题：") + pending
+		}
+		state.showToast(state.notice)
+		state.invalidator.Invalidate()
+	}
 	nextY := min(state.markdownScrollY, state.markdownMaxScroll)
-	if atEnd {
+	if anchorJumped {
+		// Keep the resolved anchor target for this frame.
+	} else if atEnd {
 		nextY = state.markdownMaxScroll
 	} else if blockIndex >= 0 && blockIndex < len(state.markdownSync.anchors) {
 		anchor := state.markdownSync.anchors[blockIndex]

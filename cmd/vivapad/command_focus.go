@@ -30,7 +30,7 @@ func (state *model) restoreEditorCommandFocus(command string) {
 	// Search menu, so they hand focus back like the edit commands do.
 	historyCommand := command == "Next Change" || command == "Previous Change" || command == "Clear Change History"
 	returnsToEditor := state.textMutation(command) || historyCommand || slices.Contains(compareCommands, command) ||
-		slices.Contains(menuCommands[1][:], command) || slices.Contains(menuCommands[6][:], command) ||
+		slices.Contains(state.menuCommandsFor(menuIndexEdit), command) || slices.Contains(menuCommands[6][:], command) ||
 		slices.Contains(symbolCommands[:], command) || slices.Contains(copyPathsCommands[:], command) ||
 		slices.Contains(viewTabCommands[:], command) || foldLevelForCommand(command)
 	if _, language := state.languageForCommand(command); language {
@@ -176,8 +176,15 @@ func (state *model) commandEditorFocusID() gfx.ID {
 	if state.markdownPreviewOnlyActive() {
 		return markdownPreviewID
 	}
-	if state.splitEnabled && state.activePane == 1 {
-		return rightEditorID
+	if state.activePane == 1 {
+		if state.splitEnabled {
+			return rightEditorID
+		}
+		// A preview comparison renders the live document in the right pane even
+		// without Split View, but only while that comparison is displayed.
+		if view := state.activeComparison(); view != nil && view.isPreview() {
+			return rightEditorID
+		}
 	}
 	return editorID
 }

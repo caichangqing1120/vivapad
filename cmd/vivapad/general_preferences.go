@@ -29,6 +29,9 @@ const (
 	preferencesSessionPage
 	preferencesShortcutsPage
 	preferencesAboutPage
+	preferencesRedactionPage
+	preferencesStylesPage
+	preferencesSyncPage
 )
 
 var (

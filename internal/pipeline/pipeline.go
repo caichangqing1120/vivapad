@@ -14,8 +14,16 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"vivapad/internal/document"
 	"vivapad/internal/texttools"
 )
+
+// RedactOptions configures the pipeline's `redact` stage. The stage stays off
+// unless smart redaction is explicitly enabled with at least one rule.
+type RedactOptions struct {
+	Enabled bool
+	Rules   document.RedactRules
+}
 
 const MaxOutputBytes = 16 << 20
 
@@ -31,11 +39,23 @@ type Result struct {
 // Execute runs a pipe-separated sequence of pure-Go stream transformation stages
 // (e.g. `grep ERROR | jq .msg | uniq -c | sort -rn`) over src.
 func Execute(src, spec string) (Result, error) {
-	return ExecuteContext(context.Background(), src, spec)
+	return ExecuteContextWithRedact(context.Background(), src, spec, RedactOptions{})
+}
+
+// ExecuteWithRedact runs a pipeline with smart-redaction configuration for the
+// `redact` stage.
+func ExecuteWithRedact(src, spec string, opts RedactOptions) (Result, error) {
+	return ExecuteContextWithRedact(context.Background(), src, spec, opts)
 }
 
 // ExecuteContext runs pipeline stages with context cancellation and bounded output safety.
 func ExecuteContext(ctx context.Context, src, spec string) (Result, error) {
+	return ExecuteContextWithRedact(ctx, src, spec, RedactOptions{})
+}
+
+// ExecuteContextWithRedact runs pipeline stages with context cancellation,
+// bounded output safety, and optional smart-redaction configuration.
+func ExecuteContextWithRedact(ctx context.Context, src, spec string, redact RedactOptions) (Result, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -77,7 +97,7 @@ func ExecuteContext(ctx context.Context, src, spec string) (Result, error) {
 		if len(args) == 0 {
 			continue
 		}
-		cur, err = runStageContext(ctx, cur, args)
+		cur, err = runStageContext(ctx, cur, args, redact)
 		if err != nil {
 			return Result{}, fmt.Errorf("stage %d (%s): %w", idx+1, args[0], err)
 		}
@@ -213,7 +233,7 @@ func splitStageArgs(stage string) ([]string, error) {
 	return args, nil
 }
 
-func runStageContext(ctx context.Context, lines []string, args []string) ([]string, error) {
+func runStageContext(ctx context.Context, lines []string, args []string, redact RedactOptions) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -284,6 +304,8 @@ func runStageContext(ctx context.Context, lines []string, args []string) ([]stri
 			return lines, nil
 		}
 		return lines[len(lines)-n:], nil
+	case "redact":
+		return stageRedact(ctx, lines, redact)
 	case "unescape":
 		joined := strings.Join(lines, "\n")
 		if formatted, err := texttools.UnescapeAndFormatJSON(joined, "  "); err == nil {
@@ -301,8 +323,31 @@ func runStageContext(ctx context.Context, lines []string, args []string) ([]stri
 		}
 		return splitStreamLines(formatted), nil
 	default:
-		return nil, fmt.Errorf("unknown stage %q (supported: grep, jq, col, cut, extract, replace, sort, uniq, trim, nonempty, head, tail, upper, lower, unescape, pretty)", cmd)
+		return nil, fmt.Errorf("unknown stage %q (supported: grep, jq, col, cut, extract, replace, redact, sort, uniq, trim, nonempty, head, tail, upper, lower, unescape, pretty)", cmd)
 	}
+}
+
+func stageRedact(ctx context.Context, lines []string, opts RedactOptions) ([]string, error) {
+	if !opts.Enabled {
+		return nil, errors.New("redact stage requires smart redaction to be enabled in Preferences")
+	}
+	if !opts.Rules.Any() {
+		return nil, errors.New("redact stage requires at least one enabled redaction rule")
+	}
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		if i&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
+		masked, _, err := document.RedactString(line, opts.Rules)
+		if err != nil {
+			return nil, err
+		}
+		out[i] = masked
+	}
+	return out, nil
 }
 
 func stageGrep(ctx context.Context, lines []string, args []string) ([]string, error) {
