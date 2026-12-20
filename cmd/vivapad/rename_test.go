@@ -11,6 +11,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"vivapad/internal/document"
+	"vivapad/internal/recent"
 	"vivapad/internal/session"
 )
 
@@ -52,6 +53,10 @@ func TestRenameSavedDirtyFileMovesDiskWithoutSavingBuffer(t *testing.T) {
 		if entry.Path == oldPath {
 			t.Fatal("old path stayed in recent files")
 		}
+	}
+	storedRecent, err := recent.Load(state.recentPath)
+	if err != nil || len(storedRecent) != 1 || storedRecent[0].Path != newPath {
+		t.Fatalf("persisted recent files = %+v, %v", storedRecent, err)
 	}
 }
 

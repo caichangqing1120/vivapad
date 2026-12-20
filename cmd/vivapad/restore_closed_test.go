@@ -195,6 +195,114 @@ func TestRecentClosedMenuReturnsFocusToActivePane(t *testing.T) {
 	}
 }
 
+func TestClosedHistoryRemovalSurvivesRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		restore bool
+	}{
+		{name: "restore recent closed file", restore: true},
+		{name: "ordinary reopen"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			first := filepath.Join(root, "first.txt")
+			second := filepath.Join(root, "second.txt")
+			for _, path := range []string{first, second} {
+				if err := os.WriteFile(path, []byte(filepath.Base(path)), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sessionPath := filepath.Join(root, "settings", "session.json")
+			state := newStartupModel(nil, sessionPath)
+			for _, path := range []string{first, second} {
+				if err := state.space.OpenRecorded(path, document.UTF8); err != nil {
+					t.Fatal(err)
+				}
+				state.recordClosed(state.space.Current())
+			}
+			if len(state.closedHistory) != 2 || state.closedHistory[0].Path != second {
+				t.Fatalf("closed history fixture = %+v", state.closedHistory)
+			}
+
+			restarted := newStartupModel(nil, sessionPath)
+			if len(restarted.closedHistory) != 2 {
+				t.Fatalf("restarted closed history = %+v", restarted.closedHistory)
+			}
+			if tc.restore {
+				restarted.command("Restore Recent Closed File")
+				if got := restarted.space.Current(); got.Path != second || len(restarted.closedHistory) != 1 || restarted.closedHistory[0].Path != first {
+					t.Fatalf("restore state = %q history=%+v", got.Path, restarted.closedHistory)
+				}
+			} else {
+				if !restarted.openDocumentPaths([]string{first}) {
+					t.Fatal("ordinary reopen failed")
+				}
+				if len(restarted.closedHistory) != 1 || restarted.closedHistory[0].Path != second {
+					t.Fatalf("reopen left closed history = %+v", restarted.closedHistory)
+				}
+			}
+
+			final := newStartupModel(nil, sessionPath)
+			want := second
+			if tc.restore {
+				want = first
+			}
+			if len(final.closedHistory) != 1 || final.closedHistory[0].Path != want {
+				t.Fatalf("restarted closed history = %+v, want only %q", final.closedHistory, want)
+			}
+		})
+	}
+}
+
+func TestStaleWindowClosedHistoryDoesNotResurrectRemovedEntry(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second, third := filepath.Join(root, "first.txt"), filepath.Join(root, "second.txt"), filepath.Join(root, "third.txt")
+	for _, path := range []string{first, second, third} {
+		if err := os.WriteFile(path, []byte(filepath.Base(path)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sessionPath := filepath.Join(root, "settings", "session.json")
+	seed := newStartupModel(nil, sessionPath)
+	for _, path := range []string{first, second} {
+		if err := seed.space.OpenRecorded(path, document.UTF8); err != nil {
+			t.Fatal(err)
+		}
+		seed.recordClosed(seed.space.Current())
+	}
+	restorer := newStartupModel(nil, sessionPath)
+	stale := newStartupModel(nil, sessionPath)
+	if len(restorer.closedHistory) != 2 || len(stale.closedHistory) != 2 {
+		t.Fatalf("closed history fixture = %+v / %+v", restorer.closedHistory, stale.closedHistory)
+	}
+	restorer.command("Restore Recent Closed File")
+	if restorer.space.Current().Path != second {
+		t.Fatalf("restored path = %q", restorer.space.Current().Path)
+	}
+	// The stale window still holds second locally and records a new close.
+	if err := stale.space.OpenRecorded(third, document.UTF8); err != nil {
+		t.Fatal(err)
+	}
+	stale.recordClosed(stale.space.Current())
+	stored, err := recent.Load(stale.closedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != 2 || stored[0].Path != third || stored[1].Path != first {
+		t.Fatalf("closed history after stale close = %+v", stored)
+	}
+	restarted := newStartupModel(nil, sessionPath)
+	if len(restarted.closedHistory) != 2 || restarted.closedHistory[0].Path != third || restarted.closedHistory[1].Path != first {
+		t.Fatalf("restarted closed history = %+v", restarted.closedHistory)
+	}
+}
+
 func TestClearRecentFilesAlsoClearsClosedHistory(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "closed.txt")

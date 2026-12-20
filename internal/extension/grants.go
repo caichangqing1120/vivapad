@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
+	"sort"
 	"sync"
 
 	"vivapad/internal/privatejson"
 )
+
+// maxGrantsSize bounds the on-disk grants file as a regular-file read.
+const maxGrantsSize = 4 << 20
 
 type grantKey struct {
 	ExtID        string `json:"ext_id"`
@@ -41,26 +44,63 @@ func LoadGrants(path string) (*GrantStore, error) {
 	if path == "" {
 		return s, nil
 	}
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return s, nil
-	}
+	records, err := readGrantRecords(path)
 	if err != nil {
 		return s, err
 	}
-	var records []GrantRecord
-	if err := json.Unmarshal(raw, &records); err != nil {
-		return s, err
+	s.always = records
+	return s, nil
+}
+
+// readGrantRecords reads the grants file, rejecting non-regular files. Callers
+// performing a read-modify-write must hold the cross-process lock for path.
+func readGrantRecords(path string) (map[grantKey]GrantRecord, error) {
+	records := make(map[grantKey]GrantRecord)
+	raw, err := privatejson.ReadRegularFile(path, maxGrantsSize)
+	if errors.Is(err, os.ErrNotExist) {
+		return records, nil
 	}
-	for _, rec := range records {
-		s.always[grantKey{
+	if err != nil {
+		return nil, err
+	}
+	var stored []GrantRecord
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return nil, err
+	}
+	for _, rec := range stored {
+		records[grantKey{
 			ExtID:        rec.ExtID,
 			CommandID:    rec.CommandID,
 			ManifestHash: rec.ManifestHash,
 			BinaryHash:   rec.BinaryHash,
 		}] = rec
 	}
-	return s, nil
+	return records, nil
+}
+
+func encodeGrantRecords(records map[grantKey]GrantRecord) ([]byte, error) {
+	list := make([]GrantRecord, 0, len(records))
+	for _, rec := range records {
+		list = append(list, rec)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		a, b := list[i], list[j]
+		if a.ExtID != b.ExtID {
+			return a.ExtID < b.ExtID
+		}
+		if a.CommandID != b.CommandID {
+			return a.CommandID < b.CommandID
+		}
+		if a.ManifestHash != b.ManifestHash {
+			return a.ManifestHash < b.ManifestHash
+		}
+		return a.BinaryHash < b.BinaryHash
+	})
+	data, err := json.MarshalIndent(list, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
 }
 
 func makeGrantKey(ext LoadedExtension, cmdID string) grantKey {
@@ -101,17 +141,18 @@ func (s *GrantStore) GrantOnce(ext LoadedExtension, cmdID string) {
 
 func (s *GrantStore) GrantAlways(ext LoadedExtension, cmd CommandSpec) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	key := makeGrantKey(ext, cmd.ID)
-	s.always[key] = GrantRecord{
+	record := GrantRecord{
 		ExtID:        ext.Manifest.ID,
 		CommandID:    cmd.ID,
 		ManifestHash: ext.ManifestHash,
 		BinaryHash:   ext.BinaryHash,
 		Permissions:  append([]string(nil), cmd.Permissions...),
 	}
-	err := s.saveLocked()
-	s.mu.Unlock()
-	return err
+	return s.updateLocked(func(current map[grantKey]GrantRecord) {
+		current[key] = record
+	})
 }
 
 func (s *GrantStore) HasPersistentGrant(extID string) bool {
@@ -127,67 +168,65 @@ func (s *GrantStore) HasPersistentGrant(extID string) bool {
 
 func (s *GrantStore) RevokeExtension(extID string) error {
 	s.mu.Lock()
-	for k := range s.always {
-		if k.ExtID == extID {
-			delete(s.always, k)
+	defer s.mu.Unlock()
+	if err := s.updateLocked(func(current map[grantKey]GrantRecord) {
+		for k := range current {
+			if k.ExtID == extID {
+				delete(current, k)
+			}
 		}
+	}); err != nil {
+		return err
 	}
 	for k := range s.once {
 		if k.ExtID == extID {
 			delete(s.once, k)
 		}
 	}
-	err := s.saveLocked()
-	s.mu.Unlock()
-	return err
+	return nil
 }
 
 func (s *GrantStore) ResetAll() error {
 	s.mu.Lock()
-	clear(s.always)
+	defer s.mu.Unlock()
+	if err := s.updateLocked(func(current map[grantKey]GrantRecord) {
+		clear(current)
+	}); err != nil {
+		return err
+	}
 	clear(s.once)
-	err := s.saveLocked()
-	s.mu.Unlock()
-	return err
+	return nil
 }
 
-func (s *GrantStore) saveLocked() error {
+// updateLocked applies mutate to the latest on-disk grants under the
+// cross-process lock, then publishes the merged set. Records written by other
+// windows are preserved and this store refreshes its view from the result.
+// The caller must hold s.mu.
+func (s *GrantStore) updateLocked(mutate func(map[grantKey]GrantRecord)) error {
 	if s.path == "" {
+		mutate(s.always)
 		return nil
 	}
-	records := make([]GrantRecord, 0, len(s.always))
-	for _, rec := range s.always {
-		records = append(records, rec)
-	}
-	data, err := json.MarshalIndent(records, "", "  ")
-	if err != nil {
-		return err
-	}
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".vivapad-grants-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		_ = tmp.Close()
-		if cleanup {
-			_ = os.Remove(tmpName)
+	var merged map[grantKey]GrantRecord
+	err := privatejson.WithLock(s.path, func() error {
+		current, err := readGrantRecords(s.path)
+		if err != nil {
+			return err
 		}
-	}()
-	if err := tmp.Chmod(0600); err != nil {
+		mutate(current)
+		data, err := encodeGrantRecords(current)
+		if err != nil {
+			return err
+		}
+		if err := privatejson.WriteAtomicLocked(s.path, data); err != nil {
+			return err
+		}
+		merged = current
+		return nil
+	})
+	if err != nil {
 		return err
 	}
-	if _, err := tmp.Write(data); err != nil {
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	cleanup = false
-	return privatejson.Replace(tmpName, s.path)
+	s.always = merged
+	return nil
 }

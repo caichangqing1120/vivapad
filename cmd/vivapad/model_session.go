@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"vivapad/internal/document"
@@ -27,23 +26,32 @@ func newStartupModel(paths []string, sessionPath string) *model {
 }
 
 func newStartupModelMode(paths []string, sessionPath string, independent bool) *model {
+	return newStartupModelLayout(paths, sharepack.Paths{}, sessionPath, independent)
+}
+
+// newStartupModelLayout builds a startup model from an explicit three-layer
+// storage layout. sessionPath is passed separately so tests and embedders can
+// keep custom session file names.
+func newStartupModelLayout(paths []string, layout sharepack.Paths, sessionPath string, independent bool) *model {
 	state := newModel()
+	state.storage = layout
 	state.sessionPath = sessionPath
 	state.overlaySessionRequired = true
 	defer state.initCrashGuard()
 	defer state.scanLargeRecovery()
 	state.independentWindow = independent
 	if sessionPath != "" {
-		state.udlPath = filepath.Join(filepath.Dir(sessionPath), "udl.json")
+		storage := state.storageLayout()
+		state.udlPath = storage.UDLFile()
 		if definitions, err := syntax.LoadUDLs(state.udlPath); err == nil {
 			state.udls = definitions
 		} else {
 			state.notice = "User languages not restored: " + err.Error()
 		}
-		_, _ = syntax.LoadLanguagePacks(filepath.Join(filepath.Dir(sessionPath), "langpacks"))
+		_, _ = syntax.LoadLanguagePacks(storage.LangPacksDir())
 		state.loadSavedCustomThemes()
 		state.loadSavedLogRuleSets()
-		state.projectsPath = filepath.Join(filepath.Dir(sessionPath), "projects.json")
+		state.projectsPath = storage.ProjectsFile()
 		if groups, err := projects.Load(state.projectsPath); err == nil {
 			state.projects.groups = groups
 			if len(groups) != 0 {
@@ -52,50 +60,61 @@ func newStartupModelMode(paths []string, sessionPath string, independent bool) *
 		} else {
 			state.notice = "Projects not restored: " + err.Error()
 		}
-		state.closedPath = filepath.Join(filepath.Dir(sessionPath), "closed.json")
+		state.closedPath = storage.ClosedFile()
 		if entries, err := recent.Load(state.closedPath); err != nil {
 			state.notice = "Closed files unavailable: " + err.Error()
 		} else {
 			state.closedHistory = entries
 		}
-		state.draftTrashPath = filepath.Join(filepath.Dir(sessionPath), "draft_trash.json")
-		state.recentPath = filepath.Join(filepath.Dir(sessionPath), "recent.json")
+		state.draftTrashPath = storage.DraftTrashFile()
+		state.recentPath = storage.RecentFile()
 		if entries, err := recent.Load(state.recentPath); err != nil {
 			state.notice = "Recent files unavailable: " + err.Error()
 		} else {
 			state.recentEntries = entries
 		}
-		state.macroPath = filepath.Join(filepath.Dir(sessionPath), "macro.json")
+		state.macroPath = storage.MacroFile()
 		if steps, err := macro.Load(state.macroPath); err != nil {
 			state.notice = "Macro unavailable: " + err.Error()
 		} else {
 			state.macroLast = steps
 		}
-		state.namedMacroPath = filepath.Join(filepath.Dir(sessionPath), "named-macros.json")
+		state.namedMacroPath = storage.NamedMacrosFile()
 		if named, err := macro.LoadNamed(state.namedMacroPath); err != nil {
 			state.notice = "Named macros unavailable: " + err.Error()
 		} else {
 			state.namedMacros = named
 		}
-		state.runPath = filepath.Join(filepath.Dir(sessionPath), "run.json")
+		state.runPath = storage.RunFile()
 		if named, err := runcommand.Load(state.runPath); err != nil {
 			state.notice = "Run commands unavailable: " + err.Error()
 		} else {
 			state.namedRuns = named
 		}
 		var shortcutErr error
-		state.shortcuts, shortcutErr = shortcuts.Load(filepath.Join(filepath.Dir(sessionPath), "shortcuts.json"), state.shortcutCatalog())
+		state.shortcuts, shortcutErr = shortcuts.Load(storage.ShortcutsFile(), state.shortcutCatalog())
 		if shortcutErr != nil {
 			state.notice = "Shortcuts not restored: " + shortcutErr.Error()
 		}
-		state.preferencesPath = filepath.Join(filepath.Dir(sessionPath), "settings.json")
+		state.preferencesPath = storage.SettingsFile()
+		state.localStatePath = storage.LocalStateFile()
 		if stored, err := preferences.Load(state.preferencesPath); err != nil {
 			state.notice = "Settings not restored: " + err.Error()
 		} else {
+			if local, localErr := preferences.LoadLocal(state.localStatePath); localErr != nil {
+				state.notice = "Window and history state not restored: " + localErr.Error()
+			} else if !local.IsZero() {
+				stored.SetLocal(local)
+			} else if legacy := stored.Local(); !legacy.IsZero() {
+				// First run after the split: migrate volatile values that older
+				// versions kept in settings.json into the machine-local store.
+				_ = preferences.SaveLocal(state.localStatePath, legacy)
+			}
 			state.applyPreferences(stored)
+			state.preferencesBase = stored
 		}
-		state.sessionDraftsPath = filepath.Join(filepath.Dir(sessionPath), "session-drafts.json")
-		state.recoveryPath = filepath.Join(filepath.Dir(sessionPath), "recovery.json")
+		state.sessionDraftsPath = storage.SessionDraftsFile()
+		state.recoveryPath = storage.RecoveryFile()
 		state.windowRecoveryRoot = filepath.Dir(sessionPath)
 		if independent {
 			// A new window keeps its crash state in an isolated directory so it
@@ -215,15 +234,6 @@ func (state *model) openRecordedSessionPath(path, label string) error {
 		return fmt.Errorf("unsupported session encoding %q", label)
 	}
 	return state.space.OpenRecorded(path, format)
-}
-
-func defaultSessionPath() (string, error) {
-	root, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
-	}
-	dir := sharepack.ResolveConfigDir(filepath.Join(root, "VivaPad"))
-	return filepath.Join(dir, "session.json"), nil
 }
 
 func (state *model) restoreStartupDraftsOrRecovery(explicitActive *document.Document, storedPaths []string) {

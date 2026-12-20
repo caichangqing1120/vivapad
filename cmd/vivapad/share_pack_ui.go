@@ -181,10 +181,10 @@ func (state *model) applyImportedSharePack(pack sharepack.Pack) (sharepack.Summa
 }
 
 func (state *model) langPacksDir() string {
-	if state == nil || state.sessionPath == "" {
+	if state == nil {
 		return ""
 	}
-	return filepath.Join(filepath.Dir(state.sessionPath), "langpacks")
+	return state.storageLayout().LangPacksDir()
 }
 
 func (state *model) requestInstallLanguagePack() {

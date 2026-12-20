@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -138,10 +139,11 @@ func TestRecentMissingFileDoesNotMutateTabsAndCanClear(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "missing.txt")
 	state := newStartupModel(nil, filepath.Join(root, "settings", "session.json"))
-	state.recentEntries = recent.Add(nil, recent.Entry{Path: path})
-	if err := recent.Save(state.recentPath, state.recentEntries); err != nil {
+	merged, err := recent.Record(state.recentPath, recent.Entry{Path: path})
+	if err != nil {
 		t.Fatal(err)
 	}
+	state.recentEntries = merged
 	driver, err := app.NewDriver(newConfig(state), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -170,10 +172,11 @@ func TestClearRecentKeepsMemoryConsistentAfterPartialFailure(t *testing.T) {
 	state := newStartupModel(nil, filepath.Join(root, "settings", "session.json"))
 	original := state.space.Current()
 	state.recentEntries = []recent.Entry{{Path: filepath.Join(root, "recent.txt")}}
-	state.closedHistory = []recent.Entry{{Path: filepath.Join(root, "closed.txt")}}
-	if err := recent.Save(state.closedPath, state.closedHistory); err != nil {
+	closedEntries, err := recent.Record(state.closedPath, recent.Entry{Path: filepath.Join(root, "closed.txt")})
+	if err != nil {
 		t.Fatal(err)
 	}
+	state.closedHistory = closedEntries
 	if err := os.Mkdir(state.recentPath, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +202,7 @@ func TestClearRecentKeepsMemoryConsistentAfterPartialFailure(t *testing.T) {
 	if err := os.Remove(state.recentPath); err != nil {
 		t.Fatal(err)
 	}
-	if err := recent.Save(state.recentPath, state.recentEntries); err != nil {
+	if _, err := recent.Record(state.recentPath, state.recentEntries[0]); err != nil {
 		t.Fatal(err)
 	}
 	state.clearRecent()
@@ -208,6 +211,97 @@ func TestClearRecentKeepsMemoryConsistentAfterPartialFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(state.recentPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("retry left recent history on disk: %v", err)
+	}
+}
+
+func TestStaleWindowRecentHistoryDoesNotResurrectRemovedEntry(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second, third := filepath.Join(root, "first.txt"), filepath.Join(root, "second.txt"), filepath.Join(root, "third.txt")
+	for _, path := range []string{first, second, third} {
+		if err := os.WriteFile(path, []byte(filepath.Base(path)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sessionPath := filepath.Join(root, "settings", "session.json")
+	seed := newStartupModel(nil, sessionPath)
+	for _, path := range []string{first, second} {
+		if err := seed.space.OpenRecorded(path, document.UTF8); err != nil {
+			t.Fatal(err)
+		}
+		seed.rememberRecent(seed.space.Current())
+	}
+	stale := newStartupModel(nil, sessionPath)
+	if len(stale.recentEntries) != 2 {
+		t.Fatalf("recent history fixture = %+v", stale.recentEntries)
+	}
+	// Another window removes second while this window keeps the old list.
+	if err := recent.Remove(stale.recentPath, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.space.OpenRecorded(third, document.UTF8); err != nil {
+		t.Fatal(err)
+	}
+	stale.rememberRecent(stale.space.Current())
+	entries, err := recent.Load(stale.recentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || entries[0].Path != third || entries[1].Path != first {
+		t.Fatalf("recent history after remove and stale record = %+v", entries)
+	}
+	if len(stale.recentEntries) != 2 || stale.recentEntries[0].Path != third || stale.recentEntries[1].Path != first {
+		t.Fatalf("stale window recent history = %+v", stale.recentEntries)
+	}
+}
+
+func TestClearRecentIsNotUndoneByStaleWindow(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, second, third := filepath.Join(root, "first.txt"), filepath.Join(root, "second.txt"), filepath.Join(root, "third.txt")
+	for _, path := range []string{first, second, third} {
+		if err := os.WriteFile(path, []byte(filepath.Base(path)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sessionPath := filepath.Join(root, "settings", "session.json")
+	seed := newStartupModel(nil, sessionPath)
+	for _, path := range []string{first, second} {
+		if err := seed.space.OpenRecorded(path, document.UTF8); err != nil {
+			t.Fatal(err)
+		}
+		seed.rememberRecent(seed.space.Current())
+		seed.recordClosed(seed.space.Current())
+	}
+	stale := newStartupModel(nil, sessionPath)
+	if len(stale.recentEntries) != 2 || len(stale.closedHistory) != 2 {
+		t.Fatalf("history fixture = %+v / %+v", stale.recentEntries, stale.closedHistory)
+	}
+	if err := recent.Clear(stale.recentPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := recent.Clear(stale.closedPath); err != nil {
+		t.Fatal(err)
+	}
+	// The stale window still holds the cleared lists, then opens and closes a
+	// new file.
+	if err := stale.space.OpenRecorded(third, document.UTF8); err != nil {
+		t.Fatal(err)
+	}
+	stale.rememberRecent(stale.space.Current())
+	stale.recordClosed(stale.space.Current())
+	for _, check := range []struct{ name, path string }{{"recent", stale.recentPath}, {"closed", stale.closedPath}} {
+		entries, err := recent.Load(check.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || entries[0].Path != third {
+			t.Fatalf("%s history after clear and stale record = %+v", check.name, entries)
+		}
 	}
 }
 
@@ -225,8 +319,12 @@ func TestRestoringSessionDoesNotReorderRecentButCLIFileDoes(t *testing.T) {
 	if err := session.Save(sessionPath, session.State{Paths: paths[:2], Active: paths[0]}); err != nil {
 		t.Fatal(err)
 	}
-	if err := recent.Save(filepath.Join(directory, "recent.json"), []recent.Entry{{Path: paths[1]}, {Path: paths[0]}}); err != nil {
-		t.Fatal(err)
+	now := time.Now().UTC()
+	for index, path := range paths[:2] {
+		entry := recent.Entry{Path: path, UsedAt: now.Add(-time.Duration(1-index) * time.Hour)}
+		if _, err := recent.Record(filepath.Join(directory, "recent.json"), entry); err != nil {
+			t.Fatal(err)
+		}
 	}
 	restored := newStartupModel(nil, sessionPath)
 	if len(restored.recentEntries) != 2 || restored.recentEntries[0].Path != paths[1] {

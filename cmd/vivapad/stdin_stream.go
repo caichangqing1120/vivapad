@@ -81,8 +81,8 @@ func splitUTF8Boundary(b []byte) int {
 
 // tryStreamStdinToSingleInstance forwards live stdin chunks (e.g. `kubectl logs -f | vp -`)
 // to an already running VivaPad window without buffering EOF first.
-func tryStreamStdinToSingleInstance(sessionPath string, r io.Reader, title string) bool {
-	endpoint := singleInstanceEndpoint(sessionPath)
+func tryStreamStdinToSingleInstance(runtimeDir string, r io.Reader, title string) bool {
+	endpoint := singleInstanceEndpoint(runtimeDir)
 	if endpoint == "" || r == nil {
 		return false
 	}

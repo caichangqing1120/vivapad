@@ -1,6 +1,7 @@
 package preferences
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -20,12 +21,26 @@ func TestPrivateSettingsRoundTrip(t *testing.T) {
 		Print: printing.Settings{LineNumbers: false, ColorMode: printing.ColorBlackOnWhite, FormFeedPageBreak: true,
 			MarginMM: printing.Margins{Left: 9, Top: 12, Right: 10, Bottom: 13}, Header: printing.TextBand{Left: "$(FILE_NAME)", Right: "$(CURRENT_PRINTING_PAGE)"}, Footer: printing.TextBand{Middle: "$(SHORT_DATE)"},
 			HeaderFont: printing.BandFont{Size: 12, Bold: true}, FooterFont: printing.BandFont{Size: 8, Italic: true}}}
-	if err := Save(path, want); err != nil {
+	localPath := filepath.Join(t.TempDir(), "local-state.json")
+	portable := want
+	portable.SetLocal(LocalState{})
+	if err := Save(path, portable); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveLocal(localPath, want.Local()); err != nil {
 		t.Fatal(err)
 	}
 	got, err := Load(path)
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("loaded = %+v, %v; want %+v", got, err, want)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	local, err := LoadLocal(localPath)
+	if err != nil {
+		t.Fatalf("LoadLocal: %v", err)
+	}
+	got.SetLocal(local)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("loaded = %+v, want %+v", got, want)
 	}
 	info, err := os.Stat(path)
 	if err != nil || !privateMode(info.Mode()) {
@@ -36,9 +51,25 @@ func TestPrivateSettingsRoundTrip(t *testing.T) {
 		t.Fatalf("settings directory mode = %+v, %v", info, err)
 	}
 	encoded, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(encoded), `"print_settings":{"line_numbers":false,"color_mode":4`) ||
-		!strings.Contains(string(encoded), `"margin_mm":{"left":9,"top":12,"right":10,"bottom":13}`) {
-		t.Fatalf("print settings JSON contract = %s, %v", encoded, err)
+	if err != nil {
+		t.Fatalf("read settings: %v", err)
+	}
+	for _, volatile := range []string{"prefs_width", "prefs_height", "left_dock_width", "result_panel_height", "find_history", "replace_history", "onboarding_dismissed"} {
+		if strings.Contains(string(encoded), volatile) {
+			t.Fatalf("portable settings contain machine-local field %q: %s", volatile, encoded)
+		}
+	}
+	var disk map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &disk); err != nil {
+		t.Fatal(err)
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, disk["print_settings"]); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(compact.String(), `"line_numbers":false,"color_mode":4`) ||
+		!strings.Contains(compact.String(), `"margin_mm":{"left":9,"top":12,"right":10,"bottom":13}`) {
+		t.Fatalf("print settings JSON contract = %s", compact.String())
 	}
 }
 
@@ -52,7 +83,6 @@ func TestMissingAndInvalidSettings(t *testing.T) {
 		"future version":  `{"version":14}`,
 		"bad admin cache": `{"version":11,"font_size":13,"tab_width":4,"line_numbers":true,"auto_indent":true,"auto_close":true,"indent_mode":"language","admin_save_cache_minutes":2000}`,
 		"bad width":       `{"version":1,"font_size":13,"tab_width":0,"line_numbers":true,"auto_indent":true,"auto_close":true,"indent_mode":"language"}`,
-		"unknown field":   `{"version":1,"font_size":13,"tab_width":4,"line_numbers":true,"auto_indent":true,"auto_close":true,"indent_mode":"language","surprise":1}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := os.WriteFile(path, []byte(content), 0600); err != nil {
@@ -240,28 +270,35 @@ func TestV11MigratesPillar1DefaultsAndPreservesCustomFontInV12(t *testing.T) {
 	}
 	stored.EditorFontFamily = "SF Mono"
 	stored.RainbowCSV = false
-	stored.PrefsWidth = 840
 	if err := Save(path, stored); err != nil {
 		t.Fatal(err)
 	}
 	reloaded, err := Load(path)
-	if err != nil || reloaded.EditorFontFamily != "SF Mono" || reloaded.RainbowCSV || reloaded.PrefsWidth != 840 {
+	if err != nil || reloaded.EditorFontFamily != "SF Mono" || reloaded.RainbowCSV {
 		t.Fatalf("v12 reload = %+v, err=%v", reloaded, err)
 	}
 }
 
 func TestOnboardingDismissedAndKeymapPresetRoundTripAndValidation(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "settings.json")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	localPath := filepath.Join(dir, "local-state.json")
 	for _, preset := range []string{"notepad++", "vscode", "sublime", "jetbrains"} {
 		stored := Default()
-		stored.OnboardingDismissed = true
 		stored.KeymapPreset = preset
 		if err := Save(path, stored); err != nil {
 			t.Fatalf("Save(%s): %v", preset, err)
 		}
+		if err := SaveLocal(localPath, LocalState{OnboardingDismissed: true}); err != nil {
+			t.Fatalf("SaveLocal(%s): %v", preset, err)
+		}
 		reloaded, err := Load(path)
-		if err != nil || !reloaded.OnboardingDismissed || reloaded.KeymapPreset != preset {
-			t.Fatalf("Load(%s) = %+v, err=%v", preset, reloaded, err)
+		if err != nil {
+			t.Fatalf("Load(%s): %v", preset, err)
+		}
+		local, err := LoadLocal(localPath)
+		if err != nil || !local.OnboardingDismissed || reloaded.KeymapPreset != preset {
+			t.Fatalf("Load(%s) = %+v, local=%+v, err=%v", preset, reloaded, local, err)
 		}
 	}
 	invalid := Default()

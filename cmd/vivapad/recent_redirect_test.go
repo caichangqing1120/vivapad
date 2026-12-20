@@ -48,10 +48,11 @@ func TestRecentCommandsKeepRecordedFilePath(t *testing.T) {
 			state.showInActivePane(saved)
 			state.rememberRecent(saved)
 			state.closeTab(state.space.Active)
-			state.recentEntries = recent.Add(state.recentEntries, recent.Entry{Path: other})
-			if err := recent.Save(state.recentPath, state.recentEntries); err != nil {
+			merged, err := recent.Record(state.recentPath, recent.Entry{Path: other})
+			if err != nil {
 				t.Fatal(err)
 			}
+			state.recentEntries = merged
 			current := state.space.Current()
 			current.Editor.Insert("draft")
 			selection := current.Editor.Selection()

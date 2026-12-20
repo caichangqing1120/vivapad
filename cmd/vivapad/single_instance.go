@@ -58,11 +58,11 @@ func sameLaunchPath(a, b string) bool {
 	return errA == nil && errB == nil && ra == rb
 }
 
-func singleInstanceEndpoint(sessionPath string) string {
-	if sessionPath == "" {
+func singleInstanceEndpoint(runtimeDir string) string {
+	if runtimeDir == "" {
 		return ""
 	}
-	return singleinstance.EndpointPath(filepath.Dir(sessionPath))
+	return singleinstance.EndpointPath(runtimeDir)
 }
 
 func parseLaunchPlanInDir(args []string, cwd string) launchPlan {
@@ -86,12 +86,12 @@ func parseLaunchPlanInDir(args []string, cwd string) launchPlan {
 	return plan
 }
 
-func tryForwardSingleInstance(sessionPath string, args []string, piped string, pipedTruncated bool, hasStdin bool) bool {
-	return tryForwardSingleInstanceWait(sessionPath, args, piped, pipedTruncated, hasStdin, false)
+func tryForwardSingleInstance(runtimeDir string, args []string, piped string, pipedTruncated bool, hasStdin bool) bool {
+	return tryForwardSingleInstanceWait(runtimeDir, args, piped, pipedTruncated, hasStdin, false)
 }
 
-func tryForwardSingleInstanceWait(sessionPath string, args []string, piped string, pipedTruncated bool, hasStdin bool, wait bool) bool {
-	endpoint := singleInstanceEndpoint(sessionPath)
+func tryForwardSingleInstanceWait(runtimeDir string, args []string, piped string, pipedTruncated bool, hasStdin bool, wait bool) bool {
+	endpoint := singleInstanceEndpoint(runtimeDir)
 	if endpoint == "" {
 		return false
 	}
@@ -113,8 +113,8 @@ func tryForwardSingleInstanceWait(sessionPath string, args []string, piped strin
 	return err == nil && forwarded
 }
 
-func (state *model) listenForLaunchRequests(sessionPath string) error {
-	endpoint := singleInstanceEndpoint(sessionPath)
+func (state *model) listenForLaunchRequests(runtimeDir string) error {
+	endpoint := singleInstanceEndpoint(runtimeDir)
 	if endpoint == "" {
 		return nil
 	}

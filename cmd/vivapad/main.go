@@ -64,9 +64,12 @@ func main() {
 		}
 		return
 	}
+	layout, sessionPath, layoutErr := prepareStorageLayout()
+	if layoutErr != nil {
+		log.Printf("configuration migration unavailable: %v", layoutErr)
+	}
 	if (plan.readStdin || (len(plan.targets) == 0 && stdinIsPiped())) && !plan.formatJSON && !independent && !plan.wait {
-		sessionPath, _ := defaultSessionPath()
-		if tryStreamStdinToSingleInstance(sessionPath, os.Stdin, "stdin (live)") {
+		if tryStreamStdinToSingleInstance(layout.RuntimeDir, os.Stdin, "stdin (live)") {
 			return
 		}
 	}
@@ -80,11 +83,10 @@ func main() {
 		log.Printf("failed to read piped stdin: %v", stdinErr)
 	}
 	piped, pipedTruncated, liveColdStdin = stdinInput.piped, stdinInput.pipedTruncated, stdinInput.liveCold
-	sessionPath, err := defaultSessionPath()
-	if err != nil {
-		log.Printf("session storage unavailable: %v", err)
+	if sessionPath == "" {
+		log.Printf("session storage unavailable")
 	}
-	if !independent && tryForwardSingleInstanceWait(sessionPath, args, piped, pipedTruncated, plan.readStdin || piped != "", plan.wait) {
+	if !independent && tryForwardSingleInstanceWait(layout.RuntimeDir, args, piped, pipedTruncated, plan.readStdin || piped != "", plan.wait) {
 		return
 	}
 	if err := fileassociation.Register(); err != nil {
@@ -94,7 +96,7 @@ func main() {
 		runtime.LockOSThread()
 	}
 	var canvas gfx.Canvas
-	state := newStartupModelMode(plan.paths(), sessionPath, independent)
+	state := newStartupModelLayout(plan.paths(), layout, sessionPath, independent)
 	stdinDoc := state.applyLaunchPlan(plan, piped, pipedTruncated)
 	if plan.wait {
 		state.registerColdStartWait(plan, stdinDoc)
@@ -137,7 +139,7 @@ func main() {
 			}
 			if !independent {
 				// The event loop outlives this callback. handleClosed releases both registrations.
-				if err := state.listenForLaunchRequests(sessionPath); err != nil && !errors.Is(err, singleinstance.ErrAlreadyRunning) {
+				if err := state.listenForLaunchRequests(layout.RuntimeDir); err != nil && !errors.Is(err, singleinstance.ErrAlreadyRunning) {
 					log.Printf("single-instance forwarding unavailable: %v", err)
 				}
 				state.globalHotkeyAction = func() {

@@ -1,7 +1,6 @@
 package drafttrash
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -88,8 +87,14 @@ func TestStoreLifecycleRetentionAndBounds(t *testing.T) {
 	if err := reloaded.Clear(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("expected cleared file to be removed, stat err = %v", err)
+	// Cleared entries leave tombstones so a stale window cannot write them
+	// back; the file therefore remains, but reloads as empty.
+	cleared, err := NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cleared.Count(base.Add(time.Hour)); got != 0 {
+		t.Fatalf("entries after Clear = %d, want 0", got)
 	}
 }
 

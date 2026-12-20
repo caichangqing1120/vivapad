@@ -36,8 +36,8 @@ func TestSearchHistoryPersistenceAndAltCycling(t *testing.T) {
 		t.Fatalf("unexpected MRU findHistory = %+v", state.searchAssist.findHistory)
 	}
 
-	// Verify persistence round-trip through preferences.Load.
-	loaded, err := preferences.Load(prefPath)
+	// Verify persistence round-trip through the machine-local state store.
+	loaded, err := preferences.LoadLocal(filepath.Join(dir, "local-state.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

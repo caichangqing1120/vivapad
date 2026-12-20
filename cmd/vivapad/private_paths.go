@@ -20,9 +20,11 @@ func destinationMatchesFile(path string, target os.FileInfo, existing string) bo
 func (state *model) isPrivateDataPath(path string) bool {
 	target, _ := os.Stat(path)
 	for _, internal := range []string{
-		state.sessionPath, state.preferencesPath, state.recoveryPath, state.recentPath,
+		state.sessionPath, state.preferencesPath, state.localStatePath, state.recoveryPath, state.recentPath,
 		state.closedPath, state.draftTrashPath, state.macroPath, state.namedMacroPath, state.runPath,
-		state.udlPath, state.projectsPath,
+		state.udlPath, state.projectsPath, state.sessionDraftsPath,
+		state.storageLayout().ExtensionGrantsFile(), state.storageLayout().SnippetsFile(),
+		state.storageLayout().CustomThemesFile(), state.storageLayout().LogRuleSetsFile(),
 	} {
 		if internal == "" {
 			continue

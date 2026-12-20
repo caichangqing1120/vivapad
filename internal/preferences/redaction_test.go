@@ -29,7 +29,7 @@ func TestRedactionDefaultsDisabledAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"redaction":{"enabled":true,"rules":{`, `"bearer_jwt":false`, `"credential_assignments":true`, `"ip":true`, `"email":true`, `"phone":true`} {
+	for _, want := range []string{`"redaction": {`, `"enabled": true`, `"bearer_jwt": false`, `"credential_assignments": true`, `"ip": true`, `"email": true`, `"phone": true`} {
 		if !contains(string(raw), want) {
 			t.Fatalf("saved JSON missing %q: %s", want, raw)
 		}
