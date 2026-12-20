@@ -102,4 +102,46 @@ func TestLegacySessionDirectoryKeepsFlatLayout(t *testing.T) {
 	if state.ensureExtensions().extDir != filepath.Join(dir, "extensions") {
 		t.Fatalf("legacy extensions dir = %q", state.ensureExtensions().extDir)
 	}
+	if got := state.syncConfigFolderDir(); got != dir {
+		t.Fatalf("legacy sync folder dir = %q, want %q", got, dir)
+	}
+}
+
+func TestSyncConfigFolderDirReportsSettingsDir(t *testing.T) {
+	t.Setenv("VIVAPAD_CONFIG_DIR", "")
+	dir := t.TempDir()
+
+	t.Run("three-layer layout", func(t *testing.T) {
+		base := filepath.Join(dir, "VivaPad")
+		layout := sharepack.ResolvePaths(base)
+		if layout.SettingsDir == "" || layout.SettingsDir == layout.StateDir {
+			t.Fatalf("layout does not separate settings and state: %+v", layout)
+		}
+		state := newStartupModelLayout(nil, layout, layout.SessionFile(), false)
+		if got := state.syncConfigFolderDir(); got != layout.SettingsDir {
+			t.Fatalf("sync folder dir = %q, want settings dir %q", got, layout.SettingsDir)
+		}
+	})
+
+	t.Run("custom sync directory", func(t *testing.T) {
+		base := filepath.Join(dir, "custom-default")
+		syncDir := filepath.Join(dir, "iCloud", "VivaPad")
+		if err := sharepack.SetSyncConfigDir(base, syncDir); err != nil {
+			t.Fatalf("SetSyncConfigDir: %v", err)
+		}
+		layout := sharepack.ResolvePaths(base)
+		if layout.SettingsDir != syncDir {
+			t.Fatalf("settings dir = %q, want custom sync dir %q", layout.SettingsDir, syncDir)
+		}
+		if layout.SettingsDir == layout.StateDir {
+			t.Fatalf("layout does not separate settings and state: %+v", layout)
+		}
+		state := newStartupModelLayout(nil, layout, layout.SessionFile(), false)
+		if got := state.syncConfigFolderDir(); got != syncDir {
+			t.Fatalf("sync folder dir = %q, want custom sync dir %q", got, syncDir)
+		}
+		if got := state.syncConfigFolderDir(); got == layout.StateDir {
+			t.Fatalf("sync folder dir = %q, must not be state dir", got)
+		}
+	})
 }

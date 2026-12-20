@@ -158,7 +158,7 @@ func TestDarwinLauncherScriptPreservesIOAndDetachesGUI(t *testing.T) {
 		"case \"$1\" in\n" +
 		"  --version) printf 'vivapad 9.9.9\\n' ;;\n" +
 		"  --help) printf 'Usage: vivapad\\n' ;;\n" +
-		"  gui) printf '%s' \"$*\" > \"" + marker + "\"; sleep 1 ;;\n" +
+		"  gui) printf '%s' \"$*\" > \"" + marker + ".tmp.$$\" && mv \"" + marker + ".tmp.$$\" \"" + marker + "\"; sleep 1 ;;\n" +
 		"  *) cat ;;\n" +
 		"esac\n"
 	if err := os.WriteFile(fake, []byte(fakeScript), 0755); err != nil {
@@ -211,7 +211,7 @@ func TestDarwinLauncherScriptPreservesIOAndDetachesGUI(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
 		t.Fatalf("GUI launch blocked foreground for %v", elapsed)
 	}
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if raw, readErr := os.ReadFile(marker); readErr == nil {
 			if string(raw) != "gui" {

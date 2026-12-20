@@ -184,6 +184,9 @@ func (state *model) paintStylePreferences(canvas *gfx.Canvas, body gfx.Rect, hei
 }
 
 func (state *model) syncConfigFolderDir() string {
+	if dir := state.storageLayout().SettingsDir; dir != "" {
+		return dir
+	}
 	if state.sessionPath != "" {
 		return filepath.Dir(state.sessionPath)
 	}
