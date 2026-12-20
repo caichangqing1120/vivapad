@@ -225,6 +225,7 @@ func (state *model) menuBarHeight() float32 {
 
 func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.paintFrame++
+	state.pruneBackgroundDocCaches()
 	state.syncWinAppMenuState()
 	palette := state.palette()
 	if job := state.largeEnd; job != nil && (state.space.Current() != job.doc || state.activePane != job.pane) {

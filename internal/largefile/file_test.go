@@ -269,3 +269,31 @@ func BenchmarkFullIndexHeap200MiB(bench *testing.B) {
 		bench.Fatalf("sampled additional heap = %.2f MiB", float64(peak)/(1<<20))
 	}
 }
+
+func TestFileTrimCacheReleasesViewportPages(t *testing.T) {
+	data := []byte(strings.Repeat("2026-12-20T00:00:00Z INFO worker=1 ok\n", 4000))
+	f, err := Open(fixtureTB(t, data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	waitOverlayIndex(t, f)
+	if _, err := f.Window(1, 32, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if cached := f.CacheBytes(); cached == 0 {
+		t.Skip("viewport cache did not warm")
+	}
+	f.TrimCache()
+	if cached := f.CacheBytes(); cached != 0 {
+		t.Fatalf("CacheBytes after TrimCache = %d, want 0", cached)
+	}
+	// Reads rebuild pages on demand and keep returning the same content.
+	lines, err := f.Window(1, 1, 0, 0)
+	if err != nil || len(lines) != 1 || lines[0].Text != "2026-12-20T00:00:00Z INFO worker=1 ok" {
+		t.Fatalf("Window after TrimCache = (%+v, %v)", lines, err)
+	}
+	if cached := f.CacheBytes(); cached == 0 {
+		t.Fatal("Window after TrimCache did not repopulate the cache")
+	}
+}

@@ -264,7 +264,7 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 			async = syntax.NewAsyncLineHighlighter(snapshot.Language, &state.syntax, state.invalidator.Invalidate)
 			state.asyncHighlighters[doc] = async
 		}
-		async.Update(snapshot.Language, doc.Editor.TrackEdits(), value)
+		async.UpdateWithEditor(snapshot.Language, doc.Editor, value)
 		snapshot.Highlight = nil
 		snapshot.HighlightLine = async.HighlightLine
 	} else {

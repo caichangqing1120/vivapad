@@ -290,6 +290,19 @@ func (file *File) CacheBytes() int {
 	return len(file.pages) * pageSize
 }
 
+// TrimCache releases the viewport page cache and cached long-line bounds. The
+// file handle, line index and progress remain untouched; later reads rebuild
+// pages on demand. It lets inactive tabs drop their per-file 4 MiB cache
+// without closing the document or losing overlay state.
+func (file *File) TrimCache() {
+	file.cacheMu.Lock()
+	defer file.cacheMu.Unlock()
+	clear(file.pages)
+	file.lru.Init()
+	file.longLineCached = false
+	file.longLineStart, file.longLineEnd, file.longLineNext = 0, 0, 0
+}
+
 // ReadAt reads physical bytes from the caller-owned base handle. It retains a
 // work reference for Close, and leaves viewport cache pages undisturbed. Callers
 // doing bulk work should use bounded chunks and check cancellation between them.

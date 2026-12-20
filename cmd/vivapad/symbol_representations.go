@@ -101,8 +101,37 @@ func (state *model) codeRepresentations() []components.CodeRepresentation {
 }
 
 func lightweightPlainASCII(value string) bool {
-	for index := 0; index < len(value); index++ {
-		character := value[index]
+	const (
+		highBits  = uint64(0x8080808080808080)
+		spaceBits = uint64(0x2020202020202020)
+		oneBits   = uint64(0x0101010101010101)
+	)
+	i := 0
+	for ; i+8 <= len(value); i += 8 {
+		w := uint64(value[i]) |
+			uint64(value[i+1])<<8 |
+			uint64(value[i+2])<<16 |
+			uint64(value[i+3])<<24 |
+			uint64(value[i+4])<<32 |
+			uint64(value[i+5])<<40 |
+			uint64(value[i+6])<<48 |
+			uint64(value[i+7])<<56
+		if w&highBits != 0 || (w+oneBits)&highBits != 0 {
+			return false
+		}
+		// Any byte below 0x20 is either a control character or one of the
+		// allowed whitespace controls; only pay for the per-byte check then.
+		if (w-spaceBits)&highBits != 0 {
+			for j := i; j < i+8; j++ {
+				c := value[j]
+				if c < ' ' && c != '\n' && c != '\r' && c != '\t' {
+					return false
+				}
+			}
+		}
+	}
+	for ; i < len(value); i++ {
+		character := value[i]
 		if character >= 0x7f || character < ' ' && character != '\n' && character != '\r' && character != '\t' {
 			return false
 		}
