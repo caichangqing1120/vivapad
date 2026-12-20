@@ -2,8 +2,8 @@ package privilegedsave
 
 import (
 	"errors"
-	"syscall"
 	"strings"
+	"syscall"
 	"testing"
 )
 

@@ -77,12 +77,12 @@ var (
 )
 
 var (
-	redactJWTRe      = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}\b`)
-	redactBearerRe   = regexp.MustCompile(`(?i)\bBearer[ \t]+([A-Za-z0-9\-._~+/]+=*)`)
+	redactJWTRe    = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}\.[A-Za-z0-9_-]{2,}\b`)
+	redactBearerRe = regexp.MustCompile(`(?i)\bBearer[ \t]+([A-Za-z0-9\-._~+/]+=*)`)
 	// Field names may be wrapped in quotes (JSON-like payloads) and quoted
 	// values may contain backslash-escaped quotes, so the value alternatives
 	// consume escapes instead of stopping at the first inner quote.
-	redactCredRe = regexp.MustCompile(`(?i)\b(?:pass(?:word)?|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|secret[_-]?key|private[_-]?key|auth[_-]?key|client[_-]?secret|credentials?)\b["']?[ \t]*[:=][ \t]*("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|[^\s,;]+)`)
+	redactCredRe     = regexp.MustCompile(`(?i)\b(?:pass(?:word)?|passwd|pwd|secret|token|api[_-]?key|apikey|access[_-]?key|secret[_-]?key|private[_-]?key|auth[_-]?key|client[_-]?secret|credentials?)\b["']?[ \t]*[:=][ \t]*("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|[^\s,;]+)`)
 	redactIPv4Re     = regexp.MustCompile(`\d+(?:\.\d+){3}`)
 	redactIPv6Re     = regexp.MustCompile(`(?i)(?:[0-9a-f]{0,4}:){2,7}[0-9a-f]{0,4}`)
 	redactEmailRe    = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)

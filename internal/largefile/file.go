@@ -80,10 +80,10 @@ type File struct {
 	stampSample    baselineSample
 	stampSampleErr error
 	progress       Progress
-	checkpoints []checkpoint
-	lineStart   int64
-	trailingCR  bool
-	wake        func()
+	checkpoints    []checkpoint
+	lineStart      int64
+	trailingCR     bool
+	wake           func()
 
 	cacheMu                                  sync.Mutex
 	pages                                    map[int64]*list.Element
