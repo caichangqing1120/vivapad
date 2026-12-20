@@ -359,11 +359,7 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 		snapshot.GutterMarkers = append(snapshot.GutterMarkers, components.CodeEditorGutterMarker{Line: line, Color: palette.bookmark})
 	}
 	if state.wb != nil {
-		decKey := doc.Path
-		if decKey == "" {
-			decKey = doc.Name
-		}
-		for _, dec := range state.wb.Decorations(decKey) {
+		for _, dec := range state.wb.Decorations(documentDecorationKey(doc)) {
 			if dec.Line <= 0 {
 				continue
 			}

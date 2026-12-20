@@ -308,6 +308,9 @@ func TestAllDialogsAndPanelsLocalizedInChinese(t *testing.T) {
 				d2 := state.space.NewDocument()
 				d2.Editor.Insert("right\n")
 				state.command(compareSplitCommand)
+				if state.comparison != nil {
+					state.comparison.optionsOpen = true
+				}
 			},
 			want:   []string{"空白", "大小写", "换行", "上一处", "下一处", "退出"},
 			forbid: []string{"Space", "Case", "EOL", "Exit"},

@@ -56,9 +56,10 @@ func (state *model) paintSearch(canvas *gfx.Canvas, width, y float32) {
 	}
 	nextW, prevW, allW := float32(64), float32(74), float32(72)
 	repW, repAllW, repOpenW := float32(70), float32(87), float32(88)
-	if width < 760 {
-		nextW, prevW, allW = 54, 62, 62
-		repW, repAllW, repOpenW = 58, 72, 82
+	compactActions := width < 900
+	if compactActions {
+		nextW, prevW, allW = 28, 28, 28
+		repW, repAllW, repOpenW = 28, 28, 28
 	}
 	const labelX, labelW, inputX = float32(36), float32(56), float32(92)
 	badgeReserve := float32(72)
@@ -142,8 +143,8 @@ func (state *model) paintSearch(canvas *gfx.Canvas, width, y float32) {
 	}
 	actionBaseX := inputX + fieldWidth + 30 + extraBtnsW
 	x := actionBaseX
-	searchAction := func(id gfx.ID, label string, top float32, buttonWidth float32, primary bool) bool {
-		label = state.preferenceText(label)
+	searchAction := func(id gfx.ID, label string, top float32, buttonWidth float32, primary bool, glyph string) bool {
+		display := state.preferenceText(label)
 		bounds := gfx.Rect{X: x, Y: y + top, Width: buttonWidth, Height: 25}
 		background, borderColor, textColor, weight := surface.btnBg, surface.btnBorder, surface.btnText, gfx.WeightRegular
 		if primary {
@@ -157,17 +158,22 @@ func (state *model) paintSearch(canvas *gfx.Canvas, width, y float32) {
 			}
 		}
 		canvas.RoundedBorder(bounds, 7, 1, borderColor, background)
-		canvas.LabelCenter(canvas.FitLine(label, 11, weight, bounds.Width-8), bounds, gfx.TextStyle{Size: 11, Weight: weight, Color: textColor})
+		if compactActions {
+			canvas.LabelCenter(glyph, bounds, gfx.TextStyle{Size: 13, Weight: weight, Color: textColor})
+		} else {
+			canvas.LabelCenter(canvas.FitLine(display, 11, weight, bounds.Width-8), bounds, gfx.TextStyle{Size: 11, Weight: weight, Color: textColor})
+		}
 		x += buttonWidth + 5
-		return hitButton(canvas, id, bounds, label)
+		canvas.HitWithOptions(id, bounds, display, gfx.HitOptions{Role: gfx.RoleButton, Hint: display})
+		return canvas.Clicked(id)
 	}
-	if searchAction(findNextID, "Next", 7, nextW, true) {
+	if searchAction(findNextID, "Next", 7, nextW, true, "↓") {
 		state.find(false)
 	}
-	if searchAction(findPreviousID, "Previous", 7, prevW, false) {
+	if searchAction(findPreviousID, "Previous", 7, prevW, false, "↑") {
 		state.find(true)
 	}
-	if searchAction(findAllCurrentID, "Find All", 7, allW, false) {
+	if searchAction(findAllCurrentID, "Find All", 7, allW, false, "≡") {
 		state.findAllCurrent()
 	}
 	if avail := (width - 35) - (x + 6); avail >= 50 {
@@ -189,13 +195,13 @@ func (state *model) paintSearch(canvas *gfx.Canvas, width, y float32) {
 	}
 	if !collapsed {
 		x = actionBaseX
-		if searchAction(replaceID, "Replace", 35, repW, false) {
+		if searchAction(replaceID, "Replace", 35, repW, false, "↔") {
 			state.replaceCurrentAndFindNext()
 		}
-		if searchAction(replaceAllID, "Replace All", 35, repAllW, false) {
+		if searchAction(replaceAllID, "Replace All", 35, repAllW, false, "↔∗") {
 			state.replaceAllInCurrentDoc()
 		}
-		if searchAction(replaceOpenID, "Replace Open", 35, repOpenW, false) {
+		if searchAction(replaceOpenID, "Replace Open", 35, repOpenW, false, "↔⤢") {
 			state.replaceAllOpenDocuments()
 		}
 	}

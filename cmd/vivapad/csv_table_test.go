@@ -45,7 +45,8 @@ func TestCSVTableModeSortFilterStatsAndExport(t *testing.T) {
 		t.Fatalf("first sorted row desc unexpected: asc=%t first=%q", st.sortAsc, st.table.Rows[st.filtered[0]][0])
 	}
 
-	// Click Export Markdown and verify a new tab is opened with formatted Markdown table.
+	// Open Export dropdown and choose Markdown, verifying a new tab with formatted Markdown table.
+	clickID(t, driver, csvExportMenuID)
 	clickID(t, driver, csvExportMDID)
 	if len(state.space.Documents) != 2 {
 		t.Fatalf("expected exported document tab, docs=%d", len(state.space.Documents))
@@ -301,6 +302,7 @@ func TestLargeTableExportReadsCompleteRecords(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			clickID(t, driver, csvExportMenuID)
 			clickID(t, driver, csvExportJSONID)
 			if state.space.Current() == doc {
 				t.Fatal("export did not open a document")
@@ -326,6 +328,7 @@ func TestLargeTableExportRejectsOversizedRecord(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			raw := "id,value\n" + strings.Repeat("1,ok\n", 600) + "2," + value + "\n"
 			state, session, doc := startLargeTableTest(t, ".csv", raw)
+			clickID(t, session.Driver(), csvExportMenuID)
 			clickID(t, session.Driver(), csvExportJSONID)
 			if state.space.Current() != doc || !strings.Contains(state.notice, "Export failed") {
 				t.Fatalf("unexportable record must be reported without an output tab, notice=%q", state.notice)
@@ -352,6 +355,7 @@ func TestLargeTableExportReportsActualBoundedRowCount(t *testing.T) {
 		raw.WriteByte('\n')
 	}
 	state, session, doc := startLargeTableTest(t, ".csv", raw.String())
+	clickID(t, session.Driver(), csvExportMenuID)
 	clickID(t, session.Driver(), csvExportJSONID)
 	if state.space.Current() == doc {
 		t.Fatalf("bounded export did not open a document: %s", state.notice)

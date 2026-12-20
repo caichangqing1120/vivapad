@@ -172,13 +172,22 @@ func (state *model) paintEditorContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 	readonly := state.isReadOnly(context.doc)
 	smartCommand, smartLabel := state.editorSmartSelectionAction(context.doc, readonly, selected, rectangular, multiple)
 	extraItems := 0
+	separators := 2
 	menuWidth := float32(236)
+	redactEnabled := state.redactionEnabled()
+	if redactEnabled {
+		extraItems++
+		separators++
+		menuWidth = 270
+	}
 	if smartCommand != "" {
-		extraItems = 1
+		extraItems++
+		separators++
 		menuWidth = 270
 	}
 	if context.jsonNode.Start != context.jsonNode.End {
 		extraItems += 2
+		separators++
 		menuWidth = 270
 	}
 	rowHeight := float32(25)
@@ -187,7 +196,7 @@ func (state *model) paintEditorContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	menu := components.BeginContextMenu(canvas, state.uiTheme(), gfx.Rect{
 		X: context.point.X, Y: context.point.Y,
-		Width: menuWidth, Height: float32(len(editorContextCommands)+extraItems)*rowHeight + float32(2+extraItems)*9 + 8,
+		Width: menuWidth, Height: float32(len(editorContextCommands)+extraItems)*rowHeight + float32(separators)*9 + 8,
 	}, components.ContextMenuOptions{
 		Layer: 6, Scope: editorContextScope, DismissID: editorContextDismissID,
 		Viewport: gfx.Rect{Width: size.Width, Height: size.Height}, RowHeight: rowHeight,
@@ -215,21 +224,37 @@ func (state *model) paintEditorContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 			action = command
 		}
 	}
+	nextExtra := len(editorContextCommands)
+	if redactEnabled {
+		menu.AddSeparator()
+		redactID := editorContextItems.At(nextExtra)
+		nextExtra++
+		redactEnabledItem := context.doc != nil && context.doc.Editor != nil && context.doc.Editor.RuneCount() > 0 &&
+			context.doc.LargeFile() == nil && !context.doc.Lightweight()
+		menu.AddItem(components.ContextMenuItem{
+			ID: redactID, Label: state.editorContextLabel(copyRedactedCommand), Icon: lockIcon, Disabled: !redactEnabledItem,
+		})
+		if redactEnabledItem && canvas.Clicked(redactID) {
+			action = copyRedactedCommand
+		}
+	}
 	if smartCommand != "" {
 		menu.AddSeparator()
-		smartID := editorContextItems.At(len(editorContextCommands))
+		smartID := editorContextItems.At(nextExtra)
+		nextExtra++
 		menu.AddItem(components.ContextMenuItem{ID: smartID, Label: smartLabel, Icon: sparklesIcon})
 		if canvas.Clicked(smartID) {
 			action = smartCommand
 		}
 	}
 	if context.jsonNode.Start != context.jsonNode.End {
-		id := editorContextItems.At(len(editorContextCommands) + 1)
+		id := editorContextItems.At(nextExtra)
+		nextExtra++
 		menu.AddItem(components.ContextMenuItem{ID: id, Label: state.tr("Select Entire JSON Node", "选中整个 JSON 节点")})
 		if canvas.Clicked(id) {
 			action = "Select Entire JSON Node"
 		}
-		deleteID := editorContextItems.At(len(editorContextCommands) + 2)
+		deleteID := editorContextItems.At(nextExtra)
 		menu.AddItem(components.ContextMenuItem{ID: deleteID, Label: state.tr("Delete Entire JSON Node", "删除整个 JSON 节点"), Disabled: readonly})
 		if !readonly && canvas.Clicked(deleteID) {
 			action = "Delete Entire JSON Node"

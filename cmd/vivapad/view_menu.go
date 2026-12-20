@@ -78,7 +78,7 @@ func (state *model) paintViewMenu(canvas *gfx.Canvas, size gfx.Size, origin floa
 		command := commands[index]
 		item := gfx.Rect{X: rows.X, Y: rows.Y + float32(row)*rowHeight, Width: rows.Width, Height: rowHeight}
 		id := menuItemScope.At(index)
-		if row > 0 && menuDividerBefore(3, index) {
+		if row > 0 && state.menuDividerBefore(3, index) {
 			canvas.Fill(gfx.Rect{X: item.X + 8, Y: item.Y, Width: item.Width - 16, Height: 1}, palette.chromeLine)
 		}
 		if menuHot == id || (activeFlyoutCmd != "" && command == activeFlyoutCmd) {

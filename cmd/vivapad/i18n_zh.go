@@ -132,7 +132,7 @@ var preferenceChinese = map[string]string{
 	logTimelineCommand: "日志时间轴", copyMarkdownSnippetCommand: "复制为 Markdown 代码片段",
 	newFromClipboardCommand: "从剪贴板新建并自动解析",
 	"Function List":         "函数列表", "Document List": "文档列表",
-	outlinePanelCommand: "结构大纲面板", archiveExplorerCommand: "归档包浏览器", markdownPreviewCommand: "Markdown 实时预览",
+	outlinePanelCommand: "结构大纲面板", structureOutlineCommand: "结构大纲", smartRedactCommand: "一键脱敏", copyRedactedCommand: "复制脱敏文本", archiveExplorerCommand: "归档包浏览器", markdownPreviewCommand: "Markdown 实时预览",
 	markdownPreviewOnlyCommand:       "Markdown 仅预览",
 	"Synchronize Vertical Scrolling": "同步垂直滚动", "Synchronize Horizontal Scrolling": "同步水平滚动",
 	stickyScrollCommand:  "粘性吸顶上下文",

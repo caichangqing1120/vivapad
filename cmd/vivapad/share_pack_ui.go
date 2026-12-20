@@ -224,28 +224,26 @@ func (state *model) paintSharePackDialog(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	palette := state.palette()
 	surface := state.settingsColors()
-	w := min(float32(600), max(340, size.Width-28))
-	h := min(float32(430), max(290, size.Height-20))
-	if topMinY := state.customTitlebarTopClearance(canvas, 8); topMinY > 0 && size.Height > 0 {
-		h = min(h, max(140, size.Height-topMinY-12))
-	}
-	compact := h < 405
-	gap := float32(12)
-	sec1H, sec2H, sec3H := float32(120), float32(62), float32(74)
+	w := min(float32(580), max(340, size.Width-28))
+	compact := size.Height < 420
 	headerBottom := float32(68)
+	sec1H := float32(120)
 	subtitle := state.tr("Bundle themes, log rule sets, and snippets into one JSON file to share directly in chat.", "将主题、日志过滤规则集、代码片段打包为单个 JSON 文件，直接发到群里即可一键导入。")
 	if compact {
-		gap = 7
-		sec1H, sec2H, sec3H = 100, 52, 62
 		headerBottom = 56
-		subtitle = state.tr("Single-file bundle for chat sharing & serverless sync.", "单文件群内分享包与无服务同步。")
+		sec1H = 100
+		subtitle = state.tr("Single-file bundle for chat sharing & config import/export.", "单文件群内分享包与配置导入导出。")
+	}
+	h := headerBottom + sec1H + 64
+	if topMinY := state.customTitlebarTopClearance(canvas, 8); topMinY > 0 && size.Height > 0 {
+		h = min(h, max(140, size.Height-topMinY-12))
 	}
 	box, closeShell, closed := state.beginModalShell(canvas, size, modalShellSpec{
 		PanelID:       sharePanelID,
 		EscapeID:      shareCloseID,
 		HeaderCloseID: shareCloseID,
-		BackdropLabel: state.tr("Share Pack & Sync", "分享包与配置同步"),
-		Title:         state.tr("Share Pack, Language Packs & Config Sync", "群内分享包 · 语言包 · 无服务配置同步"),
+		BackdropLabel: state.tr("Share Pack", "群内分享包"),
+		Title:         state.tr("Share Pack (Import / Export)", "群内分享包（导入 / 导出）"),
 		Subtitle:      subtitle,
 		Width:         w,
 		Height:        h,
@@ -258,10 +256,10 @@ func (state *model) paintSharePackDialog(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	defer closeShell()
 
-	// Section 1: Bundle contents
+	// Section 1: Bundle contents (pure import/export; sync folder lives in Preferences)
 	sec1 := gfx.Rect{X: box.X + 22, Y: box.Y + headerBottom, Width: w - 44, Height: sec1H}
 	canvas.RoundedBorder(sec1, 10, 1, surface.border, surface.tile)
-	canvas.Label(state.tr("1. Single-File Group Share Pack (.vivapad-pack.json)", "1. 一键分享包（.vivapad-pack.json）"),
+	canvas.Label(state.tr("Single-File Group Share Pack (.vivapad-pack.json)", "群内分享包（.vivapad-pack.json）"),
 		gfx.Rect{X: sec1.X + 14, Y: sec1.Y + 8, Width: sec1.Width - 28, Height: 18},
 		gfx.TextStyle{Size: 12, Weight: gfx.WeightSemibold, Color: palette.text})
 
@@ -312,7 +310,7 @@ func (state *model) paintSharePackDialog(canvas *gfx.Canvas, size gfx.Size) {
 
 	bw := min(float32(138), (sec1.Width-44)/3)
 	if state.paintDialogButton(canvas, shareExportFileID, gfx.Rect{X: sec1.X + 14, Y: btnY, Width: bw, Height: btnH},
-		state.tr("Export Pack…", "导出分享包…"), true, false) {
+		state.tr("Export Pack", "导出分享包"), true, false) {
 		canvas.AfterPaint(func() {
 			path, err := state.saveFileNative(app.SaveFileOptions{
 				Title:         state.tr("Export VivaPad Share Pack", "导出 VivaPad 分享包"),
@@ -341,7 +339,7 @@ func (state *model) paintSharePackDialog(canvas *gfx.Canvas, size gfx.Size) {
 		}
 	}
 	if state.paintDialogButton(canvas, shareImportFileID, gfx.Rect{X: sec1.X + 30 + 2*bw, Y: btnY, Width: bw, Height: btnH},
-		state.tr("Import Pack…", "导入分享包…"), false, false) {
+		state.tr("Import Pack", "导入分享包"), false, false) {
 		canvas.AfterPaint(func() {
 			paths, err := state.openFilesNative(app.OpenFileOptions{
 				Title:         state.tr("Import VivaPad Share Pack", "导入 VivaPad 分享包"),
@@ -366,58 +364,6 @@ func (state *model) paintSharePackDialog(canvas *gfx.Canvas, size gfx.Size) {
 				state.showToast(state.sharePackUI.statusText)
 			}
 		})
-	}
-
-	// Section 2: Chroma XML Language Packs (pure Go, zero cgo)
-	sec2 := gfx.Rect{X: box.X + 22, Y: sec1.Y + sec1.Height + gap, Width: w - 44, Height: sec2H}
-	canvas.RoundedBorder(sec2, 10, 1, surface.border, surface.tile)
-	installedPacks := len(syntax.LoadedLanguagePacks())
-	canvas.Label(fmt.Sprintf(state.tr("2. Chroma XML Language Packs (%d installed)", "2. 纯 Go 语言包 · Chroma XML（已安装 %d 个）"), installedPacks),
-		gfx.Rect{X: sec2.X + 14, Y: sec2.Y + 8, Width: sec2.Width - 168, Height: 18},
-		gfx.TextStyle{Size: 12, Weight: gfx.WeightSemibold, Color: palette.text})
-	canvas.Label(canvas.FitLine(state.tr("Zero-cgo cross-platform syntax lexers stored in langpacks/*.xml", "无需编译或 cgo，安装后三端一致生效（存于 langpacks/*.xml）"), 10.5, gfx.WeightRegular, sec2.Width-168),
-		gfx.Rect{X: sec2.X + 14, Y: sec2.Y + 28, Width: sec2.Width - 168, Height: 16},
-		gfx.TextStyle{Size: 10.5, Color: palette.muted})
-	if state.paintDialogButton(canvas, shareInstallLangID, gfx.Rect{X: sec2.X + sec2.Width - 144, Y: sec2.Y + (sec2H-btnH)/2, Width: 130, Height: btnH},
-		state.tr("Install .xml…", "安装 .xml 语言包…"), false, false) {
-		canvas.AfterPaint(state.requestInstallLanguagePack)
-	}
-
-	// Section 3: Serverless Config Sync Folder
-	sec3 := gfx.Rect{X: box.X + 22, Y: sec2.Y + sec2.Height + gap, Width: w - 44, Height: sec3H}
-	canvas.RoundedBorder(sec3, 10, 1, surface.border, surface.tile)
-	canvas.Label(state.tr("3. Serverless Config Sync (iCloud / OneDrive / Git)", "3. 无服务配置同步目录（iCloud / OneDrive / Git 仓库）"),
-		gfx.Rect{X: sec3.X + 14, Y: sec3.Y + 8, Width: sec3.Width - 28, Height: 18},
-		gfx.TextStyle{Size: 12, Weight: gfx.WeightSemibold, Color: palette.text})
-	activeDir := defaultBaseConfigDir()
-	if state.sessionPath != "" {
-		activeDir = filepath.Dir(state.sessionPath)
-	}
-	syncBtnY := sec3.Y + sec3H - btnH - 8
-	dirW := max(float32(40), sec3.Width-220)
-	canvas.Label(fitMiddleMonoPath(activeDir, dirW-6, 10.5),
-		gfx.Rect{X: sec3.X + 14, Y: syncBtnY + 4, Width: dirW, Height: 20},
-		gfx.TextStyle{Size: 10.5, Mono: true, Color: palette.muted})
-	if state.paintDialogButton(canvas, shareSyncChooseID, gfx.Rect{X: sec3.X + sec3.Width - 196, Y: syncBtnY, Width: 112, Height: btnH},
-		state.tr("Choose Folder…", "选择目录…"), false, false) {
-		canvas.AfterPaint(func() {
-			if folder, err := state.openDirectoryNative(app.OpenDirectoryOptions{Title: state.tr("Choose Sync Config Folder", "选择配置同步目录")}); err == nil && strings.TrimSpace(folder) != "" {
-				if serr := sharepack.SetSyncConfigDir(defaultBaseConfigDir(), folder); serr != nil {
-					state.sharePackUI.statusText = serr.Error()
-				} else {
-					state.sharePackUI.statusText = state.tr("Sync folder saved (takes effect on next restart)", "已设置同步目录，下次重启生效")
-					state.showToast(state.sharePackUI.statusText)
-				}
-			}
-		})
-	}
-	if state.paintDialogButton(canvas, shareSyncResetID, gfx.Rect{X: sec3.X + sec3.Width - 78, Y: syncBtnY, Width: 64, Height: btnH},
-		state.tr("Reset", "默认"), false, false) {
-		if serr := sharepack.SetSyncConfigDir(defaultBaseConfigDir(), ""); serr != nil {
-			state.sharePackUI.statusText = serr.Error()
-		} else {
-			state.sharePackUI.statusText = state.tr("Reset to default config folder", "已恢复默认配置目录")
-		}
 	}
 
 	footerY := box.Y + h - btnH - 12

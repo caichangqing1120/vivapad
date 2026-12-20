@@ -8,6 +8,8 @@ import (
 // preferenceChineseExtra holds localized UI chrome, command names, and
 // fixed status notices outside the core preferenceChinese table.
 var preferenceChineseExtra = map[string]string{
+	copyRedactedCommand: "复制脱敏文本",
+	smartRedactCommand:  "一键脱敏",
 	// Command palette & menu entries not covered in preferenceChinese.
 	udlManagerCommand:          "自定义语言 (UDL)...",
 	tabOverflowPickerCommand:   "切换已打开标签...",

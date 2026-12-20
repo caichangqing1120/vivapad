@@ -8,6 +8,7 @@ import (
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"vivapad/internal/compare"
 	"vivapad/internal/document"
@@ -47,6 +48,14 @@ var (
 	compareApplyAllID         = tree.ID(page, "compare-apply-all")
 	compareBridgeApplyScope   = tree.Sub(page, tree.Name("compare-bridge-apply"))
 	compareBridgeApplyLeftScp = tree.Sub(page, tree.Name("compare-bridge-apply-left"))
+	compareOptionsID          = tree.ID(page, "compare-options")
+	compareOptionsPanelID     = tree.ID(page, "compare-options-panel")
+	compareOptionsScope       = tree.Sub(page, tree.Name("compare-options-items"))
+	compareSwapID             = tree.ID(page, "compare-swap-sides")
+	compareCopyUnifiedID      = tree.ID(page, "compare-copy-unified")
+	compareTargetID           = tree.ID(page, "compare-choose-target")
+	compareTargetPanelID      = tree.ID(page, "compare-target-panel")
+	compareTargetScope        = tree.Sub(page, tree.Name("compare-targets"))
 )
 
 var writeCompareClipboard = app.SetClipboardText
@@ -84,6 +93,9 @@ type compareView struct {
 	foldUnchanged      bool
 	cachedUnchanged    [2][]components.CodeEditorFoldRange
 	cachedFoldValid    bool
+	optionsOpen        bool
+	targetPickerOpen   bool
+	optionsPanel       gfx.Rect
 }
 
 func (view *compareView) isPreview() bool {
@@ -225,6 +237,9 @@ func (state *model) clearComparison() {
 		state.comparison = nil
 		state.syncNeedsCapture = true
 		state.fireDiffLaunchWaiters()
+		if !state.splitEnabled && state.activePane != 0 {
+			state.activePane = 0
+		}
 	}
 }
 
@@ -335,6 +350,173 @@ func (view *compareView) status() string {
 		message += " (dense changes grouped)"
 	}
 	return message
+}
+
+// syncCompareActiveDocument reconciles split panes, the active side, and the
+// workspace current document with the comparison view. Preview comparisons
+// keep the live document on the active side so the comparison stays visible
+// and edit commands act on the live tab.
+func (state *model) syncCompareActiveDocument(view *compareView) {
+	if view == nil {
+		return
+	}
+	if view.isPreview() {
+		live := 1 - view.savedPane
+		doc := view.docs[live]
+		if doc == nil {
+			doc = state.space.Current()
+		}
+		state.activePane = live
+		if doc != nil {
+			state.paneDocs[live] = doc
+			state.paneOwner[doc] = live
+			if state.splitEnabled {
+				if other := state.paneDocs[1-live]; other != nil && other != doc {
+					state.paneOwner[other] = 1 - live
+				}
+			}
+			if idx := state.documentIndex(doc); idx >= 0 {
+				state.space.Select(idx)
+			}
+		}
+		return
+	}
+	if !state.splitEnabled {
+		return
+	}
+	for side, doc := range view.docs {
+		if doc == nil {
+			continue
+		}
+		state.paneDocs[side] = doc
+		state.paneOwner[doc] = side
+	}
+	if doc := state.paneDocument(state.activePane); doc != nil {
+		if idx := state.documentIndex(doc); idx >= 0 {
+			state.space.Select(idx)
+		}
+	}
+}
+
+func (state *model) swapComparisonSides(view *compareView) {
+	if view == nil {
+		return
+	}
+	preview := view.isPreview()
+	if state.splitEnabled {
+		state.paneDocs[0], state.paneDocs[1] = state.paneDocs[1], state.paneDocs[0]
+		state.activePane = 1 - state.activePane
+		for side, doc := range state.paneDocs {
+			if doc != nil {
+				state.paneOwner[doc] = side
+			}
+		}
+	}
+	view.docs[0], view.docs[1] = view.docs[1], view.docs[0]
+	if preview {
+		view.savedPane = 1 - view.savedPane
+	}
+	view.rawValues[0], view.rawValues[1] = view.rawValues[1], view.rawValues[0]
+	view.values[0], view.values[1] = view.values[1], view.values[0]
+	view.starts[0], view.starts[1] = view.starts[1], view.starts[0]
+	view.revs[0], view.revs[1] = view.revs[1], view.revs[0]
+	view.marks[0], view.marks[1] = view.marks[1], view.marks[0]
+	view.bars[0], view.bars[1] = view.bars[1], view.bars[0]
+	view.semanticEditors[0], view.semanticEditors[1] = view.semanticEditors[1], view.semanticEditors[0]
+	view.current = -1
+	view.forceRefresh = true
+	state.syncCompareActiveDocument(view)
+	if !view.refresh() {
+		state.notice = "Compare is unavailable for large documents"
+		return
+	}
+	msg := state.tr("Swapped comparison sides", "已交换左右对比")
+	state.notice = msg
+	state.showToast(msg)
+	state.invalidator.Invalidate()
+}
+
+func (state *model) setCompareTarget(view *compareView, doc *document.Document) {
+	if view == nil || doc == nil {
+		return
+	}
+	if view.isPreview() {
+		current := view.docs[1-view.savedPane]
+		if current == nil {
+			current = state.space.Current()
+		}
+		if doc == current {
+			return
+		}
+		if !state.splitEnabled {
+			state.toggleSplit()
+			view.wasSplit = true
+		}
+		view.saved, view.clipboard, view.gitHead, view.historyLabel = false, false, false, ""
+		view.savedPane = 0
+		view.docs = [2]*document.Document{current, doc}
+		view.rawValues = [2]string{}
+		view.values = [2]string{}
+		view.starts = [2][]int{}
+		view.revs = [2]uint64{}
+		view.hasRevs = false
+	} else {
+		left := view.docs[0]
+		if left == doc {
+			return
+		}
+		view.docs[1] = doc
+		if state.splitEnabled {
+			state.paneDocs[1] = doc
+			state.paneOwner[doc] = 1
+			if left != nil {
+				state.paneDocs[0] = left
+				state.paneOwner[left] = 0
+			}
+		}
+	}
+	state.syncCompareActiveDocument(view)
+	view.current = -1
+	view.forceRefresh = true
+	if !view.refresh() {
+		state.notice = "Compare is unavailable for large documents"
+		return
+	}
+	msg := state.tr("Updated comparison target: ", "已更新对比目标：") + doc.Name
+	state.notice = msg
+	state.showToast(msg)
+	state.invalidator.Invalidate()
+}
+
+func (state *model) copyUnifiedCompareDiff(view *compareView) {
+	if view == nil {
+		return
+	}
+	if len(view.result.Hunks) == 0 {
+		msg := state.tr("Files are identical", "文件内容完全一致")
+		state.notice = msg
+		state.showToast(msg)
+		return
+	}
+	leftName, rightName := "left", "right"
+	if view.docs[0] != nil {
+		leftName = view.docs[0].Name
+	}
+	if view.docs[1] != nil {
+		rightName = view.docs[1].Name
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "--- %s\n+++ %s\n", leftName, rightName)
+	for _, hunk := range view.result.Hunks {
+		b.WriteString(compare.FormatUnifiedHunk(view.values[0], view.values[1], view.starts[0], view.starts[1], hunk))
+	}
+	if err := writeCompareClipboard(b.String()); err != nil {
+		state.notice = err.Error()
+		return
+	}
+	msg := fmt.Sprintf(state.tr("Copied unified diff (%d blocks)", "已复制 Unified Diff（%d 个差异块）"), len(view.result.Hunks))
+	state.notice = msg
+	state.showToast(msg)
 }
 
 func (view *compareView) offset(side, line int) int {

@@ -84,6 +84,43 @@ func (st *csvTableState) selectedRowCells() (srcRow int, cells []string, ok bool
 	return idx, st.table.Rows[idx], true
 }
 
+func (state *model) copyCSVColumn(st *csvTableState, colIdx int) {
+	if st == nil {
+		return
+	}
+	cols := st.headers()
+	if colIdx < 0 || colIdx >= len(cols) {
+		return
+	}
+	var values []string
+	if st.isVirtual() {
+		if tbl, _, err := st.virtual.ExportSampleTable(csvtable.MaxVirtualExportRows); err == nil && tbl != nil {
+			for _, row := range tbl.Rows {
+				if colIdx < len(row) {
+					values = append(values, row[colIdx])
+				}
+			}
+		}
+	} else if st.table != nil {
+		for _, rowIdx := range st.filtered {
+			if rowIdx < 0 || rowIdx >= len(st.table.Rows) {
+				continue
+			}
+			row := st.table.Rows[rowIdx]
+			if colIdx < len(row) {
+				values = append(values, row[colIdx])
+			}
+		}
+	}
+	if err := app.SetClipboardText(strings.Join(values, "\n")); err != nil {
+		state.notice = err.Error()
+		return
+	}
+	msg := state.tr("Copied column to clipboard", "已复制整列内容")
+	state.notice = msg
+	state.showToast(msg)
+}
+
 func (state *model) copySelectedCSVRowJSON(st *csvTableState) {
 	cols := st.headers()
 	_, cells, ok := st.selectedRowCells()

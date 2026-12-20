@@ -150,3 +150,33 @@ func TestVSCodePresetGoToLineAndSplitViewNoReservedConflict(t *testing.T) {
 		t.Fatalf("Primary+2 must stay free for built-in tab switch, got %q", owner)
 	}
 }
+
+func TestVSCodePresetTextPipelineShortcutNoConflict(t *testing.T) {
+	preset, ok := PresetByID("vscode")
+	if !ok {
+		t.Fatal("missing vscode preset")
+	}
+	want := Chord{Primary | Shift, `\`}
+	if got := preset.Bindings["Text Pipeline..."]; got != want {
+		t.Fatalf("vscode Text Pipeline... binding = %+v, want %+v", got, want)
+	}
+	reg, err := Load(filepath.Join(t.TempDir(), "shortcuts.json"), fullPresetTestCatalog())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if conflicts := reg.DetectPresetConflicts(preset); len(conflicts) != 0 {
+		t.Fatalf("vscode preset conflicts = %+v", conflicts)
+	}
+	if _, _, err := reg.ApplyPreset("vscode"); err != nil {
+		t.Fatalf("ApplyPreset(vscode): %v", err)
+	}
+	if got := reg.Binding("Text Pipeline..."); got != want {
+		t.Fatalf("applied vscode Text Pipeline... = %+v, want %+v", got, want)
+	}
+	if owner := reg.Lookup(Chord{Primary, `\`}); owner != "Split View" {
+		t.Fatalf("Primary+\\ owner = %q, want Split View", owner)
+	}
+	if owner := reg.Lookup(want); owner != "Text Pipeline..." {
+		t.Fatalf("Primary+Shift+\\ owner = %q, want Text Pipeline...", owner)
+	}
+}

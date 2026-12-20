@@ -767,6 +767,7 @@ func TestCodexBotRound2P2Findings(t *testing.T) {
 	if st == nil || st.virtual == nil || st.table != nil {
 		t.Fatalf("expected virtual table for lightweight TSV, got %+v", st)
 	}
+	clickID(t, driver, csvExportMenuID)
 	clickID(t, driver, csvExportCSVID)
 	exported := state.space.Current()
 	if exported == tsvDoc {

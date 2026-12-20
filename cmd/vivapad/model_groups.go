@@ -513,6 +513,10 @@ type modelDialogUIState struct {
 	autoUpdate                 bool
 	resetPreferencesPending    bool
 	preferencesNotice          string
+	redaction                  preferences.RedactionConfig
+	prefStyleFields            [7]*text.Editor
+	prefStyleTheme             preferences.Theme
+	prefStyleLoaded            bool
 	updates                    updateUI
 	printFields                [6]*text.Editor
 	printFieldSelected         int

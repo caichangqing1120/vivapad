@@ -192,7 +192,7 @@ func TestProductivityCompareDriverNavigationThemeAndSync(t *testing.T) {
 		}
 		assertCompareColors(t, driver, state.palette().diff)
 	}
-	clickProductivity(t, driver, 3, compareMenu, nextDiffCommand)
+	clickProductivity(t, driver, 7, compareMenu, nextDiffCommand)
 	if view.current != 0 || left.Editor.ByteOffset(left.Editor.Caret()) != view.offset(0, 2) || right.Editor.ByteOffset(right.Editor.Caret()) != view.offset(1, 2) {
 		t.Fatalf("menu next did not move both carets: %s", state.notice)
 	}

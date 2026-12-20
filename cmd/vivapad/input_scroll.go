@@ -98,7 +98,7 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 		return gfx.EventResult{Handled: true}
 	}
 	if state.preferencesOpen {
-		if state.printPreferenceField(event.Target) {
+		if state.printPreferenceField(event.Target) || state.prefStyleField(event.Target) {
 			return gfx.EventResult{}
 		}
 		if state.preferencesMaxScroll > 0 {
@@ -125,14 +125,14 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 	}
 	if state.menuOpen == 1 && (event.Target == editMenuPanelID || event.Target == editMenuPreviousID || event.Target == editMenuNextID || event.Target.Scope() == menuItemScope) {
 		hadFlyout := state.activeFlyoutParentCommand() != ""
-		res := scrollBoundedOffset(&state.editMenuOffset, len(menuCommands[1]), state.editMenuVisible, 1, 24, event)
+		res := scrollBoundedOffset(&state.editMenuOffset, len(state.menuCommandsFor(1)), state.editMenuVisible, 1, 24, event)
 		state.closeFlyoutSubmenusOnly()
 		res.Repaint = res.Repaint || hadFlyout
 		return res
 	}
 	if state.menuOpen == 2 && (event.Target == searchMenuPanelID || event.Target == searchMenuPreviousID || event.Target == searchMenuNextID || event.Target.Scope() == menuItemScope) {
 		hadFlyout := state.activeFlyoutParentCommand() != ""
-		res := scrollBoundedOffset(&state.searchMenuOffset, len(menuCommands[2]), state.searchMenuVisible, 1, 24, event)
+		res := scrollBoundedOffset(&state.searchMenuOffset, len(state.menuCommandsFor(2)), state.searchMenuVisible, 1, 24, event)
 		state.closeSearchSubmenus()
 		state.closeFlyoutSubmenusOnly()
 		res.Repaint = res.Repaint || hadFlyout
@@ -144,19 +144,19 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 	}
 	if state.menuOpen == 3 && (event.Target == viewMenuPanelID || event.Target == viewMenuPreviousID || event.Target == viewMenuNextID || event.Target == menuBackID || event.Target.Scope() == menuItemScope) {
 		hadFlyout := state.activeFlyoutParentCommand() != ""
-		res := scrollBoundedOffset(&state.viewMenuOffset, len(menuCommands[3]), state.viewMenuVisible, 1, 20, event)
+		res := scrollBoundedOffset(&state.viewMenuOffset, len(state.menuCommandsFor(3)), state.viewMenuVisible, 1, 20, event)
 		state.closeFlyoutSubmenusOnly()
 		res.Repaint = res.Repaint || hadFlyout
 		return res
 	}
 	if state.menuOpen == menuIndexSettings && (event.Target == settingsMenuPanelID || event.Target == settingsMenuPreviousID || event.Target == settingsMenuNextID || event.Target == menuBackID || event.Target.Scope() == menuItemScope) {
-		res := scrollBoundedOffset(&state.settingsMenuOffset, len(menuCommands[menuIndexSettings]), state.settingsMenuVisible, 1, 22, event)
+		res := scrollBoundedOffset(&state.settingsMenuOffset, len(state.menuCommandsFor(menuIndexSettings)), state.settingsMenuVisible, 1, 22, event)
 		state.closeFlyoutSubmenusOnly()
 		return res
 	}
 	if state.menuOpen == menuIndexTools && (event.Target == toolsMenuPanelID || event.Target == toolsMenuPreviousID || event.Target == toolsMenuNextID || event.Target == menuBackID || event.Target.Scope() == menuItemScope) {
 		hadFlyout := state.activeFlyoutParentCommand() != ""
-		res := scrollBoundedOffset(&state.toolsMenuOffset, len(menuCommands[menuIndexTools]), state.toolsMenuVisible, 1, 22, event)
+		res := scrollBoundedOffset(&state.toolsMenuOffset, len(state.menuCommandsFor(menuIndexTools)), state.toolsMenuVisible, 1, 22, event)
 		state.closeFlyoutSubmenusOnly()
 		res.Repaint = res.Repaint || hadFlyout
 		return res

@@ -104,6 +104,7 @@ type State struct {
 	KeymapPreset          string            `json:"keymap_preset,omitempty"`
 	Print                 printing.Settings `json:"print_settings"`
 	WebSearch             websearch.Config  `json:"web_search,omitzero"`
+	Redaction             RedactionConfig   `json:"redaction"`
 }
 
 type diskState struct {
@@ -123,6 +124,7 @@ func Default() State {
 		RainbowCSV: true, AutoDetectLanguage: true, EditorConfigEnabled: true,
 		GroupLargeTypingUndo: true,
 		Print:                printing.DefaultSettings(),
+		Redaction:            DefaultRedaction(),
 	}
 }
 
@@ -323,6 +325,7 @@ func Load(path string) (State, error) {
 		stored.State.CloseUnsavedDraftToTrash = false
 		stored.State.GlobalHotkeyEnabled = true
 		stored.State.GlobalHotkeyShortcut = globalhotkey.DefaultShortcut
+		stored.State.Redaction = DefaultRedaction()
 	}
 	if stored.State.DateTimeFormat == "" {
 		stored.State.DateTimeFormat = datetime.DefaultFormat

@@ -192,6 +192,7 @@ func TestP2CSVThreeStateSortStatsKeyNavAndLosslessNDJSON(t *testing.T) {
 		t.Fatalf("CSV KeyRight expected selectedCol=1, got %d", st.selectedCol)
 	}
 	// Stats footer & filtered export to new tab.
+	clickID(t, driver, csvExportMenuID)
 	clickID(t, driver, csvExportCSVID)
 	if len(state.space.Documents) < 2 || !strings.Contains(state.space.Current().Editor.String(), "name,score") {
 		t.Fatalf("csvExportCSVID did not export CSV to new tab: docs=%d", len(state.space.Documents))
@@ -239,6 +240,7 @@ func TestP2CompareNonDestructiveSemanticSuspendFoldAndOverviewRuler(t *testing.T
 	}
 
 	// 1. Non-destructive semantic preview must NOT mutate buffers or push undo history.
+	clickID(t, driver, compareOptionsID)
 	clickID(t, driver, compareSemanticID)
 	if state.comparison == nil || !state.comparison.semanticNormalized {
 		t.Fatal("compareSemanticID did not enable semantic preview")
