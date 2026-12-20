@@ -276,6 +276,23 @@ func (state *model) paintGlobalHotkeyPreferenceRows(canvas *gfx.Canvas, toggleRo
 	titleRect := gfx.Rect{X: shortcutRow.X, Y: shortcutRow.Y + max(float32(2), (shortcutRow.Height-34)/2), Width: textW, Height: 18}
 	subRect := gfx.Rect{X: shortcutRow.X, Y: titleRect.Y + 17, Width: textW, Height: 15}
 	state.settingsLabel(canvas, state.tr("Global hotkey shortcut", "全局热键快捷键"), titleRect, palette.text, state.interfaceSize(11.5), gfx.WeightMedium)
+	// Compact preference rows have room for the title and controls only. The
+	// status subtitle would extend into the following row at 640x400.
+	if shortcutRow.Height < 38 {
+		inputTheme := state.uiTheme()
+		inputTheme.Metrics.ControlHeight, inputTheme.Metrics.FontSizeM, inputTheme.Metrics.RadiusControl = btnH, state.interfaceSize(11), 6
+		inputTheme.Border, inputTheme.Ring = surface.btnBorder, palette.accent
+		inputTheme.Background, inputTheme.Foreground = palette.inputBackground, palette.text
+		components.PaintInput(canvas, inputTheme, inputRect, components.InputSnapshot{
+			ID: globalHotkeyInputID, Label: state.tr("Global hotkey shortcut", "全局热键快捷键"),
+			Placeholder: "Ctrl+Alt+Space", Value: state.globalHotkeyDraft.String(),
+			PlatformEditing: canvas.Focused() == globalHotkeyInputID,
+		})
+		if state.settingsButton(canvas, globalHotkeyApplyID, applyRect, applyLabel, false) {
+			state.applyGlobalHotkeyDraft()
+		}
+		return
+	}
 	hotkeyStatus, hotkeyFailed := state.globalHotkeyRowStatus()
 	hotkeyColor := palette.muted
 	if hotkeyFailed {

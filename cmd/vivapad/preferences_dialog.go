@@ -469,6 +469,11 @@ func (state *model) paintPreferencesDialog(canvas *gfx.Canvas, size gfx.Size) {
 		iconRect := gfx.Rect{X: bounds.X + iconLeft, Y: bounds.Y + (bounds.Height-iconSize)/2, Width: iconSize, Height: iconSize}
 		canvas.DrawIcon(category.icon, iconRect, iconInk)
 		label := state.preferenceText(category.title)
+		// Keep the compact sidebar readable at 640x400 with the large UI scale.
+		// The full title remains available through the hit target and tooltip.
+		if compactNav && category.page == preferencesAboutPage {
+			label = state.tr("About", "关于")
+		}
 		labelRect := gfx.Rect{X: iconRect.X + iconRect.Width + textGap, Y: bounds.Y, Width: max(12, bounds.X+bounds.Width-iconRect.X-iconRect.Width-textGap-rightInset), Height: bounds.Height}
 		state.settingsLabel(canvas, label, labelRect, ink, navTextSize, weight)
 		canvas.HitWithOptions(category.id, bounds, label, gfx.HitOptions{Role: gfx.RoleTab, Selected: selected})

@@ -493,6 +493,12 @@ func (writer *LightWriter) Checkpoint(snapshot LightSnapshot) error {
 		return errors.New("light recovery writer retired after an earlier failure")
 	}
 	if writer.file == nil {
+		writer.failed = true
+		if writer.lock != nil {
+			_ = writer.lock.Close()
+			writer.lock = nil
+			_ = removeLightFile(lightLockPath(writer.path))
+		}
 		return os.ErrClosed
 	}
 	snapshot.Sequence = writer.sequence + 1
