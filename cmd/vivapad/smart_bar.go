@@ -25,6 +25,11 @@ const (
 	// smartPillCompactProbeLimit caps O(1) leading/trailing whitespace trimming
 	// and compact newline pre-filtering before running full JSON/XML validation.
 	smartPillCompactProbeLimit = 4096
+	// smartPillValidateLimit bounds full-payload JSON validation. Validating a
+	// multi-megabyte minified line costs a full pass on the paint thread for a
+	// cosmetic pill, so larger payloads rely on the structural pre-filter and do
+	// not offer the JSON pill.
+	smartPillValidateLimit = 1 << 20
 )
 
 type smartPillCacheKey struct {
@@ -340,7 +345,7 @@ func (state *model) computeSmartPill(doc *document.Document, value, lang, dismis
 	if inMemoryRegular && probe.isBracePair() && len(probe.trimmed) >= 80 && probe.prefixNewlines == 0 &&
 		(lang == ".json" || lang == ".json5" || (lang == "" && !isLog)) && dismissed != "minified-json" {
 		state.noteSmartPillSlowScan(doc)
-		if !strings.Contains(probe.trimmed, "\n") && json.Valid([]byte(probe.trimmed)) {
+		if len(probe.trimmed) <= smartPillValidateLimit && !strings.Contains(probe.trimmed, "\n") && smartPillValidJSON(probe.trimmed) {
 			return smartPillSpec{
 				kind:  "minified-json",
 				badge: state.tr("Minified JSON", "检测到压缩 JSON"),
@@ -353,7 +358,7 @@ func (state *model) computeSmartPill(doc *document.Document, value, lang, dismis
 	}
 	isJSONL := looksLikeJSONLines(prefix)
 	// 2a-extra. Escaped or Dirty JSON auto-rescue pill (skip valid multi-line JSONL streams).
-	if !isJSONL && inMemoryRegular && probe.ok && len(probe.trimmed) >= 12 {
+	if !isJSONL && inMemoryRegular && probe.ok && len(probe.trimmed) >= 12 && len(probe.trimmed) <= smartPillValidateLimit {
 		if probe.isQuotePair() && probe.prefixNewlines <= 2 &&
 			(strings.Contains(probe.prefix, `{\"`) || strings.Contains(probe.prefix, `[\"`) || strings.Contains(probe.prefix, `\"`)) &&
 			dismissed != "escaped-json" {
@@ -398,7 +403,7 @@ func (state *model) computeSmartPill(doc *document.Document, value, lang, dismis
 		}
 	}
 	// 2b. Minified single-line XML (>= 80 bytes, O(1) structural pre-filter + per-revision cache).
-	if inMemoryRegular && probe.isAnglePair() && len(probe.trimmed) >= 80 && probe.prefixNewlines == 0 && dismissed != "minified-xml" {
+	if inMemoryRegular && probe.isAnglePair() && len(probe.trimmed) >= 80 && len(probe.trimmed) <= smartPillValidateLimit && probe.prefixNewlines == 0 && dismissed != "minified-xml" {
 		state.noteSmartPillSlowScan(doc)
 		if !strings.Contains(probe.trimmed, "\n") && (lang == ".xml" || strings.Contains(probe.trimmed, "</")) {
 			if formatted, err := texttools.FormatXML(probe.trimmed, "  "); err == nil && formatted != probe.trimmed {
@@ -521,6 +526,16 @@ func (state *model) computeSmartPill(doc *document.Document, value, lang, dismis
 		}
 	}
 	return smartPillSpec{}, false
+}
+
+// smartPillValidJSON validates compact payloads up to smartPillValidateLimit.
+// Larger payloads skip the pill instead of scanning megabytes on the paint
+// thread; the structural pre-filter already established their shape.
+func smartPillValidJSON(payload string) bool {
+	if len(payload) > smartPillValidateLimit {
+		return false
+	}
+	return json.Valid([]byte(payload))
 }
 
 func looksLikeJSONLines(value string) bool {

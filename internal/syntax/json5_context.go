@@ -67,8 +67,21 @@ func (h *JSON5Highlighter) highlightLine(_ string, index int, line string, dst [
 	}
 	// A synthetic opener lets Chroma color the continuation and the regular
 	// tokens after its closer. The highlighter removes it from drawn offsets.
+	return highlightJSON5FromState(h.shared, h.lines[index].state, line, dst)
+}
+
+// paintJSON5Line advances the JSON5 cross-line state through line and paints it.
+func paintJSON5Line(shared *Highlighter, state byte, line string, dst []components.CodeEditorRun) (byte, []components.CodeEditorRun) {
+	next := json5NextLineState(line, state)
+	if len(line) > components.CodeEditorMaxHighlightedLine {
+		return next, dst
+	}
+	return next, highlightJSON5FromState(shared, state, line, dst)
+}
+
+func highlightJSON5FromState(shared *Highlighter, state byte, line string, dst []components.CodeEditorRun) []components.CodeEditorRun {
 	prefix := ""
-	switch h.lines[index].state {
+	switch state {
 	case '*':
 		prefix = "/*"
 	case '\'':
@@ -76,7 +89,7 @@ func (h *JSON5Highlighter) highlightLine(_ string, index int, line string, dst [
 	case '"':
 		prefix = `"`
 	}
-	return h.shared.highlight(".json5", line, prefix, dst)
+	return shared.highlight(".json5", line, prefix, dst)
 }
 
 func json5NextLineState(line string, state byte) byte {

@@ -402,6 +402,7 @@ type model struct {
 	modelDialogUIState
 	modelSessionSyncState
 	modelEditorAuxState
+	modelDocCacheState
 
 	// Direct core/literal-initialized fields.
 	sessions               map[*document.Document]*docSession

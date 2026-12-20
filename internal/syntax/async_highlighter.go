@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/vivaui/viva/components"
+	"github.com/vivaui/viva/text"
 )
 
 // AsyncCheckpointStride sets how many lines separate saved lexer checkpoints
@@ -14,12 +15,90 @@ import (
 const AsyncCheckpointStride = 2000
 
 const (
-	asyncMaxCachedLines    = 4096
-	asyncEvictBatch        = 256
-	asyncMaxPendingTargets = 16
-	asyncWindowBefore      = 60
-	asyncWindowAfter       = 160
+	asyncMaxCachedLines     = 4096
+	asyncEvictBatch         = 256
+	asyncMaxPendingTargets  = 16
+	asyncWindowBefore       = 60
+	asyncWindowAfter        = 160
+	asyncConvergenceMaxScan = 4096
 )
+
+type lineLexKind uint8
+
+const (
+	lineLexStateless lineLexKind = iota
+	lineLexGo
+	lineLexJSON5
+	lineLexMultiline
+)
+
+// lineLexState is the comparable cross-line lexical state at a line boundary.
+// Only the field matching the mode's lexer kind is used; the zero value is the
+// root state for every lexer.
+type lineLexState struct {
+	goState    byte
+	json5State byte
+	mlState    multilineState
+}
+
+// lineLexer couples a mode's cross-line state advance with its per-line paint.
+type lineLexer struct {
+	kind          lineLexKind
+	mode          string
+	multilineNorm string
+	scan          scanLine[multilineState]
+}
+
+func newLineLexer(mode string) lineLexer {
+	norm := strings.ToLower(strings.TrimSpace(mode))
+	switch norm {
+	case ".go":
+		return lineLexer{kind: lineLexGo, mode: norm}
+	case ".json5", ".jsonc":
+		return lineLexer{kind: lineLexJSON5, mode: norm}
+	}
+	if SupportsMultilineContext(norm) {
+		mlNorm := normalizeModeKey(norm)
+		return lineLexer{
+			kind:          lineLexMultiline,
+			mode:          norm,
+			multilineNorm: mlNorm,
+			scan:          makeMultilineScanner(mlNorm),
+		}
+	}
+	return lineLexer{kind: lineLexStateless, mode: norm}
+}
+
+func (lex lineLexer) advance(state lineLexState, line string) lineLexState {
+	switch lex.kind {
+	case lineLexGo:
+		state.goState = scanGoLine(line, state.goState, nil)
+	case lineLexJSON5:
+		state.json5State = json5NextLineState(line, state.json5State)
+	case lineLexMultiline:
+		state.mlState = lex.scan(line, state.mlState, nil)
+	}
+	return state
+}
+
+func (lex lineLexer) paint(shared *Highlighter, state lineLexState, line string, dst []components.CodeEditorRun) (lineLexState, []components.CodeEditorRun) {
+	switch lex.kind {
+	case lineLexGo:
+		next, out := paintGoLine(shared, state.goState, line, dst)
+		state.goState = next
+		return state, out
+	case lineLexJSON5:
+		next, out := paintJSON5Line(shared, state.json5State, line, dst)
+		state.json5State = next
+		return state, out
+	case lineLexMultiline:
+		next, out := paintMultilineLine(lex.multilineNorm, lex.scan, shared, state.mlState, line, dst)
+		state.mlState = next
+		return state, out
+	default:
+		return state, shared.Highlight(lex.mode, line, dst)
+	}
+}
 
 // AsyncLineHighlighter provides non-blocking, revision-cancellable syntax
 // highlighting for large in-memory documents (16–64 MiB). Paint calls never
@@ -32,8 +111,11 @@ type AsyncLineHighlighter struct {
 	shared              *Highlighter
 	text                string
 	onReady             func()
+	lexer               lineLexer
 	checkpoints         map[int]int // checkpointLine -> start byte offset
+	checkpointState     map[int]lineLexState
 	lineCache           map[int][]components.CodeEditorRun
+	lineState           map[int]lineLexState
 	lineTouch           map[int]uint64
 	accessSeq           uint64
 	activeTarget        int
@@ -44,19 +126,30 @@ type AsyncLineHighlighter struct {
 	scanning            bool
 	ready               bool
 	cancelCh            chan struct{}
+
+	// editEditor/editCursor track the editor's line journal so UpdateWithEditor
+	// can retain the checkpoints and caches before an edit instead of clearing
+	// the whole document and rescanning from byte zero.
+	editEditor *text.Editor
+	editCursor uint64
+	editBuf    []text.LineEdit
 }
 
 // NewAsyncLineHighlighter constructs an async line highlighter for mode.
 func NewAsyncLineHighlighter(mode string, shared *Highlighter, onReady func()) *AsyncLineHighlighter {
+	norm := strings.ToLower(strings.TrimSpace(mode))
 	return &AsyncLineHighlighter{
-		mode:         strings.ToLower(strings.TrimSpace(mode)),
-		shared:       shared,
-		onReady:      onReady,
-		checkpoints:  map[int]int{0: 0},
-		lineCache:    make(map[int][]components.CodeEditorRun, 256),
-		lineTouch:    make(map[int]uint64, 256),
-		activeTarget: -1,
-		pendingLine:  -1,
+		mode:            norm,
+		shared:          shared,
+		onReady:         onReady,
+		lexer:           newLineLexer(norm),
+		checkpoints:     map[int]int{0: 0},
+		checkpointState: map[int]lineLexState{0: {}},
+		lineCache:       make(map[int][]components.CodeEditorRun, 256),
+		lineState:       make(map[int]lineLexState, 256),
+		lineTouch:       make(map[int]uint64, 256),
+		activeTarget:    -1,
+		pendingLine:     -1,
 	}
 }
 
@@ -74,8 +167,10 @@ func (a *AsyncLineHighlighter) Ready() bool {
 	return a.ready
 }
 
-// Update binds the highlighter to a new document revision and text snapshot.
-// If revision and mode match the existing state, cached runs are preserved.
+// Update binds the highlighter to a new document revision and text snapshot
+// without edit context. Any revision or mode change invalidates all cached
+// checkpoints. Prefer UpdateWithEditor when an editor and its line journal are
+// available so edits only invalidate the affected region.
 func (a *AsyncLineHighlighter) Update(mode string, revision uint64, text string) {
 	norm := strings.ToLower(strings.TrimSpace(mode))
 	a.mu.Lock()
@@ -83,20 +178,344 @@ func (a *AsyncLineHighlighter) Update(mode string, revision uint64, text string)
 	if a.mode == norm && a.revision == revision && a.text == text {
 		return
 	}
+	a.resetLocked(norm, revision, text, nil)
+}
+
+// UpdateWithEditor binds the highlighter to editor's current revision, using
+// the editor's line journal to keep the checkpoints and highlighted lines
+// before the first changed line. Lines whose lexical state may have changed are
+// re-lexed from the nearest safe checkpoint before the edit; when the re-lexed
+// exit state at a line matches the old checkpoint or cached-line state, every
+// following line keeps the same entry state and its cached runs remain valid,
+// so the scan stops early. Line-inserting/removing edits, incomplete or expired
+// journal data (ring overflow, editor replacement) and long scans fall back to
+// invalidating the suffix or the whole document.
+func (a *AsyncLineHighlighter) UpdateWithEditor(mode string, editor *text.Editor, text string) {
+	if editor == nil {
+		a.Update(mode, 0, text)
+		return
+	}
+	norm := strings.ToLower(strings.TrimSpace(mode))
+	revision := editor.TrackEdits()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.mode == norm && a.revision == revision && a.text == text && a.editEditor == editor {
+		return
+	}
+	if a.mode != norm || a.editEditor != editor {
+		a.resetLocked(norm, revision, text, editor)
+		return
+	}
+	edits, next, complete := editor.LineEditsSince(a.editCursor, a.editBuf[:0])
+	a.editBuf = edits[:0]
+	if !complete {
+		a.resetLocked(norm, revision, text, editor)
+		return
+	}
+	if len(edits) == 0 {
+		// Selection-only repaint: nothing invalidated.
+		a.revision, a.text = revision, text
+		a.editCursor = next
+		return
+	}
+	first, last := edits[0].Line, edits[0].Line
+	lineShift := false
+	for _, edit := range edits {
+		if edit.Line < first {
+			first = edit.Line
+		}
+		if edit.Line > last {
+			last = edit.Line
+		}
+		if edit.RemovedLines != 0 || edit.InsertedLines != 0 {
+			lineShift = true
+		}
+	}
+	if first < 0 {
+		first, lineShift = 0, true
+	}
+	if last < first {
+		last = first
+	}
+	if lineShift {
+		// Line numbers after the edit shift, so suffix caches cannot be reused
+		// by index. Keep everything strictly before the changed line.
+		a.invalidateSuffixLocked(first)
+	} else if a.lexer.kind == lineLexStateless {
+		// Stateless modes always have the root state, so every line after the
+		// last changed line is immediately converged without re-lexing.
+		a.reconcileStatelessLocked(first, last, edits)
+	} else {
+		a.reconcileEditLocked(first, last, edits, text)
+	}
 	a.cancelLocked()
-	a.mode = norm
-	a.revision = revision
-	a.text = text
-	a.checkpoints = map[int]int{0: 0}
-	clear(a.lineCache)
-	clear(a.lineTouch)
+	a.revision, a.text = revision, text
+	a.editCursor = next
+	a.ready = false
+	a.lastScanStartLine, a.lastScanStartOffset = 0, 0
+}
+
+// adjustLineEditOffset applies sequential primitive edits to a byte offset that
+// is known not to be a line start removed by an edit. It reports false when the
+// offset falls strictly inside a removed byte span.
+func adjustLineEditOffset(off int64, edits []text.LineEdit) (int64, bool) {
+	for _, edit := range edits {
+		start := int64(edit.Start)
+		removed := int64(edit.Removed)
+		inserted := int64(edit.Inserted)
+		if off <= start {
+			continue
+		}
+		if off >= start+removed {
+			off += inserted - removed
+			continue
+		}
+		return 0, false
+	}
+	return off, true
+}
+
+// invalidateSuffixLocked drops caches at or after first and checkpoints after
+// first. The checkpoint at first itself keeps its entry state and byte offset
+// because every edit starts at or after that line's start.
+func (a *AsyncLineHighlighter) invalidateSuffixLocked(first int) {
+	if first < 0 {
+		first = 0
+	}
+	for line := range a.lineCache {
+		if line >= first {
+			delete(a.lineCache, line)
+		}
+	}
+	for line := range a.lineState {
+		if line >= first {
+			delete(a.lineState, line)
+		}
+	}
+	for line := range a.lineTouch {
+		if line >= first {
+			delete(a.lineTouch, line)
+		}
+	}
+	for checkpoint := range a.checkpoints {
+		if checkpoint > first {
+			delete(a.checkpoints, checkpoint)
+			delete(a.checkpointState, checkpoint)
+		}
+	}
+	if a.checkpoints == nil {
+		a.checkpoints = make(map[int]int, 8)
+	}
+	if a.checkpointState == nil {
+		a.checkpointState = make(map[int]lineLexState, 8)
+	}
+	if _, ok := a.checkpoints[0]; !ok {
+		a.checkpoints[0] = 0
+	}
+	a.checkpointState[0] = lineLexState{}
+}
+
+type editCheckpoint struct {
+	line   int
+	offset int
+	state  lineLexState
+}
+
+// reconcileStatelessLocked drops caches for the changed line span and shifts
+// checkpoint byte offsets. Stateless lexers never carry cross-line state, so
+// lines after last keep their cached runs.
+func (a *AsyncLineHighlighter) reconcileStatelessLocked(first, last int, edits []text.LineEdit) {
+	for line := first; line <= last; line++ {
+		delete(a.lineCache, line)
+		delete(a.lineTouch, line)
+		delete(a.lineState, line)
+	}
+	for checkpoint, off := range a.checkpoints {
+		if checkpoint <= first {
+			continue
+		}
+		adjusted, ok := adjustLineEditOffset(int64(off), edits)
+		if !ok {
+			delete(a.checkpoints, checkpoint)
+			delete(a.checkpointState, checkpoint)
+			continue
+		}
+		a.checkpoints[checkpoint] = int(adjusted)
+	}
+}
+
+// reconcileEditLocked handles an edit batch that changes bytes inside existing
+// lines without adding or removing line breaks. It re-lexes from the nearest
+// safe checkpoint before first until the state converges with an old checkpoint
+// or cached line, then keeps the verified suffix caches.
+func (a *AsyncLineHighlighter) reconcileEditLocked(first, last int, edits []text.LineEdit, newText string) {
+	cpLine, cpOffset, cpState := 0, 0, lineLexState{}
+	foundCheckpoint := false
+	for line, offset := range a.checkpoints {
+		if line > first || offset < 0 || offset > len(newText) {
+			continue
+		}
+		if line == 0 {
+			if !foundCheckpoint {
+				cpLine, cpOffset, cpState, foundCheckpoint = 0, offset, lineLexState{}, true
+			}
+			continue
+		}
+		state, ok := a.checkpointState[line]
+		if !ok {
+			continue
+		}
+		if !foundCheckpoint || line > cpLine {
+			cpLine, cpOffset, cpState, foundCheckpoint = line, offset, state, true
+		}
+	}
+	if !foundCheckpoint {
+		a.invalidateSuffixLocked(first)
+		return
+	}
+
+	maxOldLine := last
+	for line := range a.checkpoints {
+		if line > maxOldLine {
+			maxOldLine = line
+		}
+	}
+	for line := range a.lineState {
+		if line > maxOldLine {
+			maxOldLine = line
+		}
+	}
+	for line := range a.lineCache {
+		if line > maxOldLine {
+			maxOldLine = line
+		}
+	}
+	if maxOldLine <= first {
+		a.invalidateSuffixLocked(first)
+		return
+	}
+
+	newCheckpoints := make([]editCheckpoint, 0, 4)
+	line := cpLine
+	offset := cpOffset
+	state := cpState
+	converge := -1
+	for line <= maxOldLine && line-cpLine <= asyncConvergenceMaxScan {
+		if line > first && line%AsyncCheckpointStride == 0 {
+			newCheckpoints = append(newCheckpoints, editCheckpoint{line: line, offset: offset, state: state})
+		}
+		if line > cpLine && line > last {
+			if old, ok := a.checkpointState[line]; ok && old == state {
+				converge = line
+				break
+			}
+		}
+		if offset > len(newText) {
+			break
+		}
+		var lineText string
+		if offset == len(newText) {
+			lineText = ""
+			offset = len(newText) + 1
+		} else if nl := strings.IndexByte(newText[offset:], '\n'); nl < 0 {
+			lineText = newText[offset:]
+			offset = len(newText) + 1
+		} else {
+			lineText = newText[offset : offset+nl]
+			offset += nl + 1
+		}
+		state = a.lexer.advance(state, lineText)
+		if line >= last {
+			if old, ok := a.lineState[line]; ok && old == state {
+				converge = line + 1
+				break
+			}
+		}
+		line++
+	}
+	if converge < 0 {
+		a.invalidateSuffixLocked(first)
+		return
+	}
+
+	for cached := range a.lineCache {
+		if cached >= first && cached < converge {
+			delete(a.lineCache, cached)
+			delete(a.lineTouch, cached)
+			delete(a.lineState, cached)
+		}
+	}
+	for cached := range a.lineState {
+		if cached >= first && cached < converge {
+			delete(a.lineState, cached)
+		}
+	}
+	for checkpoint, off := range a.checkpoints {
+		switch {
+		case checkpoint <= first:
+			continue
+		case checkpoint < converge:
+			delete(a.checkpoints, checkpoint)
+			delete(a.checkpointState, checkpoint)
+		default:
+			adjusted, ok := adjustLineEditOffset(int64(off), edits)
+			if !ok {
+				delete(a.checkpoints, checkpoint)
+				delete(a.checkpointState, checkpoint)
+				continue
+			}
+			a.checkpoints[checkpoint] = int(adjusted)
+		}
+	}
+	for _, cp := range newCheckpoints {
+		a.checkpoints[cp.line] = cp.offset
+		a.checkpointState[cp.line] = cp.state
+	}
+}
+
+func (a *AsyncLineHighlighter) resetLocked(norm string, revision uint64, text string, editor *text.Editor) {
+	a.cancelLocked()
+	a.mode, a.revision, a.text = norm, revision, text
+	a.lexer = newLineLexer(norm)
+	if a.checkpoints == nil {
+		a.checkpoints = make(map[int]int, 8)
+	} else {
+		clear(a.checkpoints)
+	}
+	a.checkpoints[0] = 0
+	if a.checkpointState == nil {
+		a.checkpointState = make(map[int]lineLexState, 8)
+	} else {
+		clear(a.checkpointState)
+	}
+	a.checkpointState[0] = lineLexState{}
+	if a.lineCache == nil {
+		a.lineCache = make(map[int][]components.CodeEditorRun, 256)
+	} else {
+		clear(a.lineCache)
+	}
+	if a.lineState == nil {
+		a.lineState = make(map[int]lineLexState, 256)
+	} else {
+		clear(a.lineState)
+	}
+	if a.lineTouch == nil {
+		a.lineTouch = make(map[int]uint64, 256)
+	} else {
+		clear(a.lineTouch)
+	}
 	a.accessSeq = 0
 	a.ready = false
-	a.activeTarget = -1
-	a.pendingLine = -1
+	a.activeTarget, a.pendingLine = -1, -1
 	a.pendingTargets = a.pendingTargets[:0]
-	a.lastScanStartLine = 0
-	a.lastScanStartOffset = 0
+	a.lastScanStartLine, a.lastScanStartOffset = 0, 0
+	a.editEditor = editor
+	if editor != nil {
+		a.editCursor = editor.TrackLineEdits()
+	} else {
+		a.editCursor = 0
+	}
+	a.editBuf = a.editBuf[:0]
 }
 
 // Close cancels any running background worker.
@@ -168,14 +587,21 @@ func (a *AsyncLineHighlighter) isTargetCoveredLocked(line int) bool {
 	return false
 }
 
-func (a *AsyncLineHighlighter) nearestCheckpointLocked(windowStart, textLen int) (startLine, startOffset int) {
+func (a *AsyncLineHighlighter) nearestCheckpointLocked(windowStart, textLen int) (startLine, startOffset int, state lineLexState) {
 	for cpLine, cpOffset := range a.checkpoints {
 		if cpLine <= windowStart && cpLine > startLine && cpOffset >= 0 && cpOffset <= textLen {
-			startLine = cpLine
-			startOffset = cpOffset
+			if cpLine != 0 {
+				st, ok := a.checkpointState[cpLine]
+				if !ok {
+					continue
+				}
+				startLine, startOffset, state = cpLine, cpOffset, st
+			} else {
+				startLine, startOffset, state = cpLine, cpOffset, lineLexState{}
+			}
 		}
 	}
-	return startLine, startOffset
+	return startLine, startOffset, state
 }
 
 func (a *AsyncLineHighlighter) evictSurplusLocked(latestTarget int) {
@@ -221,6 +647,7 @@ func (a *AsyncLineHighlighter) evictSurplusLocked(latestTarget int) {
 		line := cands[i].line
 		delete(a.lineCache, line)
 		delete(a.lineTouch, line)
+		delete(a.lineState, line)
 	}
 }
 
@@ -248,14 +675,26 @@ func (a *AsyncLineHighlighter) popNextPendingLocked() (int, bool) {
 	return -1, false
 }
 
+type asyncComputedLine struct {
+	runs  []components.CodeEditorRun
+	state lineLexState
+}
+
+type asyncWindowLine struct {
+	idx   int
+	text  string
+	state lineLexState
+	exit  lineLexState
+}
+
 func (a *AsyncLineHighlighter) startWorkerLocked(initialTarget int) {
 	rev := a.revision
-	mode := a.mode
 	text := a.text
 	hasHighlighter := a.shared != nil
 	onReady := a.onReady
+	lexer := a.lexer
 	initWinStart := max(0, initialTarget-asyncWindowBefore)
-	startLine, startOffset := a.nearestCheckpointLocked(initWinStart, len(text))
+	startLine, startOffset, startState := a.nearestCheckpointLocked(initWinStart, len(text))
 	a.lastScanStartLine = startLine
 	a.lastScanStartOffset = startOffset
 	ch := make(chan struct{})
@@ -280,6 +719,7 @@ func (a *AsyncLineHighlighter) startWorkerLocked(initialTarget int) {
 		targetLine := initialTarget
 		curStartLine := startLine
 		curStartOffset := startOffset
+		curStartState := startState
 
 		for {
 			windowStart := max(0, targetLine-asyncWindowBefore)
@@ -287,12 +727,11 @@ func (a *AsyncLineHighlighter) startWorkerLocked(initialTarget int) {
 
 			// Resume scanning from the nearest saved checkpoint <= windowStart instead of byte 0.
 			checkpoints := make(map[int]int, 16)
+			checkpointStates := make(map[int]lineLexState, 16)
 			lineIdx := curStartLine
 			offset := curStartOffset
-			windowLines := make([]struct {
-				idx  int
-				text string
-			}, 0, windowEnd-windowStart+1)
+			state := curStartState
+			windowLines := make([]asyncWindowLine, 0, windowEnd-windowStart+1)
 
 			for offset <= len(text) && lineIdx <= windowEnd {
 				select {
@@ -302,6 +741,7 @@ func (a *AsyncLineHighlighter) startWorkerLocked(initialTarget int) {
 				}
 				if lineIdx%AsyncCheckpointStride == 0 {
 					checkpoints[lineIdx] = offset
+					checkpointStates[lineIdx] = state
 				}
 				nl := strings.IndexByte(text[offset:], '\n')
 				var line string
@@ -312,11 +752,10 @@ func (a *AsyncLineHighlighter) startWorkerLocked(initialTarget int) {
 					line = text[offset : offset+nl]
 					offset += nl + 1
 				}
+				entryState := state
+				state = lexer.advance(state, line)
 				if lineIdx >= windowStart && lineIdx <= windowEnd && len(line) <= components.CodeEditorMaxHighlightedLine {
-					windowLines = append(windowLines, struct {
-						idx  int
-						text string
-					}{idx: lineIdx, text: line})
+					windowLines = append(windowLines, asyncWindowLine{idx: lineIdx, text: line, state: entryState, exit: state})
 				}
 				lineIdx++
 			}
@@ -324,7 +763,7 @@ func (a *AsyncLineHighlighter) startWorkerLocked(initialTarget int) {
 			// Highlight the visible window lines outside the mutex using a worker-local
 			// Highlighter so concurrent revisions and UI-thread paints never race on
 			// Highlighter's internal lexer/line maps.
-			computed := make(map[int][]components.CodeEditorRun, len(windowLines))
+			computed := make(map[int]asyncComputedLine, len(windowLines))
 			for _, wl := range windowLines {
 				select {
 				case <-ch:
@@ -332,12 +771,13 @@ func (a *AsyncLineHighlighter) startWorkerLocked(initialTarget int) {
 				default:
 				}
 				scratch = scratch[:0]
+				nextState := wl.exit
 				if hasHighlighter {
-					scratch = workerHighlighter.Highlight(mode, wl.text, scratch)
+					nextState, scratch = lexer.paint(&workerHighlighter, wl.state, wl.text, scratch)
 				}
 				cp := make([]components.CodeEditorRun, len(scratch))
 				copy(cp, scratch)
-				computed[wl.idx] = cp
+				computed[wl.idx] = asyncComputedLine{runs: cp, state: nextState}
 			}
 
 			a.mu.Lock()
@@ -347,9 +787,11 @@ func (a *AsyncLineHighlighter) startWorkerLocked(initialTarget int) {
 			}
 			for k, v := range checkpoints {
 				a.checkpoints[k] = v
+				a.checkpointState[k] = checkpointStates[k]
 			}
 			for k, v := range computed {
-				a.lineCache[k] = v
+				a.lineCache[k] = v.runs
+				a.lineState[k] = v.state
 				a.accessSeq++
 				a.lineTouch[k] = a.accessSeq
 			}
@@ -360,7 +802,7 @@ func (a *AsyncLineHighlighter) startWorkerLocked(initialTarget int) {
 			if nextTarget, ok := a.popNextPendingLocked(); ok {
 				a.activeTarget = nextTarget
 				nextWinStart := max(0, nextTarget-asyncWindowBefore)
-				curStartLine, curStartOffset = a.nearestCheckpointLocked(nextWinStart, len(text))
+				curStartLine, curStartOffset, curStartState = a.nearestCheckpointLocked(nextWinStart, len(text))
 				a.lastScanStartLine = curStartLine
 				a.lastScanStartOffset = curStartOffset
 				targetLine = nextTarget

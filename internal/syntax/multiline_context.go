@@ -120,37 +120,47 @@ func NewMultilineHighlighter(mode string, shared *Highlighter) *MultilineHighlig
 		if !ok {
 			return shared.Highlight(norm, line, dst)
 		}
-		next := scan(line, state, nil)
-		switch norm {
-		case ".md", ".markdown":
-			if state.kind == mlMarkdownFence && next.kind == mlMarkdownFence {
-				if state.innerMode != "" {
-					return shared.Highlight(state.innerMode, line, dst)
-				}
-				if len(line) > 0 {
-					if col, ok := tokenColor(chroma.LiteralString); ok {
-						dst = append(dst, components.CodeEditorRun{Start: 0, End: len(line), Color: col})
-					}
-				}
-				return dst
-			}
-			return shared.Highlight(".md", line, dst)
-		case ".html", ".htm", ".vue":
-			if state.kind == mlHTMLScript && next.kind == mlHTMLScript {
-				return shared.Highlight(".js", line, dst)
-			}
-			if state.kind == mlHTMLScriptTS && next.kind == mlHTMLScriptTS {
-				return shared.Highlight(".ts", line, dst)
-			}
-			if state.kind == mlHTMLStyle && next.kind == mlHTMLStyle {
-				return shared.Highlight(".css", line, dst)
-			}
-		}
-		prefix := stateOpenPrefix(state)
-		suffix := stateCloseSuffix(next)
-		return shared.highlightContext(norm, line, prefix, suffix, dst)
+		_, out := paintMultilineLine(norm, scan, shared, state, line, dst)
+		return out
 	}
 	return &MultilineHighlighter{mode: norm, lineHighlighter: h}
+}
+
+// paintMultilineLine advances the cross-line state through line and paints line
+// from state, matching the visible viewport highlighter exactly.
+func paintMultilineLine(norm string, scan scanLine[multilineState], shared *Highlighter, state multilineState, line string, dst []components.CodeEditorRun) (multilineState, []components.CodeEditorRun) {
+	next := scan(line, state, nil)
+	if len(line) > components.CodeEditorMaxHighlightedLine {
+		return next, dst
+	}
+	switch norm {
+	case ".md", ".markdown":
+		if state.kind == mlMarkdownFence && next.kind == mlMarkdownFence {
+			if state.innerMode != "" {
+				return next, shared.Highlight(state.innerMode, line, dst)
+			}
+			if len(line) > 0 {
+				if col, ok := tokenColor(chroma.LiteralString); ok {
+					dst = append(dst, components.CodeEditorRun{Start: 0, End: len(line), Color: col})
+				}
+			}
+			return next, dst
+		}
+		return next, shared.Highlight(".md", line, dst)
+	case ".html", ".htm", ".vue":
+		if state.kind == mlHTMLScript && next.kind == mlHTMLScript {
+			return next, shared.Highlight(".js", line, dst)
+		}
+		if state.kind == mlHTMLScriptTS && next.kind == mlHTMLScriptTS {
+			return next, shared.Highlight(".ts", line, dst)
+		}
+		if state.kind == mlHTMLStyle && next.kind == mlHTMLStyle {
+			return next, shared.Highlight(".css", line, dst)
+		}
+	}
+	prefix := stateOpenPrefix(state)
+	suffix := stateCloseSuffix(next)
+	return next, shared.highlightContext(norm, line, prefix, suffix, dst)
 }
 
 // Mode returns the normalized mode bound to this highlighter.

@@ -20,24 +20,35 @@ func NewGoHighlighter(shared *Highlighter) *GoHighlighter {
 		if !ok {
 			return dst
 		}
-		prefix, suffix := "", ""
-		switch state {
-		case '*':
-			prefix = "/* "
-		case '`':
-			prefix = "`"
-		}
-		// The Go lexer needs complete tokens, even if the current editor line
-		// only has a fragment. The renderer clips synthetic bytes from the runs.
-		switch scanGoLine(line, state, nil) {
-		case '*':
-			suffix = " */"
-		case '`':
-			suffix = "`"
-		}
-		return shared.highlightContext(".go", line, prefix, suffix, dst)
+		_, out := paintGoLine(shared, state, line, dst)
+		return out
 	}
 	return &GoHighlighter{h}
+}
+
+// paintGoLine advances the Go cross-line lexical state through line and paints
+// line from state. The Go lexer needs complete tokens, even if the current
+// editor line only has a fragment; synthetic prefix/suffix bytes are clipped by
+// the renderer from the returned runs.
+func paintGoLine(shared *Highlighter, state byte, line string, dst []components.CodeEditorRun) (byte, []components.CodeEditorRun) {
+	next := scanGoLine(line, state, nil)
+	if len(line) > components.CodeEditorMaxHighlightedLine {
+		return next, dst
+	}
+	prefix, suffix := "", ""
+	switch state {
+	case '*':
+		prefix = "/* "
+	case '`':
+		prefix = "`"
+	}
+	switch next {
+	case '*':
+		suffix = " */"
+	case '`':
+		suffix = "`"
+	}
+	return next, shared.highlightContext(".go", line, prefix, suffix, dst)
 }
 
 func scanGoLine(line string, state byte, _ func(int, int, chroma.TokenType)) byte {

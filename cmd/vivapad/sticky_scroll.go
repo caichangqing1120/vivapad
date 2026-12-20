@@ -123,7 +123,7 @@ func (state *model) cachedStickyTotalLines(doc *document.Document, value string)
 	if totalLines, ok := cache.lookupTotalLines(doc.Editor, revision, len(value)); ok {
 		return totalLines
 	}
-	totalLines := strings.Count(value, "\n") + 1
+	totalLines := doc.LineCount()
 	cache.storeTotalLines(doc.Editor, revision, len(value), totalLines)
 	return totalLines
 }
@@ -184,6 +184,11 @@ func stickyScopesAtLine(mode, src string, topVisible1 int) []stickyScopeItem {
 }
 
 func stickyBraceScopes(src string, limit int, isJSON bool) []stickyScopeItem {
+	// A brace scope requires an opening '{'. Skipping the per-line scan when the
+	// document has none keeps plain text and brace-free logs off the Paint hot path.
+	if strings.IndexByte(src, '{') < 0 {
+		return nil
+	}
 	type frame struct {
 		depth int
 		item  stickyScopeItem
