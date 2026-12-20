@@ -104,6 +104,9 @@ func (state *model) releaseDocument(doc *document.Document) {
 	state.releaseDocumentComposition(doc)
 	state.stopMonitor(doc)
 	delete(state.monitors, doc)
+	// Closing a tab is an explicit discard or a completed save; its lightweight
+	// checkpoint must not resurrect the content on the next launch.
+	state.removeLightRecovery(doc, true)
 	delete(state.autoSave.revisions, doc)
 	delete(state.autoSave.lastEditAt, doc)
 	if state.largeSearch != nil && state.largeSearch.doc == doc {

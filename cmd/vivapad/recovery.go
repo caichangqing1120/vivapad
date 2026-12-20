@@ -43,56 +43,12 @@ func (state *model) restoreRecoveryWithStatus(explicitActive *document.Document)
 	var restoreWarning string
 	var historyErr error
 	for index, tab := range stored.Tabs {
-		var doc *document.Document
-		if tab.Path != "" {
-			encoding := document.UTF8
-			if tab.DiskEncoding.IsLegacy() {
-				encoding = tab.DiskEncoding
-			}
-			if err := state.space.OpenRecorded(tab.Path, encoding); err == nil {
-				candidate := state.space.Current()
-				// Matching bytes can decode differently in a tab already open.
-				if candidate.Path == tab.Path && !candidate.Dirty() &&
-					candidate.DiskDigest() == tab.DiskDigest && candidate.SavedEncoding() == tab.DiskEncoding {
-					doc = candidate
-				}
-			}
+		doc := state.recoveryDocumentForTab(tab)
+		warning, err := state.applyRecoveryTab(doc, tab)
+		if warning != "" && restoreWarning == "" {
+			restoreWarning = warning
 		}
-		if doc == nil {
-			name := tab.Name
-			if tab.Path != "" {
-				name = "Recovered " + filepath.Base(tab.Path)
-			}
-			doc = document.New(name)
-			state.space.AddRecovered(doc)
-		}
-		doc.Editor.SetSelection(text.Range{Start: 0, End: doc.Editor.RuneCount()})
-		doc.Editor.Insert(tab.Content)
-		doc.Editor.SetSelection(text.Range{Start: tab.SelectionStart, End: tab.SelectionEnd})
-		// A caret already at the end does not separate recovery from the next keystroke.
-		doc.Editor.BreakUndoGroup()
-		doc.SetEncoding(tab.Encoding)
-		if err := doc.RestoreLineEndings(tab.LineEnding, tab.LineEndings); err != nil && restoreWarning == "" {
-			restoreWarning = "Recovery EOL unavailable: " + err.Error()
-		}
-		if tab.LanguageSelected {
-			state.languages[doc] = tab.Language
-			state.configureCode(doc)
-		}
-		doc.MarkRecovered()
-		state.recoveredDocCount++
-		if err := state.applyFoldHeaders(doc, tab.FoldedHeaders); err != nil && restoreWarning == "" {
-			restoreWarning = "Recovery fold unavailable: " + err.Error()
-		}
-		state.readOnly[doc] = tab.ReadOnly
-		state.pinned[doc] = tab.Pinned
-		if tab.TabColor > 0 {
-			state.tabColors[doc] = tab.TabColor
-		}
-		state.paneOwner[doc] = tab.Pane
-		// The restore edits are real undoable edits on the document's bound
-		// source; consume them once and keep the explicit unavailable error.
-		if _, err := doc.ChangeHistory(); err != nil && historyErr == nil {
+		if err != nil && historyErr == nil {
 			historyErr = err
 		}
 		if index == stored.Active {
@@ -164,6 +120,85 @@ func (state *model) restoreRecoveryWithStatus(explicitActive *document.Document)
 	return recoveryLoaded
 }
 
+// recoveryDocumentForTab finds the clean tab that already holds the recorded
+// bytes, or creates a recovered document. It preserves the exact decoding a tab
+// opened with a different decoder must not be reused for.
+func (state *model) recoveryDocumentForTab(tab recovery.Tab) *document.Document {
+	if tab.Path != "" {
+		encoding := document.UTF8
+		if tab.DiskEncoding.IsLegacy() {
+			encoding = tab.DiskEncoding
+		}
+		if err := state.space.OpenRecorded(tab.Path, encoding); err == nil {
+			candidate := state.space.Current()
+			// Matching bytes can decode differently in a tab already open.
+			if candidate.Path == tab.Path && !candidate.Dirty() &&
+				candidate.DiskDigest() == tab.DiskDigest && candidate.SavedEncoding() == tab.DiskEncoding {
+				return candidate
+			}
+		}
+	}
+	name := tab.Name
+	if tab.Path != "" {
+		name = "Recovered " + filepath.Base(tab.Path)
+	}
+	doc := document.New(name)
+	state.space.AddRecovered(doc)
+	return doc
+}
+
+// applyRecoveryTab installs one recorded tab into an already-resolved document.
+// The restore edits are real undoable edits on the document's bound source; the
+// returned historyErr is reported once by the caller.
+func (state *model) applyRecoveryTab(doc *document.Document, tab recovery.Tab) (warning string, historyErr error) {
+	doc.Editor.SetSelection(text.Range{Start: 0, End: doc.Editor.RuneCount()})
+	doc.Editor.Insert(tab.Content)
+	doc.Editor.SetSelection(text.Range{Start: tab.SelectionStart, End: tab.SelectionEnd})
+	// A caret already at the end does not separate recovery from the next keystroke.
+	doc.Editor.BreakUndoGroup()
+	doc.SetEncoding(tab.Encoding)
+	if err := doc.RestoreLineEndings(tab.LineEnding, tab.LineEndings); err != nil {
+		warning = "Recovery EOL unavailable: " + err.Error()
+	}
+	if tab.LanguageSelected {
+		state.languages[doc] = tab.Language
+		state.configureCode(doc)
+	}
+	doc.MarkRecovered()
+	state.recoveredDocCount++
+	if err := state.applyFoldHeaders(doc, tab.FoldedHeaders); err != nil && warning == "" {
+		warning = "Recovery fold unavailable: " + err.Error()
+	}
+	state.readOnly[doc] = tab.ReadOnly
+	state.pinned[doc] = tab.Pinned
+	if tab.TabColor > 0 {
+		state.tabColors[doc] = tab.TabColor
+	}
+	state.paneOwner[doc] = tab.Pane
+	// Consume the restore edits once and keep the explicit unavailable error.
+	_, historyErr = doc.ChangeHistory()
+	return warning, historyErr
+}
+
+// restoreDetachedRecovery restores tabs recorded by another window into plain
+// tabs of this one. Pane layout is intentionally not replayed: the crashed
+// window's split belongs to that window, not to the survivor.
+func (state *model) restoreDetachedRecovery(stored recovery.State) int {
+	restored := 0
+	for _, tab := range stored.Tabs {
+		doc := state.recoveryDocumentForTab(tab)
+		state.applyRecoveryTab(doc, tab)
+		if !state.splitEnabled {
+			state.paneOwner[doc] = 0
+		}
+		restored++
+	}
+	if !state.splitEnabled && (state.paneDocs[0] == nil || state.documentIndex(state.paneDocs[0]) < 0) {
+		state.paneDocs[0] = state.space.Current()
+	}
+	return restored
+}
+
 func (state *model) recoveryTab(doc *document.Document) recovery.Tab {
 	selection := doc.Editor.Selection()
 	if doc.Editor.Caret() == selection.Start {
@@ -200,6 +235,8 @@ func (state *model) currentRecovery() recovery.State {
 }
 
 func (state *model) recoverySnapshot(doc *document.Document) (recovery.Tab, bool) {
+	// Lightweight (16-64 MiB) documents exceed this record's size budget; their
+	// unsaved edits are checkpointed by light_recovery.go instead.
 	if doc.Lightweight() || doc.LargeFile() != nil || (state.isLiveStreamDoc(doc) && state.isReadOnly(doc)) {
 		return recovery.Tab{}, false
 	}
@@ -245,6 +282,7 @@ func recoveryEqual(first, second recovery.State) bool {
 
 func (state *model) snapshotRecovery() {
 	state.queueRecovery(false)
+	state.checkpointLightRecovery()
 }
 
 func (state *model) queueRecovery(retry bool) {

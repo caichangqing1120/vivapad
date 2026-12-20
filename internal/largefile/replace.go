@@ -227,6 +227,14 @@ func (file *File) verifyReplaceSource(ctx context.Context, snapshot os.FileInfo,
 	if pathErr != nil || closeErr != nil || !os.SameFile(snapshot, pathInfo) || pathStamp != openedStamp {
 		return ErrChanged
 	}
+	if openedStamp.degraded {
+		// The path and the held handle agree, but without a change time a
+		// same-size, same-mtime rewrite is invisible. Compare the bounded
+		// head/tail baseline taken at open against the path now.
+		if err := verifyContentSample(file.path, file.stampSample, file.stampSampleErr); err != nil {
+			return ErrChanged
+		}
+	}
 	progress := file.Progress()
 	if progress.Revision != revision || progress.Size != snapshot.Size() {
 		return ErrChanged

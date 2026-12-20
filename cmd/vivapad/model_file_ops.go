@@ -250,6 +250,9 @@ func (state *model) save(index int, saveAs bool) bool {
 		return false
 	}
 	state.notice = "Saved " + filepath.Base(doc.Path)
+	// The checkpoint journal is only for unsaved edits; the disk file is now
+	// authoritative.
+	state.removeLightRecovery(doc, true)
 	if archiveMeta != nil {
 		state.cleanupCompressedArchive(doc)
 		delete(state.readOnly, doc)

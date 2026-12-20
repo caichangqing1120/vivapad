@@ -47,6 +47,8 @@ func (state *model) willStoreInSession(doc *document.Document) bool {
 	if !state.restorePreviousSession {
 		return false
 	}
+	// Lightweight documents use the separate light-recovery journal; the JSON
+	// draft record is capped at 32 MiB and would reject them anyway.
 	if doc.Lightweight() || doc.LargeFile() != nil {
 		return false
 	}
@@ -72,6 +74,8 @@ func (state *model) willStoreInSession(doc *document.Document) bool {
 }
 
 func (state *model) sessionDraftSnapshot(doc *document.Document, tabIndex int) (session.DraftTab, bool) {
+	// See willStoreInSession: lightweight drafts are recovered by the light
+	// checkpoint journal, not by the capped session-draft record.
 	if doc.Lightweight() || doc.LargeFile() != nil {
 		return session.DraftTab{}, false
 	}

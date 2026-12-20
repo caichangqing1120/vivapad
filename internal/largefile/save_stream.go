@@ -612,6 +612,14 @@ func (o *Overlay) OpenSaved(path string) (*File, error) {
 		_ = handle.Close()
 		return Open(path)
 	}
+	if stampErr == nil && stamp.degraded {
+		// Without a change time, the committed content sample is the only
+		// evidence that this is still the file Save wrote.
+		if err := verifyContentSample(path, meta.baseline, nil); err != nil {
+			_ = handle.Close()
+			return Open(path)
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	file := &File{
 		handle:      handle,
@@ -632,6 +640,9 @@ func (o *Overlay) OpenSaved(path string) (*File, error) {
 		trailingCR:  meta.trailingCR,
 		resume:      make(chan struct{}, 1),
 		pages:       make(map[int64]*list.Element),
+	}
+	if stampErr == nil && stamp.degraded {
+		file.stampSample, file.stampSampleErr = sampleReader(handle, info.Size())
 	}
 	buffer := make([]byte, pageSize+1)
 	file.work.Go(func() { file.index(buffer) })

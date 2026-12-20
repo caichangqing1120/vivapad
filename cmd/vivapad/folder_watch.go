@@ -5,9 +5,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"vivapad/internal/foldertree"
 )
+
+// folderWatchDebounce coalesces bursts of directory notifications into one
+// full-tree refresh, so log rotation or a build writing many files does not
+// re-list the tree on every event.
+const folderWatchDebounce = 150 * time.Millisecond
 
 func (state *model) ensureFolderWatch(path string) {
 	if !state.folderVisible || state.folderWatchUnavailable || state.folderWatching[path] != nil {
@@ -72,9 +78,17 @@ func (state *model) stopFolderBranch(path string) {
 	}
 }
 
+// folderRefreshDue reports whether a coalesced refresh may run now. A forced
+// call still requires a pending notification.
+func folderRefreshDue(now, deadline time.Time, dirty, force bool) bool {
+	return dirty && (force || !now.Before(deadline))
+}
+
 func (state *model) stopFolderWatching() {
 	state.folderRowsSnapshot = nil
 	state.folderWatchRefreshPending = false
+	state.folderWatchDirty = false
+	state.folderWatchDeadline = time.Time{}
 	watcher := state.folderWatcher
 	state.folderWatcher = nil
 	clear(state.folderWatching)
@@ -85,7 +99,18 @@ func (state *model) stopFolderWatching() {
 }
 
 func (state *model) consumeFolderChanges() {
+	state.consumeFolderChangesAfter(false)
+}
+
+// consumeFolderChangesNow bypasses the debounce for keyboard commands that are
+// about to act on the visible rows.
+func (state *model) consumeFolderChangesNow() {
+	state.consumeFolderChangesAfter(true)
+}
+
+func (state *model) consumeFolderChangesAfter(force bool) {
 	if state.folderWatcher == nil {
+		state.folderWatchDirty = false
 		return
 	}
 	changed, err := state.folderWatcher.Consume()
@@ -95,9 +120,20 @@ func (state *model) consumeFolderChanges() {
 		state.stopFolderWatching()
 		return
 	}
-	if !changed {
+	now := time.Now()
+	if changed {
+		state.folderWatchDirty = true
+		state.folderWatchDeadline = now.Add(folderWatchDebounce)
+		if !force {
+			// The debounce window can elapse without another filesystem event;
+			// this wake guarantees a maintenance pass then.
+			time.AfterFunc(folderWatchDebounce, state.invalidator.Invalidate)
+		}
+	}
+	if !folderRefreshDue(now, state.folderWatchDeadline, state.folderWatchDirty, force) {
 		return
 	}
+	state.folderWatchDirty = false
 	state.folderRowsSnapshot = nil
 	clear(state.folderCache)
 	active := make(map[string]struct{}, len(state.folderWatching))
