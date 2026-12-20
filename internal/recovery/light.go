@@ -485,6 +485,22 @@ func writeLightNew(path string, headerB, frame []byte) error {
 	return os.Rename(tempPath, path)
 }
 
+// retire releases all handles after a failed checkpoint so sidecar locks do
+// not survive a platform-specific write error.
+func (writer *LightWriter) retire(err error) error {
+	writer.failed = true
+	if writer.file != nil {
+		_ = writer.file.Close()
+		writer.file = nil
+	}
+	if writer.lock != nil {
+		_ = writer.lock.Close()
+		writer.lock = nil
+		_ = removeLightFile(lightLockPath(writer.path))
+	}
+	return err
+}
+
 // Checkpoint appends one complete snapshot and fsyncs it. On failure the
 // writer is retired; the caller keeps the in-memory edits and can retry with a
 // freshly opened journal, whose torn suffix is trimmed by OpenLight.
@@ -493,13 +509,7 @@ func (writer *LightWriter) Checkpoint(snapshot LightSnapshot) error {
 		return errors.New("light recovery writer retired after an earlier failure")
 	}
 	if writer.file == nil {
-		writer.failed = true
-		if writer.lock != nil {
-			_ = writer.lock.Close()
-			writer.lock = nil
-			_ = removeLightFile(lightLockPath(writer.path))
-		}
-		return os.ErrClosed
+		return writer.retire(os.ErrClosed)
 	}
 	snapshot.Sequence = writer.sequence + 1
 	frame, err := encodeLightFrame(snapshot)
@@ -508,22 +518,18 @@ func (writer *LightWriter) Checkpoint(snapshot LightSnapshot) error {
 	}
 	if writer.entries >= lightEntriesBeforeRotate || int64(len(frame)) > lightMaxBytes-writer.size {
 		if err := writer.rotate(frame, snapshot.Sequence); err != nil {
-			writer.failed = true
-			return err
+			return writer.retire(err)
 		}
 		return nil
 	}
 	if _, err := writer.buffer.Write(frame); err != nil {
-		writer.failed = true
-		return err
+		return writer.retire(err)
 	}
 	if err := writer.buffer.Flush(); err != nil {
-		writer.failed = true
-		return err
+		return writer.retire(err)
 	}
 	if err := writer.file.Sync(); err != nil {
-		writer.failed = true
-		return err
+		return writer.retire(err)
 	}
 	writer.size += int64(len(frame))
 	writer.entries++
