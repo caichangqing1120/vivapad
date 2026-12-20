@@ -44,15 +44,19 @@ English | [简体中文](README.zh-CN.md)
 ## What It Is Built For
 
 ### 1. Instant Scratchpad (Zero Friction, Zero Loss)
-- **Crash-guarded drafts**: Unsaved drafts auto-title and snapshot in ≤ 1 s; top-level panic protection synchronously flushes recovery data and presents a one-click restore & sanitized report banner on relaunch.
+- **Crash-guarded drafts**: Unsaved drafts auto-title and snapshot in ≤ 1 s; optional scratch-space archive keeps active drafts quiet without interrupting work, while top-level panic protection synchronously flushes recovery data and presents a one-click restore & sanitized report banner on relaunch.
+- **Three-layer storage with safe multi-window state**: Settings, local state, and runtime/session data are isolated into separate directories. Cross-process locks and merge-on-write transactions keep multiple windows from overwriting each other.
+- **Global hotkeys you can choose**: Configure the scratchpad hotkey from Preferences while keeping the platform-native macOS, Windows, and Linux implementations.
 - **Smart Paste & Scratch Diff**: Pasting JSON, escaped log JSON, XML, Base64, JWT, or URL-encoded text offers a non-blocking one-click format/decode action with single-step undo; launch **New Scratch Diff** from the empty state or command palette for instant dual-pane editable comparison (up to 64 MiB with unified hunk copy & atomic apply-all).
 - **3-OS Global Hotkey, Tab Tear-Off & Clipboard Ring**: Summon a scratchpad anytime on macOS (Carbon), Windows (`RegisterHotKey`), and Linux (pure-Go X11); drag any tab outside the window or choose **Move Tab to New Window** for lossless handoff (preserving unsaved edits, encoding, BOM, and line endings); `Primary + Shift + V` keeps clipboard history strictly in RAM.
 
 ### 2. Giant Text & Log Workbench
 - **Native chrome & one consistent editor at every file size**: Cross-platform custom titlebar (merged macOS tab bar + Windows/Linux 2-layer studio header with instant Compact Tabs / Minimal Menu switching), smooth discrete-wheel damping, font ligatures toggle, non-blocking async incremental highlighting for 16–64 MiB files, viewport soft-wrap for > 64 MiB files, line-oriented PCRE regex, and a transparent status-bar mode indicator.
 - **Streaming multi-core search & Search Results 2.0**: Chunked parallel search across giant open `> 64 MiB` tabs and up to `2 GiB` disk files (`.gitignore`-aware); results panel features collapsible file-grouped tree mode, inline match-span highlights, live secondary filtering, and 1-click copy lines/paths.
-- **Log Mode 2.0 & Archive Explorer**: Auto-detects logback/nginx/syslog/k8s JSON; **timeline density histogram** with drag-brush time-range extraction; **Archive Explorer** for multi-entry `.zip` / `.tar.gz` diagnostic bundles; **multi-file timestamp merge** (`vp --merge a.log b.log.gz`) keeping multi-line stack traces attached; shareable JSON filter rule sets.
-- **Live Text Pipeline (`Primary + \`)**: Pure-Go `grep | jq | cut | extract | replace | sort | uniq -c | unescape | pretty` with instant preview and single-step undo writeback.
+- **Log Mode 2.0 & Archive Explorer**: Auto-detects logback/nginx/syslog/k8s JSON; a dedicated **log timeline** entry exposes density and time-range extraction; large `.log` files get a smart floating bar; **Archive Explorer** handles multi-entry `.zip` / `.tar.gz` diagnostic bundles; **multi-file timestamp merge** (`vp --merge a.log b.log.gz`) keeps multi-line stack traces attached.
+- **Log Filter handoff**: Filter rules can pass results into the Text Pipeline or NDJSON views, with shareable JSON rule sets and a single workflow for filtering, transforming, and inspecting logs.
+- **Live Text Pipeline (`Primary + \`)**: Pure-Go `grep | jq | cut | extract | replace | sort | uniq -c | unescape | pretty` with instant preview and single-step undo writeback. Log Filter can hand off directly to Pipeline or NDJSON.
+- **Scrollable JSON Diff**: Compare large JSON documents in an independently scrollable diff view with readable semantic changes and bounded rendering.
 - **Streaming Virtual Structured Data**: `O(viewport)` virtual CSV/TSV & **NDJSON table view** for `16–64 MiB` and `> 64 MiB` files with draggable column resize (East-Asian CJK display-width aware), **Freeze 1st Column**, right-side **Record Inspector** drawer (nested JSON pretty-print & field copy), HyperLogLog column statistics, and a **streaming JSON tree outline** with JSONPath & subtree copy.
 - **Live stdin follow**: `kubectl logs -f <pod> | vp -` streams live chunks straight into an auto-following read-only tab.
 
@@ -61,7 +65,9 @@ English | [简体中文](README.zh-CN.md)
 - **4 keymap presets & VS Code theme import**: Switch between Notepad++, VS Code, Sublime Text, and JetBrains keymaps; import VS Code `.json` themes.
 - **Single-file Share Packs**: Export/import themes, log filter rule sets, and snippets as one JSON file for easy sharing.
 - **Pure-Go Language Packs & Extensions**: Load Chroma `.xml` lexers and NDJSON out-of-process extensions (commands, menus, decorations, panels).
-- **Serverless config sync**: Point the config directory to iCloud, OneDrive, or any Git folder.
+- **Serverless config sync**: Point the settings directory to iCloud, OneDrive, or any Git folder while local window state and runtime data remain isolated.
+- **Opt-in local smart redaction**: Detect and mask common secrets locally when enabled in Preferences. It is disabled by default and never sends content to a service.
+- **Public extension contract**: Read `EXTENSIONS.md` for the supported out-of-process extension manifest, permissions, commands, menus, decorations, and panels.
 
 ## Installation
 
@@ -105,12 +111,15 @@ $env:VIVAPAD_DOWNLOAD_SOURCE='cnb'; irm https://cnb.cool/caichangqing1120/vivapa
 ## CLI (`vp`)
 
 ```sh
-vp main.go:42:10
+vp main.go:42:10                # open and jump to line 42, column 10
+vp --wait main.go              # return when the opened tab closes
+vp .                           # open the current directory in the running instance
+vp --new-file notes.txt        # create a new file
 vp --diff old.json new.json
 vp --merge pod-a.log pod-b.gz
 kubectl logs -f api-pod | vp -
 vp --json payload.json
-vp --register-shell              # Windows: register Explorer context menu (--unregister-shell to remove)
+vp --register-shell            # Windows: register Explorer context menu (--unregister-shell to remove)
 ```
 
 ## Build & Performance Gate
