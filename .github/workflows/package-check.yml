@@ -24,7 +24,6 @@ concurrency:
 
 env:
   GOWORK: 'off'
-  PREVIEW_VERSION: 1.2.0-beta.3
 
 jobs:
   package:
@@ -46,6 +45,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: go.mod
+      - name: Resolve preview version from internal/buildinfo/preview.go
+        run: node tools/github/preview-version.cjs --github-env >> "$GITHUB_ENV"
       - name: Locate or install NSIS
         if: runner.os == 'Windows'
         shell: pwsh
@@ -61,7 +62,10 @@ jobs:
       - name: Build and inspect beta desktop packages
         run: |
           preview_version=$PREVIEW_VERSION
-          app_version=${preview_version%%-beta.*}
+          app_version=$APP_VERSION
+          deb_version=$DEB_PREVIEW_VERSION
+          beta_num=$BETA_NUMBER
+          [[ -n "$preview_version" && -n "$app_version" && -n "$deb_version" && "$beta_num" =~ ^[1-9][0-9]*$ ]]
           go test -tags vivapad_preview ./internal/buildinfo ./cmd/vivapad -run '^Test(PreviewIdentity|PreviewDiagnosticsShowBetaVersion)$' -count=1
           case "$RUNNER_OS" in
             macOS)
@@ -99,12 +103,18 @@ jobs:
               mv "build/packages/vivapad-$app_version-linux-amd64.tar.gz" "build/packages/vivapad-$preview_version-linux-amd64.tar.gz"
               dpkg-deb -R "build/packages/vivapad_${app_version}_amd64.deb" build/beta-deb-root
               grep -qx "Version: $app_version" build/beta-deb-root/DEBIAN/control
-              sed -i 's/^Version: 1\.2\.0$/Version: 1.2.0~beta3/' build/beta-deb-root/DEBIAN/control
+              awk -v from="Version: $app_version" -v to="Version: $deb_version" \
+                '$0 == from { print to; next } { print }' \
+                build/beta-deb-root/DEBIAN/control > build/beta-deb-root/DEBIAN/control.tmp
+              mv build/beta-deb-root/DEBIAN/control.tmp build/beta-deb-root/DEBIAN/control
               dpkg-deb --build build/beta-deb-root "build/packages/vivapad-$preview_version-linux-amd64.deb"
               rm "build/packages/vivapad_${app_version}_amd64.deb"
-              [[ $(dpkg-deb --field build/packages/*.deb Version) == 1.2.0~beta3 ]]
-              dpkg --compare-versions '1.2.0~beta2' lt '1.2.0~beta3'
-              dpkg --compare-versions '1.2.0~beta3' lt '1.2.0'
+              [[ $(dpkg-deb --field build/packages/*.deb Version) == "$deb_version" ]]
+              if (( beta_num > 1 )); then
+                dpkg --compare-versions "${app_version}~beta$((beta_num - 1))" lt "$deb_version"
+              fi
+              dpkg --compare-versions "$deb_version" lt "${app_version}~beta$((beta_num + 1))"
+              dpkg --compare-versions "$deb_version" lt "$app_version"
               dpkg-deb --info build/packages/*.deb
               tar -tzf build/packages/*.tar.gz
               ;;

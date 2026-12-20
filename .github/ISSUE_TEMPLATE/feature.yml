@@ -1,39 +1,29 @@
-name: Feature or requirement
-description: Define a scoped improvement and its acceptance criteria
+name: Feature request
+description: Suggest an improvement or new workflow for VivaPad
 title: '[Feature] '
 labels: [enhancement]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for sharing an idea to make VivaPad better! Both English and 简体中文 proposals are welcome.
+        (Contributors planning to submit a PR can comment `/claim` on the issue first; see `CONTRIBUTING.md`.)
   - type: textarea
     id: outcome
     attributes:
-      label: Desired outcome
-      description: Describe the user problem and the expected behavior.
+      label: Problem or use case
+      description: What workflow are you trying to complete, and what feels slow, awkward, or missing today?
     validations:
       required: true
   - type: textarea
-    id: scope
+    id: proposal
     attributes:
-      label: Scope and non-goals
-      description: Include platform constraints and whether the change belongs in Viva or VivaPad.
+      label: Suggested behavior
+      description: Describe how you would like this feature or improvement to work.
     validations:
       required: true
   - type: textarea
-    id: acceptance
+    id: context
     attributes:
-      label: Acceptance criteria
-      description: List observable outcomes, failure behavior and required native or pixel evidence.
-    validations:
-      required: true
-  - type: input
-    id: specification
-    attributes:
-      label: Confirmed requirement summary
-      description: Summarize approved decisions in text. Keep Specs, plans and screenshots local; do not upload them.
-      placeholder: Expected behavior and confirmed constraints
-  - type: checkboxes
-    id: workflow
-    attributes:
-      label: Development workflow
-      options:
-        - label: I will confirm the scope, claim the Issue and wait for assignment confirmation before implementing.
-          required: true
+      label: Platform, file scale, or alternatives (optional)
+      description: Mention your OS (Windows / macOS / Linux), typical file size or format (e.g. logs, JSON, CSV), or workarounds you use today.

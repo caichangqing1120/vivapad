@@ -25,9 +25,9 @@ const (
 	commandLineHelpCommand = "Command Line Arguments..."
 	columnModeHelpCommand  = "Column Mode Help"
 	projectPageURL         = "https://github.com/caichangqing1120/vivapad"
-	userGuideURL           = projectPageURL + "/blob/main/README.md#current-behavior"
-	commandLineHelpURL     = projectPageURL + "/blob/main/README.md#command-line-arguments"
-	columnModeHelpURL      = projectPageURL + "/blob/main/README.md#column-selection"
+	userGuideURL           = projectPageURL + "/blob/main/README.md#what-it-is-built-for"
+	commandLineHelpURL     = projectPageURL + "/blob/main/README.md#cli-vp"
+	columnModeHelpURL      = projectPageURL + "/blob/main/README.md#3-smooth-migration--sharing"
 )
 
 var buildVersionPattern = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-zA-Z0-9.+-]{1,64})?$`)

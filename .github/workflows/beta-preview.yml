@@ -30,7 +30,6 @@ concurrency:
 
 env:
   GOWORK: 'off'
-  BETA_VERSION: 1.2.0-beta.3
 
 jobs:
   publish:
@@ -47,6 +46,8 @@ jobs:
         with:
           go-version-file: go.mod
       - run: node tools/github/check-public-files.cjs
+      - name: Resolve beta version from internal/buildinfo/preview.go
+        run: node tools/github/preview-version.cjs --github-env >> "$GITHUB_ENV"
       - name: Verify source, tag and successful native CI
         env:
           GH_TOKEN: ${{ github.token }}
@@ -75,7 +76,7 @@ jobs:
             exit 1
           fi
           gh release view "$PREVIOUS_TAG" --json isPrerelease --jq .isPrerelease | grep -qx true
-          [[ $(sed -nE 's/^[[:space:]]*Version = "([^"]+)"/\1/p' internal/buildinfo/preview.go) == "$BETA_VERSION" ]]
+          [[ "$BETA_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-beta\.[1-9][0-9]*$ ]]
           node tools/github/release-notes.cjs "$BETA_VERSION" >/dev/null
       - name: Verify preview signing identity
         env:
