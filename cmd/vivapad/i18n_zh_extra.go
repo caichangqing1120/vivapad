@@ -8,20 +8,25 @@ import (
 // preferenceChineseExtra holds localized UI chrome, command names, and
 // fixed status notices outside the core preferenceChinese table.
 var preferenceChineseExtra = map[string]string{
+	copyRedactedCommand: "复制脱敏文本",
+	smartRedactCommand:  "一键脱敏",
 	// Command palette & menu entries not covered in preferenceChinese.
-	udlManagerCommand:         "自定义语言 (UDL)...",
-	tabOverflowPickerCommand:  "切换已打开标签...",
-	exportMarkdownHTMLCommand: "导出 Markdown 为 HTML...",
-	unescapeJSONCommand:       "去转义并格式化 JSON",
-	repairDirtyJSONCommand:    "修复并格式化非标 JSON",
-	splitHorizontallyCommand:  "上下分屏视图",
-	textPipelineCommand:       "流式文本管道…",
-	addCursorAboveCommand:     "在上方添加光标",
-	addCursorBelowCommand:     "在下方添加光标",
-	addCursorsLineEndsCommand: "在所选行尾添加光标",
-	"Preserve case":           "保留大小写",
-	"Exclude:":                "排除：",
-	"Respect .gitignore":      "遵循 .gitignore",
+	udlManagerCommand:          "自定义语言 (UDL)...",
+	tabOverflowPickerCommand:   "切换已打开标签...",
+	exportMarkdownHTMLCommand:  "导出 Markdown 为 HTML...",
+	unescapeJSONCommand:        "去转义并格式化 JSON",
+	repairDirtyJSONCommand:     "修复并格式化非标 JSON",
+	splitHorizontallyCommand:   "上下分屏视图",
+	logTimelineCommand:         "日志时间轴",
+	copyMarkdownSnippetCommand: "复制为 Markdown 代码片段",
+	newFromClipboardCommand:    "从剪贴板新建并自动解析",
+	textPipelineCommand:        "流式文本管道…",
+	addCursorAboveCommand:      "在上方添加光标",
+	addCursorBelowCommand:      "在下方添加光标",
+	addCursorsLineEndsCommand:  "在所选行尾添加光标",
+	"Preserve case":            "保留大小写",
+	"Exclude:":                 "排除：",
+	"Respect .gitignore":       "遵循 .gitignore",
 
 	// Status bar, popup chrome, and view tooltips.
 	"INS":                      "插入",

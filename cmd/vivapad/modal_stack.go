@@ -313,13 +313,13 @@ func init() {
 				return s.tr("Close Preferences before exiting", "请先关闭偏好设置后再退出")
 			},
 			inputTarget: func(s *model, target gfx.ID) bool {
-				return s.preferencesSearchField(target) || s.adminSaveCacheField(target) || s.printPreferenceField(target) || (s.preferencesPage == preferencesShortcutsPage && target == prefMapperSearchID)
+				return s.preferencesSearchField(target) || s.adminSaveCacheField(target) || s.globalHotkeyField(target) || s.printPreferenceField(target) || s.prefStyleField(target) || (s.preferencesPage == preferencesShortcutsPage && target == prefMapperSearchID)
 			},
 			shortcutHandler: func(s *model, event gfx.KeyEvent) gfx.EventResult {
 				if s.preferencesPage == preferencesShortcutsPage && s.prefMapper != nil && s.prefMapper.capturing {
 					return s.shortcutMapperKeyFor(s.prefMapper, event, true, true)
 				}
-				if s.preferencesSearchField(event.Target) || s.adminSaveCacheField(event.Target) || s.printPreferenceField(event.Target) || (s.preferencesPage == preferencesShortcutsPage && event.Target == prefMapperSearchID) {
+				if s.preferencesSearchField(event.Target) || s.adminSaveCacheField(event.Target) || s.globalHotkeyField(event.Target) || s.printPreferenceField(event.Target) || s.prefStyleField(event.Target) || (s.preferencesPage == preferencesShortcutsPage && event.Target == prefMapperSearchID) {
 					return gfx.EventResult{}
 				}
 				return gfx.EventResult{Handled: true}
@@ -342,7 +342,14 @@ func init() {
 					}
 					return gfx.EventResult{Handled: true}, true
 				}
-				if s.preferencesSearchField(event.Target) || s.adminSaveCacheField(event.Target) || s.printPreferenceField(event.Target) || (s.preferencesPage == preferencesShortcutsPage && event.Target == prefMapperSearchID) {
+				if event.Key == gfx.KeyEnter && s.globalHotkeyField(event.Target) {
+					if !event.Release {
+						s.applyGlobalHotkeyDraft()
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+					return gfx.EventResult{Handled: true}, true
+				}
+				if s.preferencesSearchField(event.Target) || s.adminSaveCacheField(event.Target) || s.globalHotkeyField(event.Target) || s.printPreferenceField(event.Target) || s.prefStyleField(event.Target) || (s.preferencesPage == preferencesShortcutsPage && event.Target == prefMapperSearchID) {
 					return gfx.EventResult{}, true
 				}
 				if event.Release {
@@ -398,6 +405,27 @@ func init() {
 				return s.tr("Close Extensions before exiting", "请先关闭扩展管理窗口后再退出")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
+				if es := s.extensions; es.pending != nil && !event.Release {
+					step := 0
+					switch event.Key {
+					case gfx.KeyUp:
+						step = -1
+					case gfx.KeyDown:
+						step = 1
+					case gfx.KeyPageUp:
+						step = -max(1, es.consentVisible)
+					case gfx.KeyPageDown:
+						step = max(1, es.consentVisible)
+					case gfx.KeyHome:
+						step = -len(es.pending.cmd.Permissions)
+					case gfx.KeyEnd:
+						step = len(es.pending.cmd.Permissions)
+					}
+					if step != 0 {
+						es.consentOffset = min(max(0, es.consentOffset+step), max(0, len(es.pending.cmd.Permissions)-max(1, es.consentVisible)))
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+				}
 				if event.Key == gfx.KeyTab {
 					return gfx.EventResult{}, true
 				}

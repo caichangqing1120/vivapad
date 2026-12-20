@@ -112,10 +112,7 @@ func (engine *Engine) managedError() error {
 }
 
 func formatManagedExternallyError(info ManagedInfo, base error) error {
-	if info.Command != "" {
-		return fmt.Errorf("Use your system package manager (%s) to update VivaPad: %w", info.Command, base)
-	}
-	return fmt.Errorf("Use your system package manager to update VivaPad: %w", base)
+	return &ManagedError{Info: info, Err: base}
 }
 
 func (engine *Engine) Check(ctx context.Context) (*Candidate, error) {

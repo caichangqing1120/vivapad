@@ -1,31 +1,49 @@
 name: Bug report
-description: Report a reproducible defect without sharing private documents
+description: Report a bug or unexpected behavior in VivaPad
 title: '[Bug] '
 labels: [bug]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Both English and 简体中文 reports are welcome.
+        Tip: In VivaPad, open **Help → Feedback...** (帮助 → 反馈问题…) or **Help → Debug Info...** to copy sanitized build & OS diagnostics (never includes file contents or file paths). Please omit passwords, tokens, or confidential text.
   - type: input
     id: platform
     attributes:
-      label: OS, architecture and VivaPad revision
+      label: VivaPad version & OS
+      description: OS, architecture, and VivaPad version/build (from Help → About VivaPad or Help → Debug Info...).
+      placeholder: 'e.g. VivaPad v1.2.0, macOS 15 arm64 / Windows 11 x64 / Ubuntu 24.04 x64'
     validations:
       required: true
   - type: textarea
     id: reproduce
     attributes:
-      label: Steps and minimal input
-      description: Describe reproduction in text without credentials or private contents. Keep docs, Specs, plans, screenshots and captures local; do not attach them.
+      label: Steps to reproduce
+      description: Clear steps and minimal sample input (omit any credentials or private document contents).
+      placeholder: |
+        1. Open VivaPad and create/open a file ...
+        2. Run a command or press a shortcut ...
+        3. Observe ...
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
-      label: Expected result
+      label: Expected behavior
+      description: What did you expect to happen?
     validations:
       required: true
   - type: textarea
     id: actual
     attributes:
-      label: Actual result and verification summary
-      description: List commands, results and platform details in text without uploading local evidence files.
+      label: Actual behavior
+      description: What happened instead? Include any error message or noticeable lag/freeze details.
     validations:
       required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Sanitized diagnostics & extra context (optional)
+      description: Paste the sanitized output from Help → Feedback... / Help → Debug Info..., file size, encoding, or crash summary if relevant.
+      render: text

@@ -192,14 +192,14 @@ func defaultMenuCommands(goos string) [16][]string {
 		"Show Line Numbers", "Word Wrap", "Zoom In", "Zoom Out", "Restore Default Zoom",
 		"Split View", "Move to Other View", "Clone to Other View", "Folder as Workspace",
 		"Show Symbol", "Tab", "Fold All", "Unfold All", "Fold Current Level", "Unfold Current Level",
-		"Fold Level", "Unfold Level", "Document Map", "Function List", "Document List",
-		"Synchronize Vertical Scrolling", "Synchronize Horizontal Scrolling", compareMenu,
-		outlinePanelCommand, markdownPreviewCommand, markdownPreviewOnlyCommand, hexViewCommand, stickyScrollCommand,
+		"Fold Level", "Unfold Level", "Document Map", structureOutlineCommand, "Document List",
+		"Synchronize Vertical Scrolling", "Synchronize Horizontal Scrolling",
+		markdownPreviewCommand, markdownPreviewOnlyCommand, hexViewCommand, stickyScrollCommand,
 		projectPanelCommand, "Monitoring (tail -f)", "Synchronize Zoom Across Views",
 		"Focus on Another View", "Hide Lines", textDirectionRTL, textDirectionLTR,
 		"Summary...", "Always on Top", "Toggle Full Screen Mode", distractionFreeCommand,
 		namedBrowserMenuCommand, postItCommand, splitHorizontallyCommand,
-		languageSubmenuCommand, windowSubmenuCommand, archiveExplorerCommand, themeMenuCommand,
+		languageSubmenuCommand, windowSubmenuCommand, archiveExplorerCommand, logTimelineCommand, themeMenuCommand,
 	}
 
 	encodingCmds := []string{
@@ -218,7 +218,7 @@ func defaultMenuCommands(goos string) [16][]string {
 		"Indent: Language Default", "Indent: Tabs", "Indent: Spaces",
 		"Auto Indent", "Pair Brackets", "Date Time Format...",
 		"Change History: Margin", "Change History: Indicator", "Change History: Both", "Change History: Off",
-		shortcutMapperCommand, styleConfiguratorCommand, nppImportCommand, installCLICommand,
+		shortcutMapperCommand, nppImportCommand, installCLICommand,
 		fontLigaturesCommand, smoothWheelCommand,
 	}
 
@@ -227,7 +227,7 @@ func defaultMenuCommands(goos string) [16][]string {
 	toolsCmds := []string{
 		formatDocumentCommand, textPipelineCommand, csvTableCommand,
 		structuredToolsMenu, encodingToolsMenu, compareMenu, hashToolsMenu,
-		filterLinesCommand, timeSliceCommand, mergeLogsCommand, extractRegexMatchesCommand,
+		filterLinesCommand, timeSliceCommand, mergeLogsCommand,
 		snippetsCommand, clipboardRingCommand, closedDraftsCommand, enableLargeEditCommand,
 		ecosystemSubmenuCommand, macroSubmenuCommand, runSubmenuCommand, settingsSubmenuCommand,
 	}
@@ -263,6 +263,20 @@ func defaultMenuCommands(goos string) [16][]string {
 
 // buildUnifiedMenuSpec constructs the single declarative menu tree used to drive
 // both macOS native menus and cross-platform consistency audits.
+func (state *model) menuCommandsFor(menu int) []string {
+	if menu < 0 || menu >= len(menuCommands) {
+		return nil
+	}
+	base := menuCommands[menu]
+	if menu == menuIndexEdit && state != nil && state.redactionEnabled() {
+		extra := make([]string, 0, len(base)+1)
+		extra = append(extra, base...)
+		extra = append(extra, smartRedactCommand)
+		return extra
+	}
+	return base
+}
+
 func (state *model) buildUnifiedMenuSpec(target menuTarget) menuBarSpec {
 	doc := state.space.Current()
 
@@ -452,7 +466,6 @@ func (state *model) buildUnifiedMenuSpec(target menuTarget) menuBarSpec {
 	}
 	settingsItems = append(settingsItems,
 		prefItem(shortcutMapperCommand),
-		prefItem(styleConfiguratorCommand),
 		prefItem(udlManagerCommand),
 		prefItem(nppImportCommand),
 		prefItem(installCLICommand),
@@ -560,6 +573,9 @@ func (state *model) buildUnifiedMenuSpec(target menuTarget) menuBarSpec {
 		sep(),
 		prefItem(characterPanelCommand),
 	}
+	if state.redactionEnabled() {
+		editItems = append(editItems, sep(), prefItem(smartRedactCommand))
+	}
 
 	// Selection menu (single authoritative home for selection, multi-caret, and column mode)
 	selectionItems := []menuSpecItem{
@@ -629,10 +645,10 @@ func (state *model) buildUnifiedMenuSpec(target menuTarget) menuBarSpec {
 		sep(),
 		prefItem("Folder as Workspace"),
 		prefItem("Document List"),
-		prefItem("Function List"),
-		prefItem(outlinePanelCommand),
+		prefItem(structureOutlineCommand),
 		prefItem(archiveExplorerCommand),
 		prefItem("Document Map"),
+		prefItem(logTimelineCommand),
 		prefItem(markdownPreviewCommand),
 		prefDisabled(markdownPreviewOnlyCommand, !state.canShowMarkdownPreview(doc)),
 		prefItem(projectPanelCommand),
@@ -673,7 +689,6 @@ func (state *model) buildUnifiedMenuSpec(target menuTarget) menuBarSpec {
 		prefItem(filterLinesCommand),
 		prefItem(timeSliceCommand),
 		prefItem(mergeLogsCommand),
-		prefItem(extractRegexMatchesCommand),
 		sep(),
 		prefItem(snippetsCommand),
 		prefItem(clipboardRingCommand),

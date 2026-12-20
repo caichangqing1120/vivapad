@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/vivaui/viva/text"
 	"vivapad/internal/changehistory"
@@ -72,6 +71,14 @@ type Document struct {
 	posCacheCaret  int
 	posCacheLine   int
 	posCacheCol    int
+
+	lineIndex        *lineIndex
+	lineIndexValid   bool
+	lineIndexEditor  *text.Editor
+	lineIndexRev     uint64
+	lineIndexCursor  uint64
+	lineIndexBuf     []text.LineEdit
+	lineIndexOffsets []int64
 
 	// history is the change-history consumer bound to historyEditor when the
 	// document was created. It is never rebound in place: a replaced editor
@@ -177,7 +184,10 @@ func open(path string, selected *Encoding, maxBytes int64) (*Document, error) {
 	doc.Editor.MoveTo(0, false)
 	doc.Editor.SetSavePoint()
 	doc.Editor.TrackLineEdits()
-	doc.setSavedSnapshot(value, file.data)
+	// A plain UTF-8 file without CR bytes decodes and normalizes to the exact
+	// same bytes as the disk snapshot, so one SHA-256 covers both digests.
+	sameBytes := file.encoding == UTF8 && bytes.IndexByte(file.data, '\r') < 0
+	doc.setSavedSnapshot(value, file.data, sameBytes)
 	doc.savedNewline, doc.savedEncoding = newline, file.encoding
 	// Bind only after the editor is final and before the first undoable edit.
 	if !doc.lightweight {
@@ -267,22 +277,35 @@ func digestString(value string) [sha256.Size]byte {
 	return sum
 }
 
-func (doc *Document) setSavedSnapshot(value string, data []byte) {
+func (doc *Document) setSavedSnapshot(value string, data []byte, sameBytes bool) {
 	doc.savedMatchValid = false
 	doc.savedTextLen = len(value)
 	doc.savedDiskLen = int64(len(data))
-	doc.savedDigest = digest(data)
+	diskSum := sha256.Sum256(data)
+	doc.savedDigest = hex.EncodeToString(diskSum[:])
 	if int64(len(data)) >= SavedSnapshotByteLimit || int64(len(value)) >= SavedSnapshotByteLimit {
 		doc.saved = ""
 		doc.savedDisk = nil
-		doc.savedTextDigest = digestString(value)
+		if sameBytes {
+			doc.savedTextDigest = diskSum
+		} else {
+			doc.savedTextDigest = digestString(value)
+		}
 		doc.savedHasTextHash = true
-		return
+	} else {
+		doc.saved = value
+		doc.savedDisk = data
+		doc.savedTextDigest = [sha256.Size]byte{}
+		doc.savedHasTextHash = false
 	}
-	doc.saved = value
-	doc.savedDisk = data
-	doc.savedTextDigest = [sha256.Size]byte{}
-	doc.savedHasTextHash = false
+	// The snapshot was just taken from the current editor text, so the
+	// document matches its saved state until the next edit changes the revision.
+	if doc.Editor != nil {
+		doc.savedMatchValid = true
+		doc.savedMatchEditor = doc.Editor
+		doc.savedMatchRev = doc.Editor.TrackEdits()
+		doc.savedMatches = true
+	}
 }
 
 func (doc *Document) savedDiskSize() int64 {
@@ -440,7 +463,7 @@ func (doc *Document) saveWithPermission(path string, write func(string, []byte) 
 		}
 	}
 	doc.Path, doc.Name = absolute, filepath.Base(absolute)
-	doc.setSavedSnapshot(value, data)
+	doc.setSavedSnapshot(value, data, false)
 	doc.savedNewline, doc.savedEncoding = doc.newline, doc.encoding
 	doc.savedEOL = doc.EOLSequence()
 	doc.uniformEOL = false
@@ -744,23 +767,117 @@ func (doc *Document) matchesSaved() bool {
 }
 
 func (doc *Document) Position() (line, column int) {
-	rev := doc.Editor.TrackEdits()
-	caret := doc.Editor.Caret()
-	if doc.posCacheValid && doc.posCacheEditor == doc.Editor && doc.posCacheRev == rev && doc.posCacheCaret == caret {
+	editor := doc.Editor
+	if editor == nil {
+		return 1, 1
+	}
+	rev := editor.TrackEdits()
+	caret := editor.Caret()
+	if doc.posCacheValid && doc.posCacheEditor == editor && doc.posCacheRev == rev && doc.posCacheCaret == caret {
 		return doc.posCacheLine, doc.posCacheCol
 	}
-	value := doc.Editor.String()
-	prefix := value[:doc.Editor.ByteOffset(caret)]
-	lineStart := strings.LastIndexByte(prefix, '\n') + 1
-	line = strings.Count(prefix, "\n") + 1
-	column = utf8.RuneCountInString(prefix[lineStart:]) + 1
+	if doc.lineIndex == nil || doc.lineIndexEditor != editor || !doc.lineIndexValid {
+		doc.rebuildLineIndex(editor, rev)
+	} else if doc.lineIndexRev != rev {
+		if !doc.syncLineIndex(editor, rev) {
+			doc.rebuildLineIndex(editor, rev)
+		}
+	}
+	byteOffset := int64(editor.ByteOffset(caret))
+	ordinal, lineStart := doc.lineIndex.lineAtByte(byteOffset)
+	lineStartRune := editor.RuneIndex(int(lineStart))
+	line = ordinal + 1
+	column = caret - lineStartRune + 1
+	if column < 1 {
+		column = 1
+	}
 	doc.posCacheValid = true
-	doc.posCacheEditor = doc.Editor
+	doc.posCacheEditor = editor
 	doc.posCacheRev = rev
 	doc.posCacheCaret = caret
 	doc.posCacheLine = line
 	doc.posCacheCol = column
 	return line, column
+}
+
+func (doc *Document) rebuildLineIndex(editor *text.Editor, rev uint64) {
+	doc.lineIndex = buildLineIndex(editor.String())
+	doc.lineIndexValid = true
+	doc.lineIndexEditor = editor
+	doc.lineIndexRev = rev
+	doc.lineIndexCursor = editor.TrackLineEdits()
+}
+
+func (doc *Document) syncLineIndex(editor *text.Editor, rev uint64) bool {
+	if doc.lineIndex == nil || !doc.lineIndexValid || doc.lineIndexEditor != editor {
+		return false
+	}
+	if doc.lineIndexRev == rev {
+		return true
+	}
+	edits, next, complete := editor.LineEditsSince(doc.lineIndexCursor, doc.lineIndexBuf[:0])
+	doc.lineIndexBuf = edits[:0]
+	if !complete {
+		return false
+	}
+	if len(edits) == 0 {
+		doc.lineIndexCursor = next
+		doc.lineIndexRev = rev
+		return true
+	}
+	hasInsertedNewline := false
+	for _, edit := range edits {
+		if edit.InsertedLines > 0 {
+			hasInsertedNewline = true
+			break
+		}
+	}
+	var value string
+	if hasInsertedNewline {
+		// Inserted newline byte positions are not part of LineEdit. A single
+		// primitive edit can read them from the final snapshot; batches with
+		// inserted newlines fall back to a full rebuild.
+		if len(edits) != 1 {
+			return false
+		}
+		value = editor.String()
+	}
+	for _, edit := range edits {
+		if edit.Line < 0 || edit.Line >= doc.lineIndex.totalLines {
+			return false
+		}
+		if edit.RemovedLines < 0 || edit.InsertedLines < 0 || edit.Inserted < 0 || edit.Removed < 0 {
+			return false
+		}
+		if edit.InsertedLines > 0 {
+			if edit.Start < 0 || edit.Start+edit.Inserted > len(value) {
+				return false
+			}
+			inserted := value[edit.Start : edit.Start+edit.Inserted]
+			offsets := doc.lineIndexOffsets[:0]
+			for i := 0; i < len(inserted); i++ {
+				if inserted[i] == '\n' {
+					offsets = append(offsets, int64(edit.Start+i+1))
+				}
+			}
+			doc.lineIndexOffsets = offsets[:0]
+			if len(offsets) != edit.InsertedLines {
+				return false
+			}
+			if !doc.lineIndex.replaceLines(edit.Line, edit.RemovedLines, offsets, int64(edit.Inserted-edit.Removed)) {
+				return false
+			}
+		} else if edit.RemovedLines > 0 {
+			if !doc.lineIndex.replaceLines(edit.Line, edit.RemovedLines, nil, int64(edit.Inserted-edit.Removed)) {
+				return false
+			}
+		} else if !doc.lineIndex.applyNoNewline(edit.Line, int64(edit.Inserted-edit.Removed)) {
+			return false
+		}
+	}
+	doc.lineIndexCursor = next
+	doc.lineIndexRev = rev
+	return true
 }
 
 func (doc *Document) LineCount() int {

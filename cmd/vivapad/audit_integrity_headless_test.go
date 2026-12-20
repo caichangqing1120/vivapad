@@ -105,6 +105,7 @@ func TestAuditIntegrityHeadlessFlows(t *testing.T) {
 	t.Run("oversized-table-record", func(t *testing.T) {
 		raw := "id,value\n" + strings.Repeat("1,ok\n", 600) + "2," + strings.Repeat("x", 1<<20+1) + "\n"
 		state, session, doc := startLargeTableTest(t, ".csv", raw)
+		clickID(t, session.Driver(), csvExportMenuID)
 		clickID(t, session.Driver(), csvExportJSONID)
 		if state.space.Current() != doc || !strings.Contains(state.notice, "Export failed") {
 			t.Fatalf("oversized export was not refused: %q", state.notice)

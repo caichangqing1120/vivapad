@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
@@ -84,6 +85,13 @@ func TestWorkbenchHostCanonicalIDsAndLegacyLabels(t *testing.T) {
 	doc.Name = "metrics.csv"
 	doc.Editor.Insert("service,latency\nauth,12\nbilling,45\n")
 	state.command(cmdIDCSVStats)
+	// Stats are computed on a cancellable worker and consumed on a wake, so
+	// drain the pending job before asserting the report tab.
+	deadline := time.Now().Add(3 * time.Second)
+	for state.csvStats != nil && time.Now().Before(deadline) {
+		state.handleWake()
+		time.Sleep(time.Millisecond)
+	}
 	if len(state.space.Documents) != 2 || !strings.Contains(state.space.Current().Editor.String(), "CSV Column Stats") {
 		t.Fatalf("expected csv.stats to open stats tab, docs=%d content=%q", len(state.space.Documents), state.space.Current().Editor.String())
 	}

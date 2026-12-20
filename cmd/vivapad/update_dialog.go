@@ -20,6 +20,7 @@ import (
 const checkUpdatesCommand = "Check for Updates..."
 
 var (
+	copyUpdateCommandID = tree.ID(page, "copy-update-command")
 	copyDiagnosticsID   = tree.ID(page, "copy-diagnostics")
 	checkUpdateID       = tree.ID(page, "check-update")
 	downloadUpdateID    = tree.ID(page, "download-update")
@@ -235,9 +236,9 @@ func (state *model) beginUpdate(download, quiet, automatic bool) {
 		return
 	}
 	if panel.engine == nil {
-		configDir := ""
-		if state.preferencesPath != "" {
-			configDir = filepath.Dir(state.preferencesPath)
+		cacheDir := state.storageLayout().RuntimeDir
+		if cacheDir == "" && state.preferencesPath != "" {
+			cacheDir = filepath.Dir(state.preferencesPath)
 		}
 		source := state.updateSource
 		if source == "" {
@@ -252,7 +253,7 @@ func (state *model) beginUpdate(download, quiet, automatic bool) {
 				ReleaseDownloadPrefix: ep.ReleaseDownloadPrefix,
 			})
 		}
-		engine, err := updater.NewForChannelWithSource(configDir, buildinfo.Version, buildinfo.Channel, state.updateChannel, publicKey, endpoints, nil)
+		engine, err := updater.NewForChannelWithSource(cacheDir, buildinfo.Version, buildinfo.Channel, state.updateChannel, publicKey, endpoints, nil)
 		if err != nil {
 			if !quiet {
 				panel.err = err

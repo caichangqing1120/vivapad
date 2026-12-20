@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/vivaui/viva/gfx"
-	"vivapad/internal/globalhotkey"
 	"vivapad/internal/shortcuts"
 )
 
@@ -338,14 +337,20 @@ func (state *model) paintOnboardingDialog(canvas *gfx.Canvas, size gfx.Size) {
 	}
 
 	// 3. Migration & CLI Quick Actions + Global Hotkey Status
-	hkY := box.Y + h - 76
+	hkNote, hkFailed := state.globalHotkeyStatusText()
+	hkSize := float32(10.5)
+	hkLineH := hkSize + 3
+	hkLines := canvas.WrapLines(nil, hkNote, hkSize, gfx.WeightRegular, w-48, 2)
+	hkY := box.Y + h - 54 - float32(len(hkLines))*hkLineH
 	if hkY > y+36 {
-		_, hkEN, hkZH := globalhotkey.PlatformStatus()
-		hkNote := state.tr("Global Hotkey (Ctrl+Alt+Space): "+hkEN,
-			"全局草稿热键（Ctrl+Alt+Space）："+hkZH)
-		canvas.Label(canvas.FitLine(hkNote, 10.5, gfx.WeightRegular, w-48),
-			gfx.Rect{X: box.X + 24, Y: hkY, Width: w - 48, Height: 16},
-			gfx.TextStyle{Size: 10.5, Color: palette.muted})
+		hkColor := palette.muted
+		if hkFailed {
+			hkColor = palette.warning
+		}
+		for index, line := range hkLines {
+			canvas.Label(line, gfx.Rect{X: box.X + 24, Y: hkY + float32(index)*hkLineH, Width: w - 48, Height: hkLineH},
+				gfx.TextStyle{Size: hkSize, Color: hkColor})
+		}
 	}
 	footerY := box.Y + h - 46
 	if state.paintDialogButton(canvas, onboardingImportNppID, gfx.Rect{X: box.X + 24, Y: footerY, Width: min(168, (w-160)/2), Height: 30},

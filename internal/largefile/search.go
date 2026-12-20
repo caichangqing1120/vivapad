@@ -953,14 +953,23 @@ func readExactAt(source io.ReaderAt, dst []byte, off int64) error {
 // off begins, respecting CRLF/CR/LF boundaries. If off lands between '\r' and
 // '\n', the line containing '\r' is returned.
 func (file *File) findLineStartBackward(check func() error, source io.ReaderAt, size, off int64) (int64, error) {
+	stopAt := file.nearestCheckpointAtOrBefore(off).offset
+	return findLineStartBackwardFrom(check, source, size, off, stopAt)
+}
+
+// findLineStartBackwardFrom is the checkpoint-agnostic line-start scan. stopAt
+// is the lowest offset the caller already knows is a line boundary (zero for a
+// source without an index).
+func findLineStartBackwardFrom(check func() error, source io.ReaderAt, size, off, stopAt int64) (int64, error) {
 	if off <= 0 {
 		return 0, nil
 	}
 	if off > size {
 		off = size
 	}
-	cp := file.nearestCheckpointAtOrBefore(off)
-	stopAt := cp.offset
+	if stopAt < 0 || stopAt > off {
+		stopAt = 0
+	}
 	if stopAt == off {
 		return off, nil
 	}
@@ -1012,6 +1021,10 @@ func (file *File) findLineStartBackward(check func() error, source io.ReaderAt, 
 // findLineEndForward returns the byte offset immediately after the first line
 // terminator at or after off (or size if no terminator remains).
 func (file *File) findLineEndForward(check func() error, source io.ReaderAt, size, off int64) (int64, error) {
+	return findLineEndForwardSource(check, source, size, off)
+}
+
+func findLineEndForwardSource(check func() error, source io.ReaderAt, size, off int64) (int64, error) {
 	if off >= size {
 		return size, nil
 	}
@@ -1059,58 +1072,88 @@ type findChunk struct {
 	end   int64
 }
 
+// searchGeometry is an immutable byte range plus the line-boundary helpers a
+// parallel boundary search needs. File backs it with its line checkpoint index;
+// overlay snapshots have no index and use offset zero as the backward floor.
+type searchGeometry struct {
+	check         func() error
+	source        io.ReaderAt
+	size          int64
+	backwardFloor func(off int64) int64
+}
+
+func (g searchGeometry) lineStartBackward(off int64) (int64, error) {
+	floor := int64(0)
+	if g.backwardFloor != nil {
+		floor = g.backwardFloor(off)
+	}
+	return findLineStartBackwardFrom(g.check, g.source, g.size, off, floor)
+}
+
+func (g searchGeometry) lineEndForward(off int64) (int64, error) {
+	return findLineEndForwardSource(g.check, g.source, g.size, off)
+}
+
 func (file *File) findParallelBoundary(ctx context.Context, check func() error, size int64, plan findPlan, boundary int64, backward bool) (Match, bool, error) {
-	source := file.findSource()
+	return findParallelBoundarySource(searchGeometry{
+		check:         check,
+		source:        file.findSource(),
+		size:          size,
+		backwardFloor: func(off int64) int64 { return file.nearestCheckpointAtOrBefore(off).offset },
+	}, plan, boundary, backward)
+}
+
+func findParallelBoundarySource(g searchGeometry, plan findPlan, boundary int64, backward bool) (Match, bool, error) {
 	if !backward {
 		if boundary <= 0 {
-			return file.findRangeForward(check, source, size, plan, 0, size, 0)
+			return findRangeForward(g, plan, 0, g.size, 0)
 		}
-		if boundary >= size {
-			return file.findRangeForward(check, source, size, plan, 0, size, 0)
+		if boundary >= g.size {
+			return findRangeForward(g, plan, 0, g.size, 0)
 		}
-		lineStart, err := file.findLineStartBackward(check, source, size, boundary)
+		lineStart, err := g.lineStartBackward(boundary)
 		if err != nil {
 			return Match{}, false, err
 		}
-		hit, found, err := file.findRangeForward(check, source, size, plan, lineStart, size, boundary)
+		hit, found, err := findRangeForward(g, plan, lineStart, g.size, boundary)
 		if err != nil || found {
 			return hit, found, err
 		}
-		lineEnd, err := file.findLineEndForward(check, source, size, boundary)
+		lineEnd, err := g.lineEndForward(boundary)
 		if err != nil {
 			return Match{}, false, err
 		}
-		return file.findRangeForward(check, source, size, plan, 0, lineEnd, 0)
+		return findRangeForward(g, plan, 0, lineEnd, 0)
 	}
 
 	// Backward search: start at boundary and scan toward 0, then wrap to EOF.
 	if boundary <= 0 {
-		return file.findRangeBackward(check, source, size, plan, 0, size, size)
+		return findRangeBackward(g, plan, 0, g.size, g.size)
 	}
-	if boundary >= size {
-		return file.findRangeBackward(check, source, size, plan, 0, size, size)
+	if boundary >= g.size {
+		return findRangeBackward(g, plan, 0, g.size, g.size)
 	}
-	lineEnd, err := file.findLineEndForward(check, source, size, boundary)
+	lineEnd, err := g.lineEndForward(boundary)
 	if err != nil {
 		return Match{}, false, err
 	}
-	hit, found, err := file.findRangeBackward(check, source, size, plan, 0, lineEnd, boundary)
+	hit, found, err := findRangeBackward(g, plan, 0, lineEnd, boundary)
 	if err != nil || found {
 		return hit, found, err
 	}
-	lineStart, err := file.findLineStartBackward(check, source, size, boundary)
+	lineStart, err := g.lineStartBackward(boundary)
 	if err != nil {
 		return Match{}, false, err
 	}
-	return file.findRangeBackward(check, source, size, plan, lineStart, size, size)
+	return findRangeBackward(g, plan, lineStart, g.size, g.size)
 }
 
-func (file *File) nextForwardChunk(check func() error, source io.ReaderAt, size, pos, limit, targetSize int64) (findChunk, error) {
+func nextForwardChunk(g searchGeometry, pos, limit, targetSize int64) (findChunk, error) {
 	target := min(limit, pos+targetSize)
 	if target >= limit {
 		return findChunk{start: pos, end: limit}, nil
 	}
-	end, err := file.findLineEndForward(check, source, size, target)
+	end, err := g.lineEndForward(target)
 	if err != nil {
 		return findChunk{}, err
 	}
@@ -1120,12 +1163,12 @@ func (file *File) nextForwardChunk(check func() error, source io.ReaderAt, size,
 	return findChunk{start: pos, end: end}, nil
 }
 
-func (file *File) nextBackwardChunk(check func() error, source io.ReaderAt, size, floor, pos, targetSize int64) (findChunk, error) {
+func nextBackwardChunk(g searchGeometry, floor, pos, targetSize int64) (findChunk, error) {
 	target := max(floor, pos-targetSize)
 	if target <= floor {
 		return findChunk{start: floor, end: pos}, nil
 	}
-	start, err := file.findLineStartBackward(check, source, size, target)
+	start, err := g.lineStartBackward(target)
 	if err != nil {
 		return findChunk{}, err
 	}
@@ -1135,17 +1178,17 @@ func (file *File) nextBackwardChunk(check func() error, source io.ReaderAt, size
 	return findChunk{start: start, end: pos}, nil
 }
 
-func (file *File) findRangeForward(check func() error, source io.ReaderAt, size int64, plan findPlan, rangeStart, rangeEnd, minOffset int64) (Match, bool, error) {
+func findRangeForward(g searchGeometry, plan findPlan, rangeStart, rangeEnd, minOffset int64) (Match, bool, error) {
 	if rangeStart >= rangeEnd {
 		return Match{}, false, nil
 	}
 	// Fast local probe around the starting point to avoid spawning workers on nearby hits.
-	firstChunk, err := file.nextForwardChunk(check, source, size, rangeStart, rangeEnd, findLocalProbe)
+	firstChunk, err := nextForwardChunk(g, rangeStart, rangeEnd, findLocalProbe)
 	if err != nil {
 		return Match{}, false, err
 	}
 	var localBuf []byte
-	hit, found, err := scanChunkForward(check, source, firstChunk, plan, minOffset, &localBuf)
+	hit, found, err := scanChunkForward(g.check, g.source, firstChunk, plan, minOffset, &localBuf)
 	if err != nil || found {
 		return hit, found, err
 	}
@@ -1159,19 +1202,19 @@ func (file *File) findRangeForward(check func() error, source io.ReaderAt, size 
 		workerBufs[0] = localBuf
 	}
 	for cursor < rangeEnd {
-		if err := check(); err != nil {
+		if err := g.check(); err != nil {
 			return Match{}, false, err
 		}
 		var chunks []findChunk
 		for len(chunks) < workers && cursor < rangeEnd {
-			ch, err := file.nextForwardChunk(check, source, size, cursor, rangeEnd, findChunkBytes)
+			ch, err := nextForwardChunk(g, cursor, rangeEnd, findChunkBytes)
 			if err != nil {
 				return Match{}, false, err
 			}
 			chunks = append(chunks, ch)
 			cursor = ch.end
 		}
-		hit, found, err := runChunkWave(check, source, chunks, plan, minOffset, false, workerBufs)
+		hit, found, err := runChunkWave(g.check, g.source, chunks, plan, minOffset, false, workerBufs)
 		if err != nil || found {
 			return hit, found, err
 		}
@@ -1179,17 +1222,17 @@ func (file *File) findRangeForward(check func() error, source io.ReaderAt, size 
 	return Match{}, false, nil
 }
 
-func (file *File) findRangeBackward(check func() error, source io.ReaderAt, size int64, plan findPlan, rangeStart, rangeEnd, maxEnd int64) (Match, bool, error) {
+func findRangeBackward(g searchGeometry, plan findPlan, rangeStart, rangeEnd, maxEnd int64) (Match, bool, error) {
 	if rangeStart >= rangeEnd {
 		return Match{}, false, nil
 	}
 	// Fast local probe immediately before rangeEnd.
-	firstChunk, err := file.nextBackwardChunk(check, source, size, rangeStart, rangeEnd, findLocalProbe)
+	firstChunk, err := nextBackwardChunk(g, rangeStart, rangeEnd, findLocalProbe)
 	if err != nil {
 		return Match{}, false, err
 	}
 	var localBuf []byte
-	hit, found, err := scanChunkBackward(check, source, firstChunk, plan, maxEnd, &localBuf)
+	hit, found, err := scanChunkBackward(g.check, g.source, firstChunk, plan, maxEnd, &localBuf)
 	if err != nil || found {
 		return hit, found, err
 	}
@@ -1203,19 +1246,19 @@ func (file *File) findRangeBackward(check func() error, source io.ReaderAt, size
 		workerBufs[0] = localBuf
 	}
 	for cursor > rangeStart {
-		if err := check(); err != nil {
+		if err := g.check(); err != nil {
 			return Match{}, false, err
 		}
 		var chunks []findChunk
 		for len(chunks) < workers && cursor > rangeStart {
-			ch, err := file.nextBackwardChunk(check, source, size, rangeStart, cursor, findChunkBytes)
+			ch, err := nextBackwardChunk(g, rangeStart, cursor, findChunkBytes)
 			if err != nil {
 				return Match{}, false, err
 			}
 			chunks = append(chunks, ch)
 			cursor = ch.start
 		}
-		hit, found, err := runChunkWave(check, source, chunks, plan, maxEnd, true, workerBufs)
+		hit, found, err := runChunkWave(g.check, g.source, chunks, plan, maxEnd, true, workerBufs)
 		if err != nil || found {
 			return hit, found, err
 		}

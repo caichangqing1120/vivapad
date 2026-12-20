@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 )
 
@@ -38,6 +39,39 @@ var highRiskPermissions = map[string]bool{
 // IsHighRiskPermission reports whether perm requires elevated user warning.
 func IsHighRiskPermission(perm string) bool {
 	return highRiskPermissions[perm]
+}
+
+// NormalizePermissions validates every entry before deduplicating and sorting.
+// OS capabilities come first, followed by writes and then document reads.
+func NormalizePermissions(permissions []string) ([]string, error) {
+	seen := make(map[string]bool, len(permissions))
+	result := make([]string, 0, len(permissions))
+	for _, permission := range permissions {
+		if !validPermissions[permission] {
+			return nil, fmt.Errorf("unknown permission %q", permission)
+		}
+		if !seen[permission] {
+			seen[permission] = true
+			result = append(result, permission)
+		}
+	}
+	rank := func(p string) int {
+		if IsHighRiskPermission(p) {
+			return 0
+		}
+		if strings.HasPrefix(p, "write_") {
+			return 1
+		}
+		return 2
+	}
+	sort.SliceStable(result, func(i, j int) bool {
+		a, b := rank(result[i]), rank(result[j])
+		if a != b {
+			return a < b
+		}
+		return result[i] < result[j]
+	})
+	return result, nil
 }
 
 // LocalizedTitle decodes either a {"en": ..., "zh-CN": ...} object or a plain string.
@@ -254,11 +288,11 @@ func LoadDir(extDir string) (LoadedExtension, error) {
 		if c.Title.Display(false) == "" {
 			c.Title.EN = c.ID
 		}
-		for _, p := range c.Permissions {
-			if !validPermissions[p] {
-				return LoadedExtension{}, fmt.Errorf("command %q requests unknown permission %q", c.ID, p)
-			}
+		permissions, err := NormalizePermissions(c.Permissions)
+		if err != nil {
+			return LoadedExtension{}, fmt.Errorf("command %q requests %w", c.ID, err)
 		}
+		c.Permissions = permissions
 	}
 
 	manifestSum := sha256.Sum256(raw)

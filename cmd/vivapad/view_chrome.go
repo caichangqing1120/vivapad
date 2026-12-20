@@ -17,6 +17,9 @@ var (
 		gfx.MoveTo(9.5, 5), gfx.LineTo(9.5, 19),
 		gfx.MoveTo(15.5, 5), gfx.LineTo(15.5, 19),
 	}}
+	logWorkbenchIcon = gfx.Icon{ViewBox: 24, Stroke: 1.9, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
+		gfx.MoveTo(4, 5), gfx.LineTo(20, 5), gfx.LineTo(14, 12), gfx.LineTo(14, 19), gfx.LineTo(10, 17), gfx.LineTo(10, 12), gfx.ClosePath(),
+	}}
 	outlineTreeIcon = gfx.Icon{ViewBox: 24, Stroke: 1.9, Cap: gfx.CapRound, Join: gfx.JoinRound, Commands: []gfx.PathCommand{
 		gfx.MoveTo(4, 6), gfx.LineTo(20, 6),
 		gfx.MoveTo(6, 10), gfx.LineTo(6, 18),
@@ -48,7 +51,7 @@ func (state *model) activeToolbarContextModeItem(width float32) *toolbarToggleIt
 	ext := strings.ToLower(filepath.Ext(curDoc.Name))
 	switch {
 	case ext == ".log" || ext == ".out" || ext == ".err" || (state.logFilter != nil && state.logFilter.open):
-		return &toolbarToggleItem{toolbarContextModeID, searchIcon, state.tr("Toggle Log Workbench", "切换日志过滤工作台"), filterLinesCommand, state.logFilter != nil && state.logFilter.open}
+		return &toolbarToggleItem{toolbarContextModeID, logWorkbenchIcon, state.tr("Toggle Log Workbench", "切换日志过滤工作台"), filterLinesCommand, state.logFilter != nil && state.logFilter.open}
 	case lang == ".md" || ext == ".md" || ext == ".markdown":
 		return &toolbarToggleItem{toolbarContextModeID, eyeIcon, state.tr("Toggle Markdown Preview", "切换 Markdown 实时预览"), markdownPreviewCommand, state.markdownPreviewOpen}
 	case lang == ".csv" || ext == ".csv" || ext == ".tsv" || ext == ".jsonl" || ext == ".ndjson" || state.isCSVTableActive(curDoc):

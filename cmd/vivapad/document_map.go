@@ -15,7 +15,7 @@ var (
 )
 
 func (state *model) documentMapWidth(width float32) float32 {
-	if !state.documentMapVisible {
+	if !state.documentMapVisible && !state.logTimelineVisible {
 		return 0
 	}
 	return min(160, max(110, width*0.16))
@@ -69,7 +69,7 @@ func (state *model) paintDocumentMap(canvas *gfx.Canvas, bounds gfx.Rect, editor
 		doc = state.paneDocument(state.activePane)
 	}
 	isLog := state.isLogDocument(doc)
-	showTimeline := isLog && (state.logTimelineMode || doc.LargeFile() != nil)
+	showTimeline := isLog && (state.logTimelineMode || doc.LargeFile() != nil || state.logTimelineVisible)
 	title := state.tr("Document Map", "文档结构图")
 	if showTimeline {
 		title = state.tr("Log Timeline", "日志时间轴")
@@ -95,7 +95,8 @@ func (state *model) paintDocumentMap(canvas *gfx.Canvas, bounds gfx.Rect, editor
 			state.invalidator.Invalidate()
 		}
 	}
-	smallLabel(canvas, title, gfx.Rect{X: bounds.X + 10, Y: bounds.Y + 3, Width: bounds.Width - titleRight, Height: 26}, palette.text, 11)
+	titleBounds := gfx.Rect{X: bounds.X + 10, Y: bounds.Y + 3, Width: max(0, bounds.Width-titleRight), Height: 26}
+	smallLabel(canvas, canvas.FitLine(title, 11, gfx.WeightRegular, titleBounds.Width), titleBounds, palette.text, 11)
 	closeBounds := gfx.Rect{X: bounds.X + bounds.Width - 26, Y: bounds.Y + 6, Width: 18, Height: 18}
 	if canvas.Hovered() == documentMapCloseID {
 		canvas.Fill(closeBounds, palette.hover)
@@ -103,6 +104,7 @@ func (state *model) paintDocumentMap(canvas *gfx.Canvas, bounds gfx.Rect, editor
 	canvas.DrawIcon(closeIcon, closeBounds.Inset(gfx.All(3)), palette.muted)
 	if hitButton(canvas, documentMapCloseID, closeBounds, state.tr("Close Document Map", "关闭文档结构图")) {
 		state.documentMapVisible = false
+		state.logTimelineVisible = false
 		state.documentMapDragging = false
 	}
 	content := gfx.Rect{X: bounds.X + 6, Y: bounds.Y + 35, Width: bounds.Width - 12, Height: max(0, bounds.Height-41)}

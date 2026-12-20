@@ -380,10 +380,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          node tools/github/group-notes.cjs "$GITHUB_REF_NAME" "release-notes/$GITHUB_REF_NAME.md" > build/release/current/group-announcement.txt
+          announcement="$RUNNER_TEMP/group-announcement.txt"
+          node tools/github/group-notes.cjs "$GITHUB_REF_NAME" "release-notes/$GITHUB_REF_NAME.md" > "$announcement"
           gh release create "$GITHUB_REF_NAME" build/release/current/* --verify-tag --draft \
             --notes-file "release-notes/$GITHUB_REF_NAME.md"
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+          {
+            echo "### Group Announcement ($GITHUB_REF_NAME)"
+            echo '```text'
+            cat "$announcement"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Sync Homebrew tap and Scoop bucket if configured
         env:
           PACKAGEMGR_TAP_TOKEN: ${{ secrets.PACKAGEMGR_TAP_TOKEN }}

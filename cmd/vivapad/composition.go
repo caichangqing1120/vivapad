@@ -204,8 +204,21 @@ func (state *model) resolveTextInput(context app.TextInputContext) *app.TextInpu
 				return app.TextStateOf(editor), nil
 			}}
 		}
+		if state.globalHotkeyField(context.ID) && state.globalHotkeyDraft != nil {
+			editor := state.globalHotkeyDraft
+			return &app.TextInput{State: app.TextStateOf(editor), OnEvent: func(event app.TextEvent) (app.TextState, error) {
+				if event.Kind == app.TextCommandEvent && (event.Command == app.TextInsertNewline || event.Command == app.TextInsertLineBreak) {
+					return app.TextStateOf(editor), nil
+				}
+				event.Apply(editor)
+				return app.TextStateOf(editor), nil
+			}}
+		}
 		if state.preferencesPage == preferencesShortcutsPage && context.ID == prefMapperSearchID {
 			return &app.TextInput{Editor: state.ensurePrefMapper().search}
+		}
+		if input := state.prefStyleTextInput(context.ID); input != nil {
+			return input
 		}
 		return state.printPreferenceTextInput(context.ID)
 	}

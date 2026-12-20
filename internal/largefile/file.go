@@ -51,8 +51,14 @@ type cachedPage struct {
 	data   []byte
 }
 
+// changeStamp identifies a file version. On file systems without a usable
+// change time (some FAT/exFAT and SMB mounts) it is marked degraded and falls
+// back to the last-write time plus size; callers then also compare a bounded
+// head/tail content sample so external rewrites are still detected.
 type changeStamp struct {
 	seconds, nanoseconds int64
+	size                 int64
+	degraded             bool
 }
 
 type File struct {
@@ -69,7 +75,11 @@ type File struct {
 	info        os.FileInfo
 	openedStamp changeStamp
 	stampErr    error
-	progress    Progress
+	// stampSample is the head/tail content baseline read at open when the
+	// platform change time is unavailable. It is only used in degraded mode.
+	stampSample    baselineSample
+	stampSampleErr error
+	progress       Progress
 	checkpoints []checkpoint
 	lineStart   int64
 	trailingCR  bool
@@ -102,6 +112,11 @@ func Open(path string) (*File, error) {
 		resume: make(chan struct{}, 1), pages: make(map[int64]*list.Element),
 	}
 	file.openedStamp, file.stampErr = readChangeStamp(handle, info)
+	if file.stampErr == nil && file.openedStamp.degraded {
+		// Bounded to 128 KiB regardless of file size; it replaces the change
+		// time as the evidence that the file did not change underneath us.
+		file.stampSample, file.stampSampleErr = sampleReader(handle, info.Size())
+	}
 	buffer := make([]byte, pageSize+1)
 	if _, err := file.indexPage(buffer); err != nil {
 		_ = file.Close()
@@ -288,6 +303,19 @@ func (file *File) CacheBytes() int {
 	file.cacheMu.Lock()
 	defer file.cacheMu.Unlock()
 	return len(file.pages) * pageSize
+}
+
+// TrimCache releases the viewport page cache and cached long-line bounds. The
+// file handle, line index and progress remain untouched; later reads rebuild
+// pages on demand. It lets inactive tabs drop their per-file 4 MiB cache
+// without closing the document or losing overlay state.
+func (file *File) TrimCache() {
+	file.cacheMu.Lock()
+	defer file.cacheMu.Unlock()
+	clear(file.pages)
+	file.lru.Init()
+	file.longLineCached = false
+	file.longLineStart, file.longLineEnd, file.longLineNext = 0, 0, 0
 }
 
 // ReadAt reads physical bytes from the caller-owned base handle. It retains a

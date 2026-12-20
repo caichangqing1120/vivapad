@@ -29,6 +29,9 @@ const (
 	preferencesSessionPage
 	preferencesShortcutsPage
 	preferencesAboutPage
+	preferencesRedactionPage
+	preferencesStylesPage
+	preferencesSyncPage
 )
 
 var (
@@ -46,6 +49,10 @@ var (
 	restorePreviousSessionID  = tree.ID(page, "preferences-restore-previous-session")
 	restoreUnsavedChangesID   = tree.ID(page, "preferences-restore-unsaved-changes")
 	restoreTemporaryFilesID   = tree.ID(page, "preferences-restore-temporary-files")
+	closeUnsavedDraftTrashID  = tree.ID(page, "preferences-close-unsaved-draft-trash")
+	globalHotkeyEnabledID     = tree.ID(page, "preferences-global-hotkey-enabled")
+	globalHotkeyInputID       = tree.ID(page, "preferences-global-hotkey-input")
+	globalHotkeyApplyID       = tree.ID(page, "preferences-global-hotkey-apply")
 	adminSaveCacheScope       = tree.Sub(page, tree.Name("preferences-admin-save-cache"))
 	adminSaveCacheInputID     = tree.ID(page, "preferences-admin-save-cache-input")
 	adminSaveCacheApplyID     = tree.ID(page, "preferences-admin-save-cache-apply")
@@ -136,12 +143,14 @@ func (state *model) paintGeneralPreferences(canvas *gfx.Canvas, body gfx.Rect, h
 		body.Y += state.settingsSectionHeading(canvas, body, state.tr("Interface & Startup", "界面与启动"))
 		showWinShell := shellIntegrationEnabledFn()
 		h1, hSub := float32(48), float32(56)
-		cardH := h1*3 + hSub
 		cardGap := float32(18)
 		if showWinShell {
 			h1, hSub = 41, 48
-			cardH = h1*3 + hSub*2
 			cardGap = 12
+		}
+		cardH := h1*3 + hSub*3
+		if showWinShell {
+			cardH = h1*3 + hSub*4
 		}
 		card := state.settingsCard(canvas, body, cardH)
 		paintInterfaceRows(card, h1)
@@ -156,9 +165,12 @@ func (state *model) paintGeneralPreferences(canvas *gfx.Canvas, body gfx.Rect, h
 			state.installCLICommandAction()
 			state.preferencesNotice = state.notice
 		}
+		rowY := h1*3 + hSub
 		if showWinShell {
-			state.paintWindowsShellIntegrationRow(canvas, card.row(canvas, h1*3+hSub, hSub))
+			state.paintWindowsShellIntegrationRow(canvas, card.row(canvas, rowY, hSub))
+			rowY += hSub
 		}
+		state.paintGlobalHotkeyPreferenceRows(canvas, card.row(canvas, rowY, hSub), card.row(canvas, rowY+hSub, hSub))
 		body.Y += cardH + cardGap
 		headingH2 := state.settingsSectionHeading(canvas, body, state.tr("Configuration & Reset", "配置与恢复"))
 		body.Y += headingH2
@@ -213,17 +225,17 @@ func (state *model) paintGeneralPreferences(canvas *gfx.Canvas, body gfx.Rect, h
 		return
 	}
 	showWinShell := shellIntegrationEnabledFn()
-	totalRows := float32(5)
+	totalRows := float32(7)
 	if showWinShell {
-		totalRows = 6
+		totalRows = 8
 	}
 	height = min(height, max(24, (body.Height-settingsCardGap)/totalRows))
 	card := state.settingsCard(canvas, body, height*3)
 	paintInterfaceRows(card, height)
 	body.Y += height*3 + settingsCardGap
-	actionRows := float32(2)
+	actionRows := float32(4)
 	if showWinShell {
-		actionRows = 3
+		actionRows = 5
 	}
 	card = state.settingsCard(canvas, body, height*actionRows)
 	rowTop := float32(0)
@@ -231,6 +243,8 @@ func (state *model) paintGeneralPreferences(canvas *gfx.Canvas, body gfx.Rect, h
 		state.paintWindowsShellIntegrationRow(canvas, card.row(canvas, rowTop, height))
 		rowTop += height
 	}
+	state.paintGlobalHotkeyPreferenceRows(canvas, card.row(canvas, rowTop, height), card.row(canvas, rowTop+height, height))
+	rowTop += height * 2
 	if state.settingsAction(canvas, card.row(canvas, rowTop, height), state.tr("Configuration", "配置文件"), openConfigFolderID, state.tr("Open Config Folder", "打开配置目录")) {
 		state.openConfigFolder()
 	}
@@ -239,12 +253,55 @@ func (state *model) paintGeneralPreferences(canvas *gfx.Canvas, body gfx.Rect, h
 	}
 }
 
+func (state *model) paintGlobalHotkeyPreferenceRows(canvas *gfx.Canvas, toggleRow, shortcutRow gfx.Rect) {
+	if state.globalHotkeyDraft == nil {
+		state.syncGlobalHotkeyDraft()
+	}
+	toggleLabel := state.tr("Global scratchpad hotkey", "全局草稿热键")
+	if state.paintPreferenceToggle(canvas, globalHotkeyEnabledID, toggleRow, toggleLabel, toggleLabel, state.globalHotkeyEnabled) {
+		state.globalHotkeyEnabled = !state.globalHotkeyEnabled
+		state.saveGeneralPreferences()
+		state.syncGlobalHotkey()
+	}
+	palette := state.palette()
+	surface := state.settingsColors()
+	applyLabel := state.tr("Apply", "应用")
+	applyW := max(float32(48), state.settingsButtonWidth(canvas, applyLabel))
+	btnH := min(float32(28), max(float32(22), shortcutRow.Height-10))
+	btnY := shortcutRow.Y + (shortcutRow.Height-btnH)/2
+	applyRect := gfx.Rect{X: shortcutRow.X + shortcutRow.Width - applyW, Y: btnY, Width: applyW, Height: btnH}
+	inputW := min(float32(150), max(float32(84), shortcutRow.Width*0.3))
+	inputRect := gfx.Rect{X: applyRect.X - inputW - 6, Y: btnY, Width: inputW, Height: btnH}
+	textW := max(float32(40), inputRect.X-shortcutRow.X-10)
+	titleRect := gfx.Rect{X: shortcutRow.X, Y: shortcutRow.Y + max(float32(2), (shortcutRow.Height-34)/2), Width: textW, Height: 18}
+	subRect := gfx.Rect{X: shortcutRow.X, Y: titleRect.Y + 17, Width: textW, Height: 15}
+	state.settingsLabel(canvas, state.tr("Global hotkey shortcut", "全局热键快捷键"), titleRect, palette.text, state.interfaceSize(11.5), gfx.WeightMedium)
+	hotkeyStatus, hotkeyFailed := state.globalHotkeyRowStatus()
+	hotkeyColor := palette.muted
+	if hotkeyFailed {
+		hotkeyColor = palette.warning
+	}
+	state.interfaceLabel(canvas, hotkeyStatus, subRect, hotkeyColor, 10)
+	inputTheme := state.uiTheme()
+	inputTheme.Metrics.ControlHeight, inputTheme.Metrics.FontSizeM, inputTheme.Metrics.RadiusControl = btnH, state.interfaceSize(11), 6
+	inputTheme.Border, inputTheme.Ring = surface.btnBorder, palette.accent
+	inputTheme.Background, inputTheme.Foreground = palette.inputBackground, palette.text
+	components.PaintInput(canvas, inputTheme, inputRect, components.InputSnapshot{
+		ID: globalHotkeyInputID, Label: state.tr("Global hotkey shortcut", "全局热键快捷键"),
+		Placeholder: "Ctrl+Alt+Space", Value: state.globalHotkeyDraft.String(),
+		PlatformEditing: canvas.Focused() == globalHotkeyInputID,
+	})
+	if state.settingsButton(canvas, globalHotkeyApplyID, applyRect, applyLabel, false) {
+		state.applyGlobalHotkeyDraft()
+	}
+}
+
 func (state *model) paintSessionPreferences(canvas *gfx.Canvas, body gfx.Rect, height float32) {
 	spacious := body.Height >= 380 && body.Width >= 460
 	showDelay := spacious || state.autoSave.normalizedMode() == "afterDelay"
-	firstRows := float32(4)
+	firstRows := float32(5)
 	if showDelay {
-		firstRows = 5
+		firstRows = 6
 	}
 	if spacious {
 		height = min(float32(41), (body.Height-44-settingsCardGap)/(firstRows+3))
@@ -278,9 +335,14 @@ func (state *model) paintSessionPreferences(canvas *gfx.Canvas, body gfx.Rect, h
 		state.restoreTemporaryFiles = !state.restoreTemporaryFiles
 		state.saveGeneralPreferences()
 	}
-	state.paintAutoSavePreferenceRow(canvas, card.row(canvas, height*3, height))
+	draftCloseLabel := state.tr("Close unsaved drafts straight to Draft Trash", "关闭未保存草稿直接移入草稿箱")
+	if state.paintPreferenceToggleState(canvas, closeUnsavedDraftTrashID, card.row(canvas, height*3, height), draftCloseLabel, draftCloseLabel, state.closeUnsavedDraftToTrash, true) {
+		state.closeUnsavedDraftToTrash = !state.closeUnsavedDraftToTrash
+		state.saveGeneralPreferences()
+	}
+	state.paintAutoSavePreferenceRow(canvas, card.row(canvas, height*4, height))
 	if showDelay {
-		state.paintAutoSaveDelayRow(canvas, card.row(canvas, height*4, height))
+		state.paintAutoSaveDelayRow(canvas, card.row(canvas, height*5, height))
 	}
 	body.Y += height*firstRows + settingsCardGap
 	if spacious {
@@ -401,13 +463,22 @@ func (state *model) resetPreferences() {
 		state.preferencesNotice = state.tr("Could not reset preferences", "无法恢复默认设置") + ": " + err.Error()
 		return
 	}
+	state.preferencesBase = defaults
+	var localErr error
+	if state.localStatePath != "" {
+		localErr = preferences.SaveLocal(state.localStatePath, preferences.LocalState{})
+	}
 	state.applyPreferences(defaults)
 	state.closeAllMenus()
 	state.tabPicker.open = false
 	state.syncNativeMenuBar()
 	state.resetUpdateChannelOrSourceState()
 	state.openPrintPreferenceFields()
+	state.syncGlobalHotkey()
 	state.preferencesNotice = state.tr("Default preferences restored", "已恢复默认设置")
+	if localErr != nil {
+		state.preferencesNotice += "; " + state.tr("local state not reset", "本机状态未重置") + ": " + localErr.Error()
+	}
 }
 
 func (state *model) openConfigFolder() {
@@ -415,7 +486,10 @@ func (state *model) openConfigFolder() {
 		state.preferencesNotice = state.tr("Settings storage is unavailable", "设置目录不可用")
 		return
 	}
-	path := filepath.Dir(state.preferencesPath)
+	path := state.storageLayout().SettingsDir
+	if path == "" {
+		path = filepath.Dir(state.preferencesPath)
+	}
 	err := os.MkdirAll(path, 0700)
 	if err == nil {
 		err = external.OpenFolder(path)

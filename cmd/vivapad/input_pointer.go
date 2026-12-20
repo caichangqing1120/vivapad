@@ -63,6 +63,37 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 	if result, handled := state.handleCSVColResizePointer(event); handled {
 		return result
 	}
+	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary && event.Target.Scope() == csvColScope {
+		doc := state.activeCSVTableDoc()
+		if state.isCSVTableActive(doc) {
+			st := state.ensureCSVTable(doc)
+			for col := range st.headers() {
+				if event.Target == csvColScope.At(col) {
+					st.selectedCol = col
+					st.colMenuCol = col
+					st.colMenuOpen = true
+					st.colMenuPoint = gfx.Point{X: event.X, Y: event.Y}
+					st.exportMenuOpen = false
+					return gfx.EventResult{Handled: true, Repaint: true}
+				}
+			}
+		}
+	}
+	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary {
+		if doc := state.activeCSVTableDoc(); state.isCSVTableActive(doc) {
+			if st := state.ensureCSVTable(doc); st.colMenuOpen || st.exportMenuOpen {
+				target := event.Target
+				inColMenu := target == csvColMenuPanelID || target == csvColMenuCopyID || target == csvColMenuSortID || target == csvColMenuStatsID
+				inExportMenu := target == csvExportMenuID || target == csvExportCSVID || target == csvExportJSONID || target == csvExportMDID || target == csvExportSQLID
+				if !inColMenu {
+					st.colMenuOpen = false
+				}
+				if !inExportMenu {
+					st.exportMenuOpen = false
+				}
+			}
+		}
+	}
 	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary &&
 		!state.editorCommandFocusBlocked() && state.statusPopup.kind.IsZero() {
 		if doc, pane, ok := state.tabByHitTarget(event.Target); ok {

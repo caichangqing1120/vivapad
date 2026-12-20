@@ -2,6 +2,7 @@ package cliinstall
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -59,5 +60,18 @@ func TestMergeWindowsPath(t *testing.T) {
 					tc.current, tc.dir, got, added, tc.want, tc.wantAdded)
 			}
 		})
+	}
+}
+
+func TestPOSIXShimAndDarwinLauncherScripts(t *testing.T) {
+	shim := posixShimScript("/opt/My App/vivapad")
+	if !strings.HasPrefix(shim, "#!/bin/sh\n") || !strings.Contains(shim, `exec "/opt/My App/vivapad" "$@"`) {
+		t.Fatalf("unexpected posix shim: %q", shim)
+	}
+	mac := unixLauncherScript("/Applications/VivaPad.app/Contents/MacOS/vivapad", true)
+	if !strings.Contains(mac, "nohup") || !strings.Contains(mac, "-w|--wait|") ||
+		!strings.Contains(mac, "-h|--help") || !strings.Contains(mac, "-V|--version") ||
+		!strings.Contains(mac, "[ -p /dev/stdin ]") || !strings.Contains(mac, `--`) {
+		t.Fatalf("darwin launcher must background cold starts, keep queries/wait/stdin foreground: %q", mac)
 	}
 }

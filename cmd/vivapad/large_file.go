@@ -612,7 +612,7 @@ func (state *model) paintLargePane(canvas *gfx.Canvas, bounds gfx.Rect, pane int
 			delete(state.monitorPaused, doc)
 			state.followLargeTail(doc)
 		}
-	} else if largeLang == ".csv" || largeLang == ".tsv" || strings.HasSuffix(strings.ToLower(doc.Name), ".jsonl") || strings.HasSuffix(strings.ToLower(doc.Name), ".ndjson") {
+	} else if largeLang == ".csv" || largeLang == ".tsv" || strings.HasSuffix(strings.ToLower(doc.Name), ".jsonl") || strings.HasSuffix(strings.ToLower(doc.Name), ".ndjson") || state.isLogDocument(doc) {
 		state.paintSmartOverlays(canvas, body, pane, doc, view.value)
 	}
 }

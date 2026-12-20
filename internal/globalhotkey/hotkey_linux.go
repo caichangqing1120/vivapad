@@ -6,14 +6,15 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"strings"
 	"time"
 )
 
 func platformStatus() (bool, string, string) {
-	if os.Getenv("WAYLAND_DISPLAY") != "" && os.Getenv("DISPLAY") == "" {
+	if os.Getenv("WAYLAND_DISPLAY") != "" || strings.EqualFold(os.Getenv("XDG_SESSION_TYPE"), "wayland") {
 		return false,
-			"Pure Wayland restricts direct global key grabs; bind a compositor shortcut running `vp`.",
-			"纯 Wayland 会话限制直接抓取全局热键，请在桌面快捷键中绑定 `vp` 命令。"
+			"Wayland and XWayland global shortcuts require compositor support (XDG Portal is not integrated); bind a desktop shortcut running `vp`.",
+			"Wayland / XWayland 全局快捷键需要桌面环境支持，当前未接入 XDG Portal，请在桌面快捷键中绑定 `vp` 命令。"
 	}
 	display := os.Getenv("DISPLAY")
 	if display == "" {
@@ -31,8 +32,7 @@ func platformStatus() (bool, string, string) {
 
 func registerPlatform(spec Spec, onTrigger func()) (Handle, error) {
 	display := os.Getenv("DISPLAY")
-	if display == "" {
-		_, hintEN, _ := platformStatus()
+	if supported, hintEN, _ := platformStatus(); !supported {
 		return nil, fmt.Errorf("%w (%s): %s", ErrUnsupported, spec.String(), hintEN)
 	}
 	network, addr, dispNum, err := parseX11Display(display)

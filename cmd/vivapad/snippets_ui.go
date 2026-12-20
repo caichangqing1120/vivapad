@@ -64,8 +64,8 @@ type snippetsUIState struct {
 }
 
 func (state *model) snippetsStorePath() string {
-	if state.sessionPath != "" {
-		return filepath.Join(filepath.Dir(state.sessionPath), "snippets.json")
+	if layout := state.storageLayout(); layout.SettingsDir != "" {
+		return layout.SnippetsFile()
 	}
 	if state.preferencesPath != "" {
 		return filepath.Join(filepath.Dir(state.preferencesPath), "snippets.json")

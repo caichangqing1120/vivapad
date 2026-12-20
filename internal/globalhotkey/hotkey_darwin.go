@@ -78,7 +78,9 @@ func (h *darwinHandle) Close() error {
 	darwinMu.Unlock()
 
 	if ref != 0 && carbonUnrg != nil {
-		_ = carbonUnrg(ref)
+		if rc := carbonUnrg(ref); rc != 0 {
+			return fmt.Errorf("UnregisterEventHotKey failed (OSStatus %d)", rc)
+		}
 	}
 	return nil
 }
@@ -159,26 +161,28 @@ func registerPlatform(spec Spec, onTrigger func()) (Handle, error) {
 	}
 	id := atomic.AddUint32(&darwinNextID, 1)
 	darwinMu.Lock()
-	darwinCallbacks[id] = onTrigger
+	defer darwinMu.Unlock()
 	target := carbonApp()
-	if target != 0 && !darwinHandlerInit {
-		evSpec := carbonEventTypeSpec{
-			EventClass: carbonEventClassKeyboard,
-			EventKind:  carbonEventHotKeyPressed,
-		}
+	if target == 0 {
+		return nil, fmt.Errorf("%w: Carbon application event target unavailable", ErrUnsupported)
+	}
+	if !darwinHandlerInit {
+		evSpec := carbonEventTypeSpec{EventClass: carbonEventClassKeyboard, EventKind: carbonEventHotKeyPressed}
 		cb := purego.NewCallback(darwinEventCallback)
-		if rc := carbonInstall(target, cb, 1, &evSpec, 0, &darwinHandlerRef); rc == 0 {
-			darwinHandlerInit = true
+		if rc := carbonInstall(target, cb, 1, &evSpec, 0, &darwinHandlerRef); rc != 0 {
+			return nil, fmt.Errorf("InstallEventHandler failed (OSStatus %d)", rc)
 		}
+		darwinHandlerInit = true
 	}
-	darwinMu.Unlock()
-
 	var ref uintptr
-	if target != 0 {
-		packedID := uint64(carbonHotKeySignature) | (uint64(id) << 32)
-		mods := darwinCarbonModifiers(spec)
-		_ = carbonReg(keyCode, mods, packedID, target, 0, &ref)
+	packedID := uint64(carbonHotKeySignature) | (uint64(id) << 32)
+	if rc := carbonReg(keyCode, darwinCarbonModifiers(spec), packedID, target, 0, &ref); rc != 0 {
+		return nil, fmt.Errorf("RegisterEventHotKey failed for %s (OSStatus %d, shortcut may be in use)", spec.String(), rc)
 	}
+	if ref == 0 {
+		return nil, fmt.Errorf("RegisterEventHotKey returned no registration for %s", spec.String())
+	}
+	darwinCallbacks[id] = onTrigger
 	return &darwinHandle{spec: spec, id: id, ref: ref, open: true}, nil
 }
 

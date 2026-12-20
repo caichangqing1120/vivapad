@@ -1,3 +1,5 @@
+//go:build windows
+
 package main
 
 import (
@@ -6,10 +8,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func writeLaunchUsage() error {
+func writeLaunchOutput(text string) error {
 	stdout, err := windows.GetStdHandle(windows.STD_OUTPUT_HANDLE)
 	if err == nil && stdout != 0 && stdout != windows.InvalidHandle {
-		_, err := os.Stdout.WriteString(launchUsage)
+		_, err := os.Stdout.WriteString(text)
 		return err
 	}
 
@@ -24,6 +26,10 @@ func writeLaunchUsage() error {
 		return err
 	}
 	defer console.Close()
-	_, err = console.WriteString(launchUsage)
+	_, err = console.WriteString(text)
 	return err
+}
+
+func writeLaunchUsage() error {
+	return writeLaunchOutput(launchUsage)
 }

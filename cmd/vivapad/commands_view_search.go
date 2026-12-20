@@ -234,6 +234,12 @@ func (state *model) handleViewAndSearchCommand(doc *document.Document, command s
 		state.filesReplaceMode = false
 	case filterLinesCommand:
 		state.openLogFilter()
+	case logTimelineCommand:
+		state.toggleLogTimeline()
+	case newFromClipboardCommand:
+		state.newFromClipboardAutoParse()
+	case copyMarkdownSnippetCommand:
+		state.copyMarkdownSnippet()
 	case timeSliceCommand:
 		state.openTimeSliceDialog()
 	case csvTableCommand:

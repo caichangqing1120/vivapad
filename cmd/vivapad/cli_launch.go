@@ -9,7 +9,10 @@ import (
 	"strconv"
 	"strings"
 
+	"vivapad/internal/buildinfo"
 	"vivapad/internal/cliinstall"
+	"vivapad/internal/document"
+	"vivapad/internal/largefile"
 	"vivapad/internal/texttools"
 )
 
@@ -27,6 +30,9 @@ type launchPlan struct {
 	targets         []launchTarget
 	tearoffDraft    string
 	help            bool
+	version         bool
+	newWindow       bool
+	wait            bool
 	registerShell   bool
 	unregisterShell bool
 	diff            bool
@@ -58,6 +64,15 @@ func parseLaunchPlan(args []string, exists func(string) bool) launchPlan {
 			case "-h", "--help":
 				plan.help = true
 				return plan
+			case "--version", "-V":
+				plan.version = true
+				continue
+			case "--new-window":
+				plan.newWindow = true
+				continue
+			case "-w", "--wait":
+				plan.wait = true
+				continue
 			case "--":
 				literalOnly = true
 				continue
@@ -156,7 +171,12 @@ func stdinIsPiped() bool {
 	if err != nil {
 		return false
 	}
-	return (fi.Mode() & os.ModeNamedPipe) != 0
+	mode := fi.Mode()
+	if mode&os.ModeCharDevice != 0 {
+		return false
+	}
+	// Pipes (`cmd | vp`) and file redirections (`vp < a.json`) both count as piped input.
+	return mode&os.ModeNamedPipe != 0 || mode.IsRegular()
 }
 
 func readPipedStdin(r io.Reader, limit int64) (string, bool, error) {
@@ -177,10 +197,47 @@ func readPipedStdin(r io.Reader, limit int64) (string, bool, error) {
 	return string(data), truncated, nil
 }
 
-func (state *model) applyLaunchPlan(plan launchPlan, stdinText string, stdinTruncated bool) {
+type launchStdinInput struct {
+	piped          string
+	pipedTruncated bool
+	liveCold       bool
+}
+
+// resolveLaunchStdin decides how stdin is delivered for this invocation. Wait
+// sessions always buffer stdin so the forwarded request carries the content
+// before the target tab is registered for completion tracking.
+func resolveLaunchStdin(plan launchPlan, r io.Reader) (launchStdinInput, error) {
+	var in launchStdinInput
+	if plan.wait {
+		if plan.readStdin || (len(plan.targets) == 0 && stdinIsPiped()) {
+			var err error
+			in.piped, in.pipedTruncated, err = readPipedStdin(r, maxPipedStdinBytes)
+			return in, err
+		}
+		return in, nil
+	}
+	if plan.readStdin && !plan.formatJSON {
+		in.liveCold = true
+		return in, nil
+	}
+	if plan.readStdin || (len(plan.targets) == 0 && stdinIsPiped()) {
+		var err error
+		in.piped, in.pipedTruncated, err = readPipedStdin(r, maxPipedStdinBytes)
+		return in, err
+	}
+	return in, nil
+}
+
+func (state *model) applyLaunchPlan(plan launchPlan, stdinText string, stdinTruncated bool) *document.Document {
+	return state.applyLaunchPlanWithTargets(plan, stdinText, stdinTruncated, nil)
+}
+
+// applyLaunchPlanWithTargets applies plan using already-resolved file target docs
+// (when the caller opened them itself) and returns the stdin document if created.
+func (state *model) applyLaunchPlanWithTargets(plan launchPlan, stdinText string, stdinTruncated bool, targetDocs []*document.Document) *document.Document {
 	if plan.tearoffDraft != "" {
 		state.applyTearoffDraft(plan.tearoffDraft)
-		return
+		return nil
 	}
 	if stdinText != "" {
 		doc := state.space.Current()
@@ -201,7 +258,7 @@ func (state *model) applyLaunchPlan(plan launchPlan, stdinText string, stdinTrun
 		if stdinTruncated {
 			state.notice = state.tr("Piped input truncated at 16 MiB", "管道输入超过 16 MiB，已截断显示")
 		}
-		return
+		return doc
 	}
 	if plan.merge && len(plan.targets) >= 2 {
 		paths := make([]string, len(plan.targets))
@@ -211,19 +268,19 @@ func (state *model) applyLaunchPlan(plan launchPlan, stdinText string, stdinTrun
 		if err := state.mergeLogPathsSync(paths); err != nil {
 			state.notice = err.Error()
 		}
-		return
+		return nil
 	}
-	if plan.diff && len(state.space.Documents) >= 2 && len(plan.targets) >= 2 {
-		docs := state.space.Documents
-		left := docs[max(0, len(docs)-2)]
-		right := docs[len(docs)-1]
-		state.splitEnabled = true
-		state.paneDocs[0] = left
-		state.paneDocs[1] = right
-		state.activePane = 0
-		state.space.Select(state.documentIndex(left))
-		state.command(compareSplitCommand)
-		return
+	if plan.diff && len(plan.targets) >= 2 {
+		left, right := state.resolveDiffLaunchDocs(plan, targetDocs)
+		if left != nil && right != nil {
+			state.splitEnabled = true
+			state.paneDocs[0] = left
+			state.paneDocs[1] = right
+			state.activePane = 0
+			state.space.Select(state.documentIndex(left))
+			state.command(compareSplitCommand)
+		}
+		return nil
 	}
 	if len(plan.targets) > 0 {
 		last := plan.targets[len(plan.targets)-1]
@@ -235,12 +292,50 @@ func (state *model) applyLaunchPlan(plan launchPlan, stdinText string, stdinTrun
 				}
 			}
 		}
-		if last.line > 0 && doc != nil && doc.LargeFile() == nil && doc.Editor != nil {
-			if doc.GoToLine(last.line) {
-				state.codeEditor().Reveal(doc.Editor.ByteOffset(doc.Editor.Caret()))
+		if last.line > 0 && doc != nil {
+			col := max(1, last.col)
+			if doc.LargeFile() != nil {
+				state.jumpLargeCol(doc, last.line, col, largefile.Match{})
+			} else if doc.Editor != nil {
+				if state.goToLineCol(doc, last.line, col) {
+					if ed := state.codeEditor(); ed != nil {
+						ed.Reveal(doc.Editor.ByteOffset(doc.Editor.Caret()))
+					}
+				}
 			}
 		}
 	}
+	return nil
+}
+
+// resolveDiffLaunchDocs picks the two documents for a --diff launch from the
+// resolved request targets, then from paths opened in this window, and only
+// falls back to the most recent tabs when no target docs are available.
+func (state *model) resolveDiffLaunchDocs(plan launchPlan, targetDocs []*document.Document) (*document.Document, *document.Document) {
+	if len(targetDocs) >= 2 {
+		return targetDocs[len(targetDocs)-2], targetDocs[len(targetDocs)-1]
+	}
+	if docs := state.launchTargetDocuments(plan); len(docs) >= 2 {
+		return docs[len(docs)-2], docs[len(docs)-1]
+	}
+	docs := state.space.Documents
+	if len(docs) >= 2 {
+		return docs[len(docs)-2], docs[len(docs)-1]
+	}
+	return nil, nil
+}
+
+func (state *model) launchTargetDocuments(plan launchPlan) []*document.Document {
+	docs := make([]*document.Document, 0, len(plan.targets))
+	for _, target := range plan.targets {
+		if target.path == "" {
+			continue
+		}
+		if doc := state.findLaunchDocumentByPath(target.path); doc != nil {
+			docs = append(docs, doc)
+		}
+	}
+	return docs
 }
 
 func shortCLIProfilePath(p, homeDir string) string {
@@ -256,6 +351,10 @@ func shortCLIProfilePath(p, homeDir string) string {
 		return "~/" + filepath.ToSlash(rel)
 	}
 	return p
+}
+
+func launchVersion() string {
+	return "vivapad " + buildinfo.Version + "\n"
 }
 
 func formatCLIInstallNotice(res cliinstall.Result, chinese bool, homeDir string) string {

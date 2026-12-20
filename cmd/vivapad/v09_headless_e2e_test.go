@@ -226,6 +226,7 @@ func TestV09EndToEndHeadlessVerification(t *testing.T) {
 		}
 
 		// Click "语义归一" (compareSemanticID) -> sorts keys & pretty-prints both sides so only amount differs!
+		clickID(t, drv, compareOptionsID)
 		clickID(t, drv, compareSemanticID)
 		if !state.comparison.semanticNormalized || len(state.comparison.result.Hunks) != 1 {
 			t.Fatalf("expected 1 semantic diff hunk on amount, got normalized=%v hunks=%+v", state.comparison.semanticNormalized, state.comparison.result.Hunks)

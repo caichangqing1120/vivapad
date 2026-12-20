@@ -46,6 +46,10 @@ func InstallWithOptions(opts Options) (Result, error) {
 	if err := os.WriteFile(cmdPath, []byte(script), 0644); err != nil {
 		return Result{}, err
 	}
+	// Also emit a POSIX shim for Git Bash / MSYS / WSL-style shells using the same bin dir.
+	if err := os.WriteFile(filepath.Join(dir, "vp"), []byte(posixShimScript(opts.ExecPath)), 0755); err != nil {
+		return Result{}, err
+	}
 
 	res := Result{CommandPath: cmdPath}
 	if pathContainsDir(dir) {

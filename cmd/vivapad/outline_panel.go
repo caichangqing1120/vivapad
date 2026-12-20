@@ -13,7 +13,10 @@ import (
 	"vivapad/internal/outline"
 )
 
-const outlinePanelCommand = "Outline Panel"
+const (
+	outlinePanelCommand     = "Outline Panel"
+	structureOutlineCommand = "Structure Outline"
+)
 
 var (
 	outlineCopySubtreeID  = tree.ID(page, "outline-copy-subtree")
@@ -54,6 +57,27 @@ func (state *model) ensureOutlineFilter() *text.Editor {
 
 func (state *model) toggleOutlinePanel() {
 	state.toggleLeftDock("outline")
+	state.invalidator.Invalidate()
+}
+
+// toggleStructureOutline opens the unified structure outline: structured
+// JSON/XML/YAML/Markdown documents use the outline tree, while code documents
+// fall back to the syntax symbol list. Legacy Function List / Outline Panel
+// command IDs remain valid for direct compatibility jumps.
+func (state *model) toggleStructureOutline(doc *document.Document) {
+	if doc == nil {
+		doc = state.space.Current()
+	}
+	mode := state.languageFor(doc)
+	useOutline := outline.Supports(mode, "")
+	if !useOutline && doc != nil && doc.Editor != nil && doc.LargeFile() == nil && !doc.Lightweight() {
+		useOutline = outline.Supports(mode, state.cachedDocText(doc))
+	}
+	if useOutline {
+		state.toggleLeftDock("outline")
+	} else {
+		state.toggleLeftDock("functions")
+	}
 	state.invalidator.Invalidate()
 }
 

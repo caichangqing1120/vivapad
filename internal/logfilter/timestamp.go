@@ -1,6 +1,7 @@
 package logfilter
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -110,8 +111,7 @@ func FormatDelta(d time.Duration) string {
 	return sign + d.Round(time.Millisecond).String()
 }
 
-// ParseJSONLine extracts structured fields and pretty JSON if line contains a JSON object.
-func ParseJSONLine(line string) ([]JSONField, string, bool) {
+func parseJSONObject(line string) (map[string]any, string, bool) {
 	trimmed := strings.TrimSpace(line)
 	start := strings.IndexByte(trimmed, '{')
 	end := strings.LastIndexByte(trimmed, '}')
@@ -127,6 +127,28 @@ func ParseJSONLine(line string) ([]JSONField, string, bool) {
 	}
 	var trailing any
 	if err := dec.Decode(&trailing); err != io.EOF {
+		return nil, "", false
+	}
+	return obj, candidate, true
+}
+
+// ExtractJSONObject returns the compact JSON object embedded in a log line, if any.
+func ExtractJSONObject(line string) (string, bool) {
+	_, candidate, ok := parseJSONObject(line)
+	if !ok {
+		return "", false
+	}
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, []byte(candidate)); err != nil {
+		return "", false
+	}
+	return buf.String(), true
+}
+
+// ParseJSONLine extracts structured fields and pretty JSON if line contains a JSON object.
+func ParseJSONLine(line string) ([]JSONField, string, bool) {
+	obj, candidate, ok := parseJSONObject(line)
+	if !ok {
 		return nil, "", false
 	}
 	keys := make([]string, 0, len(obj))

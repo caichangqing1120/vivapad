@@ -47,7 +47,7 @@ var paletteCuratedOrder = map[string]int{
 var paletteCommands = [...]struct{ command, english, chinese string }{
 	{"Preferences...", "Preferences", "偏好设置"},
 	{shortcutMapperCommand, "Shortcut Mapper", "快捷键管理"},
-	{styleConfiguratorCommand, "Style Configurator", "配色与样式配置"},
+	{smartRedactCommand, "Edit: Smart Redact Sensitive Data", "编辑：一键脱敏"},
 	{udlManagerCommand, "User Defined Language (UDL) Manager", "用户自定义语言管理"},
 	{batchConvertCommand, "Batch Convert Encoding / Line Endings", "批量转换编码与换行符"},
 	{compareSplitCommand, "Compare with Other View (Active Tabs)", "对比两个视图的活动标签页"},
@@ -86,6 +86,7 @@ var paletteCommands = [...]struct{ command, english, chinese string }{
 	{checkUpdatesCommand, "Check for Updates", "检查更新"},
 	{"Save", "Save", "保存"},
 	{"New", "New Document", "新建文档"},
+	{newFromClipboardCommand, "New from Clipboard (Auto-Parse)", "从剪贴板新建并自动解析"},
 	{"Open...", "Open File", "打开文件"},
 	{"Find...", "Find in Document", "在文档中查找"},
 	{"Go to Line...", "Go to Line", "跳转到行"},
@@ -140,7 +141,6 @@ var paletteCommands = [...]struct{ command, english, chinese string }{
 	{"HTML Unescape", "Encode: HTML Unescape", "编码：HTML 实体反转义"},
 	{"Decode JWT", "Encode: Decode JWT", "编码：解码 JWT"},
 	{"Line Frequency Stats", "Lines: Frequency Statistics", "行操作：统计行频次"},
-	{extractRegexMatchesCommand, "Tools: Extract Regex Matches to Tab", "工具：提取正则匹配到新标签"},
 	{extensionsCommand, "Extensions: Manage Extensions", "扩展：管理外部扩展"},
 	{timestampCommand, "Convert: Unix Timestamp", "转换：Unix 时间戳互转"},
 	{"Generate...", "Hash: Generate Digest (MD5/SHA)", "哈希：生成摘要 (MD5/SHA)"},
@@ -152,6 +152,7 @@ var paletteCommands = [...]struct{ command, english, chinese string }{
 	{addCursorBelowCommand, "Selection: Add Cursor Below", "选择：在下方添加光标"},
 	{addCursorsLineEndsCommand, "Selection: Add Cursors to Line Ends", "选择：在所选行尾添加光标"},
 	{"Duplicate Line", "Edit: Duplicate Line", "编辑：复制当前行"},
+	{copyMarkdownSnippetCommand, "Edit: Copy as Markdown Snippet", "编辑：复制为 Markdown 代码片段"},
 	{"Delete Line", "Edit: Delete Line", "编辑：删除当前行"},
 	{"Column Editor...", "Edit: Column Editor", "编辑：列块编辑器"},
 	{readOnlyCurrentCommand, "Edit: Toggle Read-Only on Current Document", "编辑：切换当前文档只读"},
@@ -165,13 +166,13 @@ var paletteCommands = [...]struct{ command, english, chinese string }{
 	{"Trim Trailing Space", "Blank: Trim Trailing Space", "空白清理：去除行尾空格"},
 	// View, Panels, Encoding & Macro
 	{"Folder as Workspace", "View: Toggle Workspace Panel", "视图：切换工作区面板"},
-	{"Function List", "View: Toggle Function List", "视图：切换函数列表"},
 	{"Document List", "View: Toggle Document List", "视图：切换文档列表"},
-	{outlinePanelCommand, "View: Toggle Outline Panel", "视图：切换结构大纲面板"},
+	{structureOutlineCommand, "View: Toggle Structure Outline", "视图：切换结构大纲"},
 	{archiveExplorerCommand, "View: Toggle Archive Explorer", "视图：切换归档包浏览器"},
 	{markdownPreviewCommand, "View: Toggle Markdown Preview", "视图：切换 Markdown 实时预览"},
 	{markdownPreviewOnlyCommand, "View: Toggle Markdown Preview Only", "视图：切换 Markdown 仅预览"},
 	{"Document Map", "View: Toggle Document Map", "视图：切换文档缩略图"},
+	{logTimelineCommand, "Log: Toggle Log Timeline", "日志：切换日志时间轴"},
 	{projectPanelCommand, "View: Toggle Projects Panel", "视图：切换项目面板"},
 	{"Monitoring (tail -f)", "View: Toggle Tail Monitoring", "视图：切换实时日志跟踪"},
 	{"Toggle Full Screen Mode", "View: Toggle Full Screen", "视图：切换全屏模式"},
@@ -214,6 +215,8 @@ type paletteEntry struct {
 	command, label, alternate, detail, path string
 	doc                                     *document.Document
 	recentEntry                             *recent.Entry
+	draftEntry                              *drafttrash.Entry
+	clipboardEntry                          *clipboardRingEntry
 	symbol                                  *syntax.Symbol
 	line, col                               int
 	goToRaw                                 string
@@ -266,6 +269,9 @@ func (state *model) openCommandPalette(mode string, returnFocus gfx.ID) {
 			continue
 		}
 		if command.command == administratorWindowCommand && runtime.GOOS != "windows" {
+			continue
+		}
+		if command.command == smartRedactCommand && !state.redactionEnabled() {
 			continue
 		}
 		if (command.command == headerLayoutCompactCommand || command.command == headerLayoutMinimalCommand) && state.usesNativeMenuBar() {
@@ -328,6 +334,30 @@ func (state *model) openCommandPalette(mode string, returnFocus gfx.ID) {
 					palette.entries = append(palette.entries, paletteEntry{label: filepath.Base(path), detail: path, path: path})
 				}
 			}
+		}
+		// Lazy-load 7-day Closed Drafts Trash and pinned in-memory clipboard only when
+		// Quick Switcher opens (never during cold startup).
+		for _, entry := range state.ensureDraftTrash().Entries(state.nowTime()) {
+			draftCopy := entry
+			detail := state.tr("Closed draft · ", "草稿箱 · ") + draftCopy.ClosedAt.Local().Format("01-02 15:04")
+			searchContent := draftCopy.Content
+			if runes := []rune(searchContent); len(runes) > 2048 {
+				searchContent = string(runes[:2048])
+			}
+			alternate := draftCopy.OrigName + " " + searchContent
+			palette.entries = append(palette.entries, paletteEntry{label: draftCopy.Title, alternate: alternate, detail: detail, draftEntry: &draftCopy})
+		}
+		for index := range state.clipboardRing {
+			if !state.clipboardRing[index].pinned {
+				continue
+			}
+			clipCopy := state.clipboardRing[index]
+			palette.entries = append(palette.entries, paletteEntry{
+				label:          summarizeClipboardPreview(clipCopy.text),
+				alternate:      clipCopy.text,
+				detail:         state.tr("Pinned clipboard", "置顶剪贴板"),
+				clipboardEntry: &clipCopy,
+			})
 		}
 		if len(state.folderRoots) != 0 {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -754,6 +784,10 @@ func (state *model) executePaletteEntry(entry paletteEntry) gfx.ID {
 			state.space.Select(index)
 			state.activateOpenedDocument(entry.doc)
 		}
+	case entry.draftEntry != nil:
+		state.restoreDraftFromTrashEntry(*entry.draftEntry)
+	case entry.clipboardEntry != nil:
+		state.openClipboardEntryInNewTab(entry.clipboardEntry.text)
 	case entry.recentEntry != nil:
 		if err := foldertree.CheckCanonicalPath(entry.recentEntry.Path); err != nil {
 			state.notice = err.Error()

@@ -11,6 +11,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"vivapad/internal/document"
+	"vivapad/internal/recent"
 )
 
 func (state *model) requestRename() {
@@ -96,6 +97,11 @@ func (state *model) applyRenamePlan(plan *document.RenamePlan, replace bool) {
 	state.recentEntries = entries
 	state.configureCode(doc)
 	state.notice = "Renamed to " + doc.Name
+	if state.recentPath != "" {
+		if err := recent.Remove(state.recentPath, oldPath); err != nil {
+			state.notice = "Recent files not updated: " + err.Error()
+		}
+	}
 	state.stopMonitorAfterPathChange(doc)
 	state.rememberRecent(doc)
 	if replace {

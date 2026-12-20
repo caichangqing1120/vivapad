@@ -51,6 +51,36 @@ func sampleBaseHandle(base *File) (baselineSample, error) {
 // taken when the overlay was created. It opens the path again instead of using
 // the held handle: an in-place external rewrite is visible through both, but a
 // replacement file is only visible through the path.
+// verifyContentSample compares the path's current bounded content sample with
+// a baseline recorded earlier. It is used when the platform change stamp is
+// degraded (for example FAT32/exFAT/SMB without a change time) so an external
+// rewrite that preserves size and timestamps is still rejected.
+func verifyContentSample(path string, baseline baselineSample, baselineErr error) error {
+	if baselineErr != nil {
+		return fmt.Errorf("%w: content sample unavailable: %v", ErrChanged, baselineErr)
+	}
+	current, err := openShared(path)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrChanged, err)
+	}
+	defer current.Close()
+	info, err := current.Stat()
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrChanged, err)
+	}
+	if info.Size() != baseline.size {
+		return ErrChanged
+	}
+	sample, err := sampleReader(current, info.Size())
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrChanged, err)
+	}
+	if sample != baseline {
+		return ErrChanged
+	}
+	return nil
+}
+
 func (o *Overlay) verifyBaseContent() error {
 	o.mu.RLock()
 	defer o.mu.RUnlock()

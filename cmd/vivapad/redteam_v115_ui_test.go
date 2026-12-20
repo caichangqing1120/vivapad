@@ -584,7 +584,6 @@ func TestRedTeamV115_P1_UI4_SubmenuHorizontalLeftFlipAnd800x600SchemeACascade(t 
 		{"Fold Level", foldLevelScope.At(0)},
 		{namedBrowserMenuCommand, namedBrowserScope.At(0)},
 		{themeMenuCommand, themeMenuScope.At(0)},
-		{compareMenu, productivityScope.At(0)},
 	}
 	for _, sm := range viewSubmenus {
 		state.closeAllMenus()

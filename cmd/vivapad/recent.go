@@ -23,12 +23,17 @@ func (state *model) rememberRecent(doc *document.Document) {
 	if doc.SavedEncoding().IsLegacy() {
 		encoding = doc.SavedEncoding()
 	}
-	state.recentEntries = recent.Add(state.recentEntries, recent.Entry{Path: recPath, Encoding: encoding})
-	if state.recentPath != "" {
-		if err := recent.Save(state.recentPath, state.recentEntries); err != nil {
-			state.notice = "Recent files not saved: " + err.Error()
-		}
+	entry := recent.Entry{Path: recPath, Encoding: encoding, UsedAt: time.Now().UTC()}
+	state.recentEntries = recent.Add(state.recentEntries, entry)
+	if state.recentPath == "" {
+		return
 	}
+	merged, err := recent.Record(state.recentPath, entry)
+	if err != nil {
+		state.notice = "Recent files not saved: " + err.Error()
+		return
+	}
+	state.recentEntries = merged
 }
 
 func (state *model) openRecent(index int) {

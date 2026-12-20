@@ -8,14 +8,15 @@ import (
 	"syscall"
 )
 
-func readChangeStamp(_ *os.File, info os.FileInfo) (changeStamp, error) {
+func readChangeStampNative(_ *os.File, info os.FileInfo) (changeStamp, error) {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return changeStamp{}, fmt.Errorf("unsupported stat data for %s", info.Name())
 	}
 	stamp := unixChangeStamp(stat)
-	if stamp == (changeStamp{}) {
+	if stamp.seconds == 0 && stamp.nanoseconds == 0 {
 		return changeStamp{}, fmt.Errorf("change time unavailable for %s", info.Name())
 	}
+	stamp.size = info.Size()
 	return stamp, nil
 }

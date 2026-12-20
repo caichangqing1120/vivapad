@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"strings"
 	"testing"
 )
@@ -14,6 +15,80 @@ func specByKey(t *testing.T, key string) metricSpec {
 	}
 	t.Fatalf("unknown metric spec %q", key)
 	return metricSpec{}
+}
+
+func makeFullCollected(overrides map[string][]float64) map[string][]float64 {
+	out := map[string][]float64{
+		"cold_start_ms":                {25.0, 26.0, 27.0},
+		"key_10mb_p99_ms":              {12.0, 12.5, 13.0},
+		"key_30mb_p99_ms":              {7.0, 7.2, 7.4},
+		"key_eof_cjk_wrap_p99_ms":      {18.0, 19.0, 20.0},
+		"scroll_1m_p95_ms":             {0.2, 0.22, 0.25},
+		"open_1gb_sparse_ms":           {21.0, 22.0, 23.0},
+		"open_multiline_64mb_ms":       {320.0, 330.0, 340.0},
+		"single_long_line_10mb_ms":     {240.0, 250.0, 260.0},
+		"search_literal_ms":            {180.0, 190.0, 200.0},
+		"idle_rss_mb":                  {26.0, 26.5, 27.0},
+		"key_eof_cjk_wrap_rss_mb":      {110.0, 112.0, 115.0},
+		"open_multiline_64mb_rss_mb":   {80.0, 82.0, 85.0},
+		"single_long_line_10mb_rss_mb": {120.0, 122.0, 125.0},
+		"peak_rss_mb":                  {180.0, 185.0, 190.0},
+		"recovery_flush_ms":            {2.2, 2.3, 2.5},
+	}
+	for k, v := range overrides {
+		if v == nil {
+			delete(out, k)
+		} else {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func TestMetricOrder_RequiredInventoryAndUniqueness(t *testing.T) {
+	requiredKeys := []string{
+		// Legacy Quality Bar keys (must remain compatible)
+		"cold_start_ms",
+		"key_10mb_p99_ms",
+		"key_30mb_p99_ms",
+		"scroll_1m_p95_ms",
+		"open_1gb_sparse_ms",
+		"search_literal_ms",
+		"idle_rss_mb",
+		"recovery_flush_ms",
+		// New real user-feel and isolated RSS keys
+		"key_eof_cjk_wrap_p99_ms",
+		"open_multiline_64mb_ms",
+		"single_long_line_10mb_ms",
+		"key_eof_cjk_wrap_rss_mb",
+		"open_multiline_64mb_rss_mb",
+		"single_long_line_10mb_rss_mb",
+		"peak_rss_mb",
+	}
+	seen := make(map[string]bool, len(metricOrder))
+	for _, spec := range metricOrder {
+		if spec.key == "" {
+			t.Fatal("metricOrder contains empty key")
+		}
+		if seen[spec.key] {
+			t.Fatalf("duplicate metric key %q in metricOrder", spec.key)
+		}
+		seen[spec.key] = true
+		if spec.unit != "ms" && spec.unit != "MB" {
+			t.Fatalf("metric %q has unexpected unit %q", spec.key, spec.unit)
+		}
+		if spec.target <= 0 {
+			t.Fatalf("metric %q has non-positive target %v", spec.key, spec.target)
+		}
+		if spec.minAbs <= 0 {
+			t.Fatalf("metric %q has non-positive minAbs %v", spec.key, spec.minAbs)
+		}
+	}
+	for _, key := range requiredKeys {
+		if !seen[key] {
+			t.Fatalf("required metric %q missing from metricOrder", key)
+		}
+	}
 }
 
 func TestEvaluateMetric_ShortLatencyJitterAbsorbed(t *testing.T) {
@@ -108,6 +183,128 @@ func TestEvaluateMetric_StandardMetricsAndSpeedup(t *testing.T) {
 	}
 }
 
+func TestEvaluateMetric_NewUserFeelAndIsolatedRSSMetrics(t *testing.T) {
+	// CJK wrap EOF p99 regression.
+	cjkSpec := specByKey(t, "key_eof_cjk_wrap_p99_ms")
+	cjkReg := evaluateMetric(cjkSpec, Metric{Unit: "ms", Median: 20.0, Target: cjkSpec.target}, Metric{Unit: "ms", Median: 26.0, Target: cjkSpec.target}, 0.15)
+	if !cjkReg.Regressed || cjkReg.Status != StatusFailRegression {
+		t.Fatalf("key_eof_cjk_wrap_p99_ms 20->26ms: status=%q regressed=%v, want FAIL (regression)", cjkReg.Status, cjkReg.Regressed)
+	}
+
+	// 64MB real multiline open speedup.
+	multiSpec := specByKey(t, "open_multiline_64mb_ms")
+	multiFast := evaluateMetric(multiSpec, Metric{Unit: "ms", Median: 400.0, Target: multiSpec.target}, Metric{Unit: "ms", Median: 280.0, Target: multiSpec.target}, 0.15)
+	if multiFast.Regressed || multiFast.Status != StatusFaster {
+		t.Fatalf("open_multiline_64mb_ms 400->280ms: status=%q regressed=%v, want FASTER", multiFast.Status, multiFast.Regressed)
+	}
+
+	// 10MB single-line JSON budget breach.
+	singleSpec := specByKey(t, "single_long_line_10mb_ms")
+	singleBudget := evaluateMetric(singleSpec, Metric{Unit: "ms", Median: 900.0, Target: singleSpec.target}, Metric{Unit: "ms", Median: singleSpec.target + 50, Target: singleSpec.target}, 0.15)
+	if !singleBudget.Regressed || singleBudget.Status != StatusFailBudget {
+		t.Fatalf("single_long_line_10mb_ms budget breach: status=%q regressed=%v, want FAIL (budget)", singleBudget.Status, singleBudget.Regressed)
+	}
+
+	// Isolated peak RSS regression.
+	rssSpec := specByKey(t, "peak_rss_mb")
+	rssReg := evaluateMetric(rssSpec, Metric{Unit: "MB", Median: 180.0, Target: rssSpec.target}, Metric{Unit: "MB", Median: 220.0, Target: rssSpec.target}, 0.15)
+	if !rssReg.Regressed || rssReg.Status != StatusFailRegression {
+		t.Fatalf("peak_rss_mb 180->220 MB: status=%q regressed=%v, want FAIL (regression)", rssReg.Status, rssReg.Regressed)
+	}
+}
+
+func TestFormatComparison_MissingRequiredMetricsMustFail(t *testing.T) {
+	t.Run("missing in base", func(t *testing.T) {
+		base := buildReport("quick", 3, 1, true, makeFullCollected(map[string][]float64{
+			"key_eof_cjk_wrap_p99_ms": nil,
+		}))
+		head := buildReport("quick", 3, 1, true, makeFullCollected(nil))
+
+		table, regressed := formatComparison(base, head, 0.15)
+		if !regressed {
+			t.Fatalf("expected missing metric in base to FAIL comparison, got regressed=false:\n%s", table)
+		}
+		if !strings.Contains(table, "FAIL (missing): missing in base") {
+			t.Fatalf("expected FAIL (missing): missing in base in table:\n%s", table)
+		}
+		if !strings.Contains(table, "key_eof_cjk_wrap_p99_ms (missing in base)") {
+			t.Fatalf("expected missing metric key error summary in table:\n%s", table)
+		}
+	})
+
+	t.Run("missing in head", func(t *testing.T) {
+		base := buildReport("quick", 3, 1, true, makeFullCollected(nil))
+		head := buildReport("quick", 3, 1, true, makeFullCollected(map[string][]float64{
+			"open_multiline_64mb_ms":   nil,
+			"single_long_line_10mb_ms": nil,
+		}))
+
+		table, regressed := formatComparison(base, head, 0.15)
+		if !regressed {
+			t.Fatalf("expected missing metric in head to FAIL comparison, got regressed=false:\n%s", table)
+		}
+		if !strings.Contains(table, "FAIL (missing): missing in head") {
+			t.Fatalf("expected FAIL (missing): missing in head in table:\n%s", table)
+		}
+		if !strings.Contains(table, "open_multiline_64mb_ms (missing in head)") || !strings.Contains(table, "single_long_line_10mb_ms (missing in head)") {
+			t.Fatalf("expected both missing keys listed in error summary:\n%s", table)
+		}
+	})
+
+	t.Run("missing in both / empty reports never silently pass", func(t *testing.T) {
+		base := Report{Mode: "quick", Metrics: map[string]Metric{}}
+		head := Report{Mode: "quick", Metrics: map[string]Metric{}}
+
+		table, regressed := formatComparison(base, head, 0.15)
+		if !regressed {
+			t.Fatalf("expected empty reports comparison to FAIL, got regressed=false:\n%s", table)
+		}
+		if !strings.Contains(table, "FAIL (missing): missing in base & head") {
+			t.Fatalf("expected FAIL (missing): missing in base & head in table:\n%s", table)
+		}
+		missing := findMissingMetrics(base, head)
+		if len(missing) != len(metricOrder) {
+			t.Fatalf("findMissingMetrics count = %d, want %d", len(missing), len(metricOrder))
+		}
+	})
+
+	t.Run("invalid NaN or negative median fails explicitly", func(t *testing.T) {
+		base := buildReport("quick", 3, 1, true, makeFullCollected(nil))
+		head := buildReport("quick", 3, 1, true, makeFullCollected(nil))
+		bad := head.Metrics["peak_rss_mb"]
+		bad.Median = math.NaN()
+		head.Metrics["peak_rss_mb"] = bad
+
+		table, regressed := formatComparison(base, head, 0.15)
+		if !regressed {
+			t.Fatalf("expected NaN metric median to FAIL comparison, got regressed=false:\n%s", table)
+		}
+		if !strings.Contains(table, "peak_rss_mb (missing in head)") {
+			t.Fatalf("expected invalid peak_rss_mb to be reported in error summary:\n%s", table)
+		}
+	})
+}
+
+func TestValidateSample(t *testing.T) {
+	full := make(map[string]float64, len(metricOrder))
+	for _, spec := range metricOrder {
+		full[spec.key] = 10.0
+	}
+	if err := validateSample(full); err != nil {
+		t.Fatalf("validateSample failed on complete sample: %v", err)
+	}
+
+	delete(full, "single_long_line_10mb_ms")
+	if err := validateSample(full); err == nil || !strings.Contains(err.Error(), "single_long_line_10mb_ms") {
+		t.Fatalf("validateSample missing key error = %v, want error naming single_long_line_10mb_ms", err)
+	}
+
+	full["single_long_line_10mb_ms"] = -1.0
+	if err := validateSample(full); err == nil || !strings.Contains(err.Error(), "invalid metric value") {
+		t.Fatalf("validateSample negative value error = %v, want invalid metric value error", err)
+	}
+}
+
 func TestMergeReports(t *testing.T) {
 	r1 := buildReport("quick", 1, 1, true, map[string][]float64{
 		"cold_start_ms":     {24.0},
@@ -147,18 +344,20 @@ func TestMergeReports(t *testing.T) {
 }
 
 func TestFormatReports_QuickModeDeclaresFixtureScale(t *testing.T) {
-	base := buildReport("quick", 3, 1, true, map[string][]float64{
+	base := buildReport("quick", 3, 1, true, makeFullCollected(map[string][]float64{
 		"key_10mb_p99_ms":   {12.0, 12.5, 13.0},
 		"recovery_flush_ms": {2.2, 2.3, 2.5},
-	})
-	head := buildReport("quick", 3, 1, true, map[string][]float64{
+	}))
+	head := buildReport("quick", 3, 1, true, makeFullCollected(map[string][]float64{
 		"key_10mb_p99_ms":   {12.1, 12.6, 13.1},
 		"recovery_flush_ms": {8.0, 8.5, 9.0},
-	})
+	}))
 
 	reportTable := formatReportTable(head)
-	if !strings.Contains(reportTable, "2 MB Go") || !strings.Contains(reportTable, "120k-line log") {
-		t.Fatalf("quick report table should declare scaled fixture sizes:\n%s", reportTable)
+	for _, needle := range []string{"2 MB Go", "120k-line log", "10 MB CJK + Word Wrap / 8 cycles", "64 MB real", "10 MB / 16 scrolls", "isolated"} {
+		if !strings.Contains(reportTable, needle) {
+			t.Fatalf("quick report table missing %q:\n%s", needle, reportTable)
+		}
 	}
 
 	compTable, regressed := formatComparison(base, head, 0.15)

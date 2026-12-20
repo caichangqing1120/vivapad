@@ -30,6 +30,19 @@ func TestExtractTimestampAndDelta(t *testing.T) {
 	}
 }
 
+func TestExtractJSONObject(t *testing.T) {
+	got, ok := ExtractJSONObject(`2026-12-05 INFO {"b":2, "a":"x y"}`)
+	if !ok || got != `{"b":2,"a":"x y"}` {
+		t.Fatalf("ExtractJSONObject = (%q, %t)", got, ok)
+	}
+	if _, ok := ExtractJSONObject("2026-12-05 ERROR plain text"); ok {
+		t.Fatal("plain line reported a JSON object")
+	}
+	if _, ok := ExtractJSONObject(`prefix {"a":1} trailing {"b":2}`); ok {
+		t.Fatal("multiple/invalid JSON fragments reported as one object")
+	}
+}
+
 func TestParseJSONLine(t *testing.T) {
 	line := `2026-12-05 INFO {"level":"error","traceId":"tr-99","latencyMs":42}`
 	fields, pretty, ok := ParseJSONLine(line)

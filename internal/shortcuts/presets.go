@@ -48,6 +48,7 @@ func Presets() []Preset {
 				QuickSwitcher:      {Primary, "P"},
 				"Word Wrap":        {Alt, "Z"},
 				"Split View":       {Primary, `\`},
+				"Text Pipeline...": {Primary | Shift, `\`},
 			},
 		},
 		{

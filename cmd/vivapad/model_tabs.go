@@ -23,7 +23,9 @@ func (state *model) closeTab(index int) {
 	}
 	forceClose := state.isLiveStreamDoc(closed) && state.isReadOnly(closed)
 	if err := state.space.Close(index, forceClose); errors.Is(err, workspace.ErrDirty) {
-		state.pendingClose = index
+		if !state.autoArchiveDraftClose(index) {
+			state.pendingClose = index
+		}
 	} else if err != nil {
 		state.notice = err.Error()
 	} else if len(state.space.Documents) == 1 && state.space.Documents[0] == closed {
@@ -36,6 +38,9 @@ func (state *model) closeTab(index int) {
 }
 
 func (state *model) releaseDocument(doc *document.Document) {
+	if job := state.csvStats; job != nil && job.source.doc == doc {
+		state.cancelCSVStats()
+	}
 	if job := state.openSearch; job != nil {
 		for _, source := range job.sources {
 			if source.snapshot.doc == doc {
@@ -104,6 +109,9 @@ func (state *model) releaseDocument(doc *document.Document) {
 	state.releaseDocumentComposition(doc)
 	state.stopMonitor(doc)
 	delete(state.monitors, doc)
+	// Closing a tab is an explicit discard or a completed save; its lightweight
+	// checkpoint must not resurrect the content on the next launch.
+	state.removeLightRecovery(doc, true)
 	delete(state.autoSave.revisions, doc)
 	delete(state.autoSave.lastEditAt, doc)
 	if state.largeSearch != nil && state.largeSearch.doc == doc {
@@ -169,8 +177,8 @@ func (state *model) releaseDocument(doc *document.Document) {
 			delete(state.liveStreams, id)
 		}
 	}
-	if state.wb != nil && doc.Path == "" && doc.Name != "" {
-		state.wb.ClearDocumentDecorations(doc.Name)
+	if state.wb != nil {
+		state.wb.ClearDocumentDecorations(documentDecorationKey(doc))
 	}
 	if state.noChangeNoticeDoc == doc {
 		state.retireNoChangeNotice("")
@@ -282,6 +290,7 @@ func (state *model) releaseDocument(doc *document.Document) {
 			}
 		}
 	}
+	state.fireLaunchWaitersForDoc(doc)
 }
 
 func (state *model) clearCloseSnapshot() {

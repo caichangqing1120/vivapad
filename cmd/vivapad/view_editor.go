@@ -264,7 +264,7 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 			async = syntax.NewAsyncLineHighlighter(snapshot.Language, &state.syntax, state.invalidator.Invalidate)
 			state.asyncHighlighters[doc] = async
 		}
-		async.Update(snapshot.Language, doc.Editor.TrackEdits(), value)
+		async.UpdateWithEditor(snapshot.Language, doc.Editor, value)
 		snapshot.Highlight = nil
 		snapshot.HighlightLine = async.HighlightLine
 	} else {
@@ -359,11 +359,7 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 		snapshot.GutterMarkers = append(snapshot.GutterMarkers, components.CodeEditorGutterMarker{Line: line, Color: palette.bookmark})
 	}
 	if state.wb != nil {
-		decKey := doc.Path
-		if decKey == "" {
-			decKey = doc.Name
-		}
-		for _, dec := range state.wb.Decorations(decKey) {
+		for _, dec := range state.wb.Decorations(documentDecorationKey(doc)) {
 			if dec.Line <= 0 {
 				continue
 			}

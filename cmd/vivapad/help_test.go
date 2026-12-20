@@ -2,10 +2,15 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/vivaui/viva/gfx"
 	"vivapad/internal/macro"
@@ -151,7 +156,7 @@ func TestHelpLinksReportBrowserFailure(t *testing.T) {
 }
 
 func TestEditMenuOpensColumnModeHelpWithoutChangingTheDocument(t *testing.T) {
-	const target = "https://github.com/caichangqing1120/vivapad/blob/main/README.md#column-selection"
+	const target = "https://github.com/caichangqing1120/vivapad/blob/main/README.md#3-smooth-migration--sharing"
 	for _, layout := range []struct {
 		name          string
 		width, height int
@@ -209,8 +214,8 @@ func TestHelpOpensPublishedInstructions(t *testing.T) {
 			}
 			previousURL, previouslyOpened := "", false
 			for _, item := range []struct{ label, target string }{
-				{"User Guide", "https://github.com/caichangqing1120/vivapad/blob/main/README.md#current-behavior"},
-				{"Command Line Arguments...", "https://github.com/caichangqing1120/vivapad/blob/main/README.md#command-line-arguments"},
+				{"User Guide", "https://github.com/caichangqing1120/vivapad/blob/main/README.md#what-it-is-built-for"},
+				{"Command Line Arguments...", "https://github.com/caichangqing1120/vivapad/blob/main/README.md#cli-vp"},
 			} {
 				index := slices.Index(menuCommands[12], item.label)
 				if index < 0 {
@@ -239,4 +244,135 @@ func TestHelpOpensPublishedInstructions(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHelpLinksResolveToRealReadmeAnchors(t *testing.T) {
+	const blobPrefix = projectPageURL + "/blob/main/"
+	repoRoot := filepath.Join("..", "..")
+	anchorsByFile := make(map[string]map[string]bool)
+
+	loadAnchors := func(relPath string) map[string]bool {
+		t.Helper()
+		if cached, ok := anchorsByFile[relPath]; ok {
+			return cached
+		}
+		data, err := os.ReadFile(filepath.Join(repoRoot, filepath.FromSlash(relPath)))
+		if err != nil {
+			t.Fatalf("read %s: %v", relPath, err)
+		}
+		anchors := markdownHeadingAnchors(string(data))
+		anchorsByFile[relPath] = anchors
+		return anchors
+	}
+
+	for _, link := range []struct{ name, url string }{
+		{"userGuideURL", userGuideURL},
+		{"commandLineHelpURL", commandLineHelpURL},
+		{"columnModeHelpURL", columnModeHelpURL},
+	} {
+		rest, ok := strings.CutPrefix(link.url, blobPrefix)
+		if !ok {
+			t.Fatalf("%s = %q does not target %s", link.name, link.url, blobPrefix)
+		}
+		relPath, anchor, hasAnchor := strings.Cut(rest, "#")
+		if relPath == "" || !hasAnchor || anchor == "" {
+			t.Fatalf("%s = %q must include a file path and non-empty #anchor", link.name, link.url)
+		}
+		anchors := loadAnchors(relPath)
+		if !anchors[anchor] {
+			t.Fatalf("%s anchor #%s does not exist in %s (found: %v)", link.name, anchor, relPath, sortedKeys(anchors))
+		}
+	}
+
+	// Verify both English and Chinese README self-anchors stay aligned with the same GitHub slug rules.
+	for _, check := range []struct {
+		file   string
+		anchor string
+	}{
+		{"README.md", "installation"},
+		{"README.md", "what-it-is-built-for"},
+		{"README.md", "cli-vp"},
+		{"README.zh-CN.md", "安装"},
+		{"README.zh-CN.md", "核心场景"},
+		{"README.zh-CN.md", "vp-命令行"},
+	} {
+		anchors := loadAnchors(check.file)
+		if !anchors[check.anchor] {
+			t.Fatalf("expected anchor #%s in %s (found: %v)", check.anchor, check.file, sortedKeys(anchors))
+		}
+	}
+}
+
+var (
+	mdHeadingRe    = regexp.MustCompile(`^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$`)
+	mdInlineLinkRe = regexp.MustCompile(`\[([^\]]+)\]\([^)]+\)`)
+)
+
+func markdownHeadingAnchors(content string) map[string]bool {
+	anchors := make(map[string]bool)
+	counts := make(map[string]int)
+	var fenceChar byte
+	var fenceLen int
+
+	for _, rawLine := range strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimLeft(rawLine, " ")
+		if len(trimmed) >= 3 && (trimmed[0] == '`' || trimmed[0] == '~') {
+			ch := trimmed[0]
+			n := 0
+			for n < len(trimmed) && trimmed[n] == ch {
+				n++
+			}
+			if fenceChar == 0 {
+				fenceChar, fenceLen = ch, n
+				continue
+			}
+			if ch == fenceChar && n >= fenceLen && strings.TrimSpace(trimmed[n:]) == "" {
+				fenceChar, fenceLen = 0, 0
+				continue
+			}
+		}
+		if fenceChar != 0 {
+			continue
+		}
+		match := mdHeadingRe.FindStringSubmatch(rawLine)
+		if match == nil {
+			continue
+		}
+		base := githubHeadingSlug(match[1])
+		if base == "" {
+			continue
+		}
+		slug := base
+		if n := counts[base]; n > 0 {
+			slug = base + "-" + strconv.Itoa(n)
+		}
+		counts[base]++
+		anchors[slug] = true
+	}
+	return anchors
+}
+
+func githubHeadingSlug(heading string) string {
+	text := mdInlineLinkRe.ReplaceAllString(heading, "$1")
+	text = strings.ReplaceAll(text, "`", "")
+	text = strings.ToLower(strings.TrimSpace(text))
+	var b strings.Builder
+	for _, r := range text {
+		switch {
+		case unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r) || r == '-' || r == '_':
+			b.WriteRune(r)
+		case r == ' ':
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
+}
+
+func sortedKeys(m map[string]bool) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
 }

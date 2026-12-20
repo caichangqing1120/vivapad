@@ -444,6 +444,13 @@ func TestV20FourStepP0ToP3HeadlessE2E(t *testing.T) {
 		csvDoc.Editor.Insert("id,region,amount\n1,us-east,12.5\n2,eu-west,40.0\n3,us-east,\n4,ap-south,89.9\n")
 		state.showInActivePane(csvDoc)
 		state.command(csvStreamStatsCommand)
+		// Streaming stats run on a cancellable worker; drain the pending job
+		// before asserting the report tab.
+		statsDeadline := time.Now().Add(3 * time.Second)
+		for state.csvStats != nil && time.Now().Before(statsDeadline) {
+			state.handleWake()
+			time.Sleep(time.Millisecond)
+		}
 		if !strings.Contains(state.space.Current().Editor.String(), "HLL") {
 			t.Fatalf("expected HLL stats markdown tab, got %q", state.space.Current().Editor.String())
 		}
@@ -600,7 +607,7 @@ func TestV20FourStepP0ToP3HeadlessE2E(t *testing.T) {
 			"}",
 		}, "\n") + "\n")
 		state.languages[decDoc] = ".go"
-		state.ensureWorkbench().SetDecorations(decDoc.Name, "ext:log-error-summary", []workbench.LineDecoration{
+		state.ensureWorkbench().SetDecorations(documentDecorationKey(decDoc), "ext:log-error-summary", []workbench.LineDecoration{
 			{Line: 4, Badge: "HOT", Color: "#ef4444", Hover: "p99 > 250ms"},
 			{Line: 9, Badge: "OK", Color: "#22c55e", Hover: "healthy"},
 		})

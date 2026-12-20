@@ -80,7 +80,7 @@ func (state *model) commandCancelsIME(dispatchCmd string, spec workbench.Command
 	if hasSpec {
 		return spec.Flags.Has(workbench.CancelsIME)
 	}
-	checksComposition := dispatchCmd == "Replace All in Open Documents" ||
+	checksComposition := dispatchCmd == copyRedactedCommand || dispatchCmd == "Replace All in Open Documents" ||
 		dispatchCmd == "Next Search Result" || dispatchCmd == "Previous Search Result" ||
 		isCompletionCommand(dispatchCmd) || dispatchCmd == "Auto-Completion" ||
 		dispatchCmd == webSearchCommand || isCalltipCommand(dispatchCmd) ||
@@ -93,7 +93,17 @@ func (state *model) commandMacroSafe(dispatchCmd string, spec workbench.CommandS
 	if hasSpec {
 		return spec.Flags.Has(workbench.MacroSafe)
 	}
-	return dispatchCmd == columnModeHelpCommand || macroMenuSupported(dispatchCmd) || isCalltipCommand(dispatchCmd)
+	return dispatchCmd == columnModeHelpCommand || dispatchCmd == copyRedactedCommand || macroMenuSupported(dispatchCmd) || isCalltipCommand(dispatchCmd)
+}
+
+// These concrete handlers only change view settings or selection. Keep this
+// allowlist independent of registry flags: unreviewed commands retain snapshots.
+func commandLeavesTextUnchanged(command string) bool {
+	switch command {
+	case "Document Map", "Select All", "Word Wrap", "Show Line Numbers", "Zoom In", "Zoom Out", "Restore Default Zoom":
+		return true
+	}
+	return false
 }
 
 func (state *model) command(command string) {
@@ -165,7 +175,18 @@ func (state *model) command(command string) {
 	if trackActiveSource {
 		state.bookmarkLines(doc)
 	}
-	before := doc.Editor.String()
+	// Stale selection anchors still need to catch up with earlier native edits.
+	needsSnapshot := !commandLeavesTextUnchanged(dispatchCmd)
+	for _, anchor := range state.selectAnchors {
+		if anchor.doc == doc {
+			needsSnapshot = true
+			break
+		}
+	}
+	var before string
+	if needsSnapshot {
+		before = doc.Editor.String()
+	}
 	editStart := doc.Editor.Selection().Start
 	defer func() {
 		if state.menuOpen < 0 {
@@ -174,7 +195,9 @@ func (state *model) command(command string) {
 		notice := state.notice
 		if trackActiveSource {
 			state.bookmarkLines(doc)
-			state.relocateSelectAnchors(doc, before, doc.Editor.String(), editStart)
+			if needsSnapshot {
+				state.relocateSelectAnchors(doc, before, doc.Editor.String(), editStart)
+			}
 		}
 		if historyNotice || tool.transform != nil || dispatchCmd == formatDocumentCommand {
 			// Bookmark synchronisation has its own warnings; a change-history command
@@ -373,6 +396,8 @@ func (state *model) command(command string) {
 		state.toggleLeftDock("documents")
 	case "Switch to Document List":
 		state.setLeftDockVisible("documents", true)
+	case structureOutlineCommand:
+		state.toggleStructureOutline(doc)
 	case outlinePanelCommand:
 		state.toggleOutlinePanel()
 	case archiveExplorerCommand:

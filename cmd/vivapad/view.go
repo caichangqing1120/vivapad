@@ -225,6 +225,7 @@ func (state *model) menuBarHeight() float32 {
 
 func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 	state.paintFrame++
+	state.pruneBackgroundDocCaches()
 	state.syncWinAppMenuState()
 	palette := state.palette()
 	if job := state.largeEnd; job != nil && (state.space.Current() != job.doc || state.activePane != job.pane) {
@@ -392,7 +393,7 @@ func (state *model) paint(canvas *gfx.Canvas, size gfx.Size) {
 		}
 		canvas.HitWithOptions(leftDockSplitterID, dockSplitter, "Resize workspace panel", gfx.HitOptions{Role: gfx.RoleSlider, Cursor: gfx.PointerCursorResizeHorizontal, SkipFocus: true})
 	}
-	if !state.distractionFree && state.documentMapVisible {
+	if !state.distractionFree && (state.documentMapVisible || state.logTimelineVisible) {
 		state.paintDocumentMap(canvas, gfx.Rect{X: size.Width - mapWidth, Y: editorBounds.Y, Width: mapWidth, Height: editorBounds.Height}, editorBounds.Height)
 	}
 	if state.searchOpen {

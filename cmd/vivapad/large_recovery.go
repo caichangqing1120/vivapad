@@ -27,10 +27,10 @@ var (
 )
 
 func (state *model) largeRecoveryDir() string {
-	if state.sessionPath == "" {
+	if state == nil {
 		return ""
 	}
-	return filepath.Join(filepath.Dir(state.sessionPath), "large-recovery")
+	return state.storageLayout().LargeRecoveryDir()
 }
 
 func (state *model) bindOverlayJournal(doc *document.Document, o *largefile.ObservedOverlay, w *overlaylog.Writer) {

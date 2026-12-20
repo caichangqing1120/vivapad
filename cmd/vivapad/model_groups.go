@@ -7,6 +7,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"sync/atomic"
+	"time"
 	"vivapad/internal/document"
 	"vivapad/internal/drafttrash"
 	"vivapad/internal/foldertree"
@@ -22,6 +23,7 @@ import (
 	"vivapad/internal/recovery"
 	"vivapad/internal/runcommand"
 	"vivapad/internal/searchfiles"
+	"vivapad/internal/sharepack"
 	"vivapad/internal/shortcuts"
 	"vivapad/internal/singleinstance"
 	"vivapad/internal/syntax"
@@ -126,6 +128,7 @@ type modelSearchReplaceState struct {
 	outlineFilter                 *text.Editor
 	outlineFilterFocus            bool
 	pipelineUI                    *pipelineUIState
+	pipelineHistory               []string
 	replaceExcluded               map[string]bool
 	liveSearchDoc                 *document.Document
 	liveSearchMark                text.Span
@@ -271,42 +274,52 @@ type modelMenuOverlayState struct {
 // Migration note: macro-safe command eligibility is transitioning to declarative
 // workbench.MacroSafe flags queried in model_commands.go.
 type modelMacroRunState struct {
-	shortcuts          *shortcuts.Registry
-	mapper             *shortcutMapper
-	prefMapper         *shortcutMapper
-	savedMacroOffset   int
-	savedMacroVisible  int
-	macroPath          string
-	macroLast          []macro.Step
-	namedMacroPath     string
-	namedMacros        []macro.Named
-	macroSaveOpen      bool
-	macroRunOpen       bool
-	macroSourceOpen    bool
-	macroDialogFocus   bool
-	macroDialogError   string
-	macroName          *text.Editor
-	macroCount         *text.Editor
-	macroRunIndex      int
-	macroUntilEOF      bool
-	macroSourceOffset  int
-	macroSourceVisible int
-	macroSteps         []macro.Step
-	macroRecording     bool
-	macroSource        *document.Document
-	macroTextBytes     int
-	runPath            string
-	namedRuns          []runcommand.Named
-	runLast            string
-	runDialogOpen      bool
-	runSaveMode        bool
-	runVariablesOpen   bool
-	runDialogFocus     bool
-	runDialogError     string
-	runInput           *text.Editor
-	runName            *text.Editor
-	globalHotkeyHandle globalhotkey.Handle
-	launchServer       *singleinstance.Server
+	shortcuts             *shortcuts.Registry
+	mapper                *shortcutMapper
+	prefMapper            *shortcutMapper
+	savedMacroOffset      int
+	savedMacroVisible     int
+	macroPath             string
+	macroLast             []macro.Step
+	namedMacroPath        string
+	namedMacros           []macro.Named
+	macroSaveOpen         bool
+	macroRunOpen          bool
+	macroSourceOpen       bool
+	macroDialogFocus      bool
+	macroDialogError      string
+	macroName             *text.Editor
+	macroCount            *text.Editor
+	macroRunIndex         int
+	macroUntilEOF         bool
+	macroSourceOffset     int
+	macroSourceVisible    int
+	macroSteps            []macro.Step
+	macroRecording        bool
+	macroSource           *document.Document
+	macroTextBytes        int
+	runPath               string
+	namedRuns             []runcommand.Named
+	runLast               string
+	runDialogOpen         bool
+	runSaveMode           bool
+	runVariablesOpen      bool
+	runDialogFocus        bool
+	runDialogError        string
+	runInput              *text.Editor
+	runName               *text.Editor
+	globalHotkeyHandle    globalhotkey.Handle
+	hotkeyErr             error
+	hotkeyAttempted       bool
+	hotkeyRegister        func(string, func()) (globalhotkey.Handle, error)
+	globalHotkeyEnabled   bool
+	globalHotkeyShortcut  string
+	globalHotkeyDraft     *text.Editor
+	globalHotkeyStatus    string
+	globalHotkeyAction    func()
+	launchServer          *singleinstance.Server
+	launchWaiters         []*launchWaiter
+	waitCloseWindowOnDone bool
 }
 
 // modelTabDockState belongs to the Tab Bar, Split Pane, Side/Bottom Docks &
@@ -389,6 +402,8 @@ type modelTabDockState struct {
 	folderOps                  folderWorkspaceOps
 	folderFocusPath            string
 	folderWatchRefreshPending  bool
+	folderWatchDirty           bool
+	folderWatchDeadline        time.Time
 	folderWatcher              *foldertree.Watcher
 	folderWatchUnavailable     bool
 	selectionDragPane          int
@@ -429,6 +444,7 @@ type modelDialogUIState struct {
 	commandPalette             *commandPalette
 	paletteMRU                 []string
 	toast                      toastState
+	toastAction                func()
 	summaryOpen                bool
 	helpMode                   uint8
 	helpDetails                buildDetails
@@ -498,6 +514,10 @@ type modelDialogUIState struct {
 	autoUpdate                 bool
 	resetPreferencesPending    bool
 	preferencesNotice          string
+	redaction                  preferences.RedactionConfig
+	prefStyleFields            [7]*text.Editor
+	prefStyleTheme             preferences.Theme
+	prefStyleLoaded            bool
 	updates                    updateUI
 	printFields                [6]*text.Editor
 	printFieldSelected         int
@@ -549,6 +569,7 @@ type modelSessionSyncState struct {
 	closedPath                  string
 	stopAppearanceWatch         func()
 	restoreUnsavedChanges       bool
+	closeUnsavedDraftToTrash    bool
 	autoSave                    autoSaveState
 	gitStatus                   gitStatusState
 	saveSessionIncludeWorkspace bool
@@ -557,9 +578,22 @@ type modelSessionSyncState struct {
 	authorizeSave               func(string, []byte, []byte) error
 	launchAdministrator         func(string) error
 	sessionPath                 string
+	storage                     sharepack.Paths
+	localStatePath              string
+	preferencesBase             preferences.State
 	removeRecovery              func(string) error
 	recoveryPath                string
 	recoveryWriter              *recovery.Writer
+	// Lightweight (16-64 MiB) documents use a separate append-only checkpoint
+	// journal; see light_recovery.go.
+	lightRecovery map[*document.Document]*lightRecoveryEntry
+	// lightRecoveryWakeAt is the deadline of the pending debounce/max-interval
+	// wake that drives the next lightweight checkpoint.
+	lightRecoveryWakeAt time.Time
+	// windowRecoveryRoot is this window's private recovery directory. The main
+	// window uses the session directory; an independent window uses
+	// <session dir>/window-recovery/<id> and never touches the main records.
+	windowRecoveryRoot string
 }
 
 // workbenchHostMeta holds command-dispatch and context bookkeeping owned
@@ -692,15 +726,15 @@ type modelEditorAuxState struct {
 	recoveredDocCount       int
 	asyncFoldCache          map[*document.Document]*asyncFoldEntry
 	workbenchHostState
-	editorLineHeight float32
-	logTimelineMode  bool
-	savedLogRuleSets []logfilter.RuleSet
-	logMergeUI       *logMergeDialogState
-	mergedTempFiles  []string
-	liveStreams      map[string]*document.Document
-	streamDocs       map[*document.Document]bool
-	csvStatsPending  chan string
-	csvStatsTitle    string
-	sharePackUI      sharePackDialogState
-	paintFrame       uint64
+	editorLineHeight   float32
+	logTimelineMode    bool
+	logTimelineVisible bool
+	savedLogRuleSets   []logfilter.RuleSet
+	logMergeUI         *logMergeDialogState
+	mergedTempFiles    []string
+	liveStreams        map[string]*document.Document
+	streamDocs         map[*document.Document]bool
+	csvStats           *csvStatsJob
+	sharePackUI        sharePackDialogState
+	paintFrame         uint64
 }

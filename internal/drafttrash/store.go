@@ -3,7 +3,9 @@ package drafttrash
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -20,6 +22,8 @@ const (
 	Retention         = 7 * 24 * time.Hour
 	maxStoreFileBytes = 12 * 1024 * 1024
 	maxTitleRunes     = 24
+	storeVersion      = 2
+	maxTombstones     = 512
 )
 
 type Entry struct {
@@ -34,13 +38,27 @@ type Entry struct {
 	ClosedAt  time.Time `json:"closedAt"`
 }
 
+// Tombstone records that an entry was deleted or restored so a stale window
+// cannot write that entry back into the store.
+type Tombstone struct {
+	ID   string    `json:"id"`
+	Kind string    `json:"kind,omitempty"`
+	At   time.Time `json:"at,omitempty"`
+}
+
 type diskState struct {
-	Entries []Entry `json:"entries"`
+	Version    int         `json:"version"`
+	Entries    []Entry     `json:"entries"`
+	Tombstones []Tombstone `json:"tombstones,omitempty"`
 }
 
 type Store struct {
-	path    string
-	entries []Entry
+	path       string
+	entries    []Entry
+	tombstones []Tombstone
+	loadedMod  time.Time
+	loadedSize int64
+	loadedOK   bool
 }
 
 func NewStore(path string) (*Store, error) {
@@ -48,13 +66,66 @@ func NewStore(path string) (*Store, error) {
 	if path == "" {
 		return store, nil
 	}
-	var disk diskState
-	if err := privatejson.Load(path, maxStoreFileBytes, &disk); err != nil {
+	disk, info, err := loadDisk(path)
+	if err != nil {
 		return store, err
 	}
 	store.entries = disk.Entries
+	store.tombstones = disk.Tombstones
 	store.pruneInMemory(time.Now())
+	store.rememberDiskState(info)
 	return store, nil
+}
+
+func loadDisk(path string) (diskState, os.FileInfo, error) {
+	raw, err := privatejson.ReadRegularFile(path, maxStoreFileBytes)
+	if errors.Is(err, os.ErrNotExist) {
+		return diskState{Version: storeVersion}, nil, nil
+	}
+	if err != nil {
+		return diskState{}, nil, err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return diskState{}, nil, err
+	}
+	var disk diskState
+	if err := json.Unmarshal(raw, &disk); err != nil {
+		return diskState{}, nil, err
+	}
+	if disk.Version < 0 || disk.Version > storeVersion {
+		return diskState{}, nil, fmt.Errorf("unsupported draft trash version %d", disk.Version)
+	}
+	return disk, info, nil
+}
+
+func (s *Store) rememberDiskState(info os.FileInfo) {
+	if s == nil || s.path == "" {
+		return
+	}
+	if info == nil {
+		s.loadedOK = false
+		s.loadedMod = time.Time{}
+		s.loadedSize = 0
+		return
+	}
+	s.loadedOK = true
+	s.loadedMod = info.ModTime()
+	s.loadedSize = info.Size()
+}
+
+func (s *Store) diskUnchanged() bool {
+	if s == nil || s.path == "" {
+		return true
+	}
+	info, err := os.Lstat(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return !s.loadedOK
+	}
+	if err != nil {
+		return false
+	}
+	return s.loadedOK && info.Size() == s.loadedSize && info.ModTime().Equal(s.loadedMod)
 }
 
 func (s *Store) Path() string {
@@ -65,48 +136,155 @@ func (s *Store) Path() string {
 }
 
 func (s *Store) pruneInMemory(now time.Time) bool {
-	if s == nil || len(s.entries) == 0 {
+	if s == nil {
 		return false
 	}
 	changed := false
-	kept := s.entries[:0]
-	for _, entry := range s.entries {
-		if strings.TrimSpace(entry.Content) == "" {
-			changed = true
-			continue
+	if len(s.entries) != 0 {
+		kept := s.entries[:0]
+		for _, entry := range s.entries {
+			if strings.TrimSpace(entry.Content) == "" {
+				changed = true
+				continue
+			}
+			if !now.IsZero() && !entry.ClosedAt.IsZero() && now.Sub(entry.ClosedAt) > Retention {
+				changed = true
+				continue
+			}
+			kept = append(kept, entry)
 		}
-		if !now.IsZero() && !entry.ClosedAt.IsZero() && now.Sub(entry.ClosedAt) > Retention {
+		if len(kept) > MaxEntries {
+			kept = kept[:MaxEntries]
+			changed = true
+		}
+		s.entries = kept
+	}
+	if len(s.tombstones) != 0 {
+		kept := s.tombstones[:0]
+		seen := make(map[string]bool, len(s.tombstones))
+		for _, tomb := range s.tombstones {
+			if tomb.ID == "" || seen[tomb.ID] {
+				changed = true
+				continue
+			}
+			if !now.IsZero() && !tomb.At.IsZero() && now.Sub(tomb.At) > Retention {
+				changed = true
+				continue
+			}
+			seen[tomb.ID] = true
+			kept = append(kept, tomb)
+		}
+		if len(kept) > maxTombstones {
+			kept = kept[len(kept)-maxTombstones:]
+			changed = true
+		}
+		s.tombstones = kept
+	}
+	return changed
+}
+
+func filterTombstoned(entries []Entry, tombstones []Tombstone) ([]Entry, bool) {
+	if len(tombstones) == 0 {
+		return entries, false
+	}
+	blocked := make(map[string]bool, len(tombstones))
+	for _, tomb := range tombstones {
+		if tomb.ID != "" {
+			blocked[tomb.ID] = true
+		}
+	}
+	kept := entries[:0]
+	changed := false
+	for _, entry := range entries {
+		if blocked[entry.ID] {
 			changed = true
 			continue
 		}
 		kept = append(kept, entry)
 	}
-	if len(kept) > MaxEntries {
-		kept = kept[:MaxEntries]
-		changed = true
-	}
-	s.entries = kept
-	return changed
+	return kept, changed
 }
 
-func (s *Store) persist() error {
+func mergeTombstones(a, b []Tombstone) []Tombstone {
+	result := make([]Tombstone, 0, len(a)+len(b))
+	seen := make(map[string]bool, len(a)+len(b))
+	for _, tomb := range append(append([]Tombstone(nil), a...), b...) {
+		if tomb.ID == "" || seen[tomb.ID] {
+			continue
+		}
+		seen[tomb.ID] = true
+		result = append(result, tomb)
+	}
+	if len(result) > maxTombstones {
+		result = result[len(result)-maxTombstones:]
+	}
+	return result
+}
+
+func (s *Store) reloadLocked() ([]Entry, []Tombstone, error) {
+	disk, info, err := loadDisk(s.path)
+	if err != nil {
+		return nil, nil, err
+	}
+	tombstones := mergeTombstones(disk.Tombstones, s.tombstones)
+	entries, _ := filterTombstoned(disk.Entries, tombstones)
+	s.entries = entries
+	s.tombstones = tombstones
+	s.rememberDiskState(info)
+	return entries, tombstones, nil
+}
+
+func (s *Store) refresh() error {
+	if s == nil || s.path == "" || s.diskUnchanged() {
+		return nil
+	}
+	return privatejson.WithLock(s.path, func() error {
+		if s.diskUnchanged() {
+			return nil
+		}
+		_, _, err := s.reloadLocked()
+		return err
+	})
+}
+
+func (s *Store) persistLocked(entries []Entry, tombstones []Tombstone, now time.Time) error {
 	if s == nil || s.path == "" {
 		return nil
 	}
-	if len(s.entries) == 0 {
-		err := os.Remove(s.path)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
+	state := &Store{entries: entries, tombstones: tombstones}
+	state.pruneInMemory(now)
+	entries, _ = filterTombstoned(state.entries, state.tombstones)
+	state.entries = entries
+	if len(state.entries) == 0 && len(state.tombstones) == 0 {
+		if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
+		s.rememberDiskState(nil)
+		return nil
+	}
+	disk := diskState{Version: storeVersion, Entries: state.entries, Tombstones: state.tombstones}
+	data, err := json.MarshalIndent(disk, "", "  ")
+	if err != nil {
 		return err
 	}
-	return privatejson.Save(s.path, maxStoreFileBytes, diskState{Entries: s.entries})
+	data = append(data, '\n')
+	if len(data) > maxStoreFileBytes {
+		return fmt.Errorf("draft trash exceeds its size limit")
+	}
+	if err := privatejson.WriteAtomicLocked(s.path, data); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(s.path); err == nil {
+		s.rememberDiskState(info)
+	}
+	return nil
 }
 
 func (s *Store) Entries(now time.Time) []Entry {
 	if s == nil {
 		return nil
 	}
+	_ = s.refresh()
 	s.pruneInMemory(now)
 	return slices.Clone(s.entries)
 }
@@ -115,6 +293,7 @@ func (s *Store) Count(now time.Time) int {
 	if s == nil {
 		return 0
 	}
+	_ = s.refresh()
 	s.pruneInMemory(now)
 	return len(s.entries)
 }
@@ -126,6 +305,29 @@ func (s *Store) Record(origName, language, content string, now time.Time) (Entry
 	if now.IsZero() {
 		now = time.Now()
 	}
+	if s.path == "" {
+		return s.recordUnlocked(origName, language, content, now)
+	}
+	var entry Entry
+	var recorded bool
+	err := privatejson.WithLock(s.path, func() error {
+		if _, _, err := s.reloadLocked(); err != nil {
+			return err
+		}
+		var err error
+		entry, recorded, err = s.recordUnlocked(origName, language, content, now)
+		if err != nil {
+			return err
+		}
+		return s.persistLocked(s.entries, s.tombstones, now)
+	})
+	if err != nil {
+		return entry, false, err
+	}
+	return entry, recorded, nil
+}
+
+func (s *Store) recordUnlocked(origName, language, content string, now time.Time) (Entry, bool, error) {
 	s.pruneInMemory(now)
 
 	origBytes := len(content)
@@ -152,7 +354,7 @@ func (s *Store) Record(origName, language, content string, now time.Time) (Entry
 		s.entries[0].Bytes = origBytes
 		s.entries[0].Lines = origLines
 		s.entries[0].ClosedAt = now.UTC()
-		return s.entries[0], true, s.persist()
+		return s.entries[0], true, nil
 	}
 
 	entry := Entry{
@@ -170,9 +372,6 @@ func (s *Store) Record(origName, language, content string, now time.Time) (Entry
 	if len(s.entries) > MaxEntries {
 		s.entries = s.entries[:MaxEntries]
 	}
-	if err := s.persist(); err != nil {
-		return entry, false, err
-	}
 	return entry, true, nil
 }
 
@@ -180,15 +379,37 @@ func (s *Store) Pop(id string) (Entry, bool, error) {
 	if s == nil || id == "" {
 		return Entry{}, false, nil
 	}
+	if s.path == "" {
+		return s.popUnlocked(id, time.Now())
+	}
+	var picked Entry
+	var found bool
+	err := privatejson.WithLock(s.path, func() error {
+		if _, _, err := s.reloadLocked(); err != nil {
+			return err
+		}
+		now := time.Now()
+		var err error
+		picked, found, err = s.popUnlocked(id, now)
+		if err != nil || !found {
+			return err
+		}
+		return s.persistLocked(s.entries, s.tombstones, now)
+	})
+	if err != nil {
+		return picked, found, err
+	}
+	return picked, found, nil
+}
+
+func (s *Store) popUnlocked(id string, now time.Time) (Entry, bool, error) {
 	index := slices.IndexFunc(s.entries, func(entry Entry) bool { return entry.ID == id })
 	if index < 0 {
 		return Entry{}, false, nil
 	}
 	picked := s.entries[index]
 	s.entries = slices.Delete(s.entries, index, index+1)
-	if err := s.persist(); err != nil {
-		return picked, true, err
-	}
+	s.tombstones = append(s.tombstones, Tombstone{ID: picked.ID, Kind: "restored", At: now.UTC()})
 	return picked, true, nil
 }
 
@@ -196,15 +417,39 @@ func (s *Store) PopLatest(now time.Time) (Entry, bool, error) {
 	if s == nil {
 		return Entry{}, false, nil
 	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if s.path == "" {
+		return s.popLatestUnlocked(now)
+	}
+	var picked Entry
+	var found bool
+	err := privatejson.WithLock(s.path, func() error {
+		if _, _, err := s.reloadLocked(); err != nil {
+			return err
+		}
+		var err error
+		picked, found, err = s.popLatestUnlocked(now)
+		if err != nil || !found {
+			return err
+		}
+		return s.persistLocked(s.entries, s.tombstones, now)
+	})
+	if err != nil {
+		return picked, found, err
+	}
+	return picked, found, nil
+}
+
+func (s *Store) popLatestUnlocked(now time.Time) (Entry, bool, error) {
 	s.pruneInMemory(now)
 	if len(s.entries) == 0 {
 		return Entry{}, false, nil
 	}
 	picked := s.entries[0]
 	s.entries = s.entries[1:]
-	if err := s.persist(); err != nil {
-		return picked, true, err
-	}
+	s.tombstones = append(s.tombstones, Tombstone{ID: picked.ID, Kind: "restored", At: now.UTC()})
 	return picked, true, nil
 }
 
@@ -212,8 +457,29 @@ func (s *Store) Clear() error {
 	if s == nil {
 		return nil
 	}
-	s.entries = nil
-	return s.persist()
+	now := time.Now()
+	if s.path == "" {
+		for _, entry := range s.entries {
+			s.tombstones = append(s.tombstones, Tombstone{ID: entry.ID, Kind: "deleted", At: now.UTC()})
+		}
+		s.entries = nil
+		return nil
+	}
+	return privatejson.WithLock(s.path, func() error {
+		if _, _, err := s.reloadLocked(); err != nil {
+			return err
+		}
+		seen := map[string]bool{}
+		for _, entry := range s.entries {
+			if entry.ID == "" || seen[entry.ID] {
+				continue
+			}
+			seen[entry.ID] = true
+			s.tombstones = append(s.tombstones, Tombstone{ID: entry.ID, Kind: "deleted", At: now.UTC()})
+		}
+		s.entries = nil
+		return s.persistLocked(s.entries, s.tombstones, now)
+	})
 }
 
 // DeriveTitle extracts a concise, human-meaningful display title (up to 24 runes)

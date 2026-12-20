@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -84,5 +85,96 @@ func TestSingleInstanceRoundTripAndStaleRecovery(t *testing.T) {
 	}
 	if _, err := os.Stat(endpoint); !os.IsNotExist(err) {
 		t.Fatalf("endpoint file remained after Close: %v", err)
+	}
+}
+
+func TestWaitSessionSignalsDoneForMultipleClients(t *testing.T) {
+	endpoint := EndpointPath(t.TempDir())
+	done := make(chan struct{})
+	var requests atomic.Int32
+	srv, err := ListenWait(endpoint, func(req LaunchRequest) (bool, <-chan struct{}) {
+		requests.Add(1)
+		if req.Wait {
+			return true, done
+		}
+		return true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	// A non-wait launch returns immediately even though done stays open.
+	if forwarded, err := TrySend(endpoint, LaunchRequest{Args: []string{"file.txt"}}); err != nil || !forwarded {
+		t.Fatalf("TrySend = (%t, %v), want (true, nil)", forwarded, err)
+	}
+
+	results := make(chan bool, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			ok, err := TrySendWait(endpoint, LaunchRequest{Args: []string{"file.txt"}})
+			if err != nil {
+				t.Errorf("TrySendWait err: %v", err)
+			}
+			results <- ok
+		}()
+	}
+	// Both clients should stay blocked until the session completes.
+	select {
+	case ok := <-results:
+		t.Fatalf("wait client returned before completion: %t", ok)
+	case <-time.After(80 * time.Millisecond):
+	}
+	close(done)
+	for i := 0; i < 2; i++ {
+		select {
+		case ok := <-results:
+			if !ok {
+				t.Fatal("wait client was not accepted")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for wait clients")
+		}
+	}
+}
+
+func TestWaitSessionReleasesOnServerCloseAndReject(t *testing.T) {
+	endpoint := EndpointPath(t.TempDir())
+	srv, err := ListenWait(endpoint, func(req LaunchRequest) (bool, <-chan struct{}) {
+		if len(req.Args) > 0 && req.Args[0] == "reject" {
+			return false, nil
+		}
+		return true, nil // nil done means wait until window/server exit.
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if forwarded, err := TrySendWait(endpoint, LaunchRequest{Args: []string{"reject"}}); err != nil || forwarded {
+		t.Fatalf("rejected wait = (%t, %v), want (false, nil)", forwarded, err)
+	}
+
+	result := make(chan bool, 1)
+	go func() {
+		ok, err := TrySendWait(endpoint, LaunchRequest{Args: []string{"file.txt"}})
+		if err != nil {
+			t.Errorf("TrySendWait err: %v", err)
+		}
+		result <- ok
+	}()
+	select {
+	case ok := <-result:
+		t.Fatalf("wait client returned before server close: %t", ok)
+	case <-time.After(80 * time.Millisecond):
+	}
+	if err := srv.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ok := <-result:
+		if !ok {
+			t.Fatal("wait client not accepted")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("wait client did not unblock after server close")
 	}
 }

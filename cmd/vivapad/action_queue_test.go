@@ -34,10 +34,10 @@ func TestActionQueueMaintenanceNeverRunsInsidePaint(t *testing.T) {
 
 	// Stage all maintenance side-effect producers before calling state.paint directly.
 	state.queueSystemDocument(queuedPath)
-	ch := make(chan string, 1)
-	ch <- "# CSV Stats\n\nok\n"
-	state.csvStatsPending = ch
-	state.csvStatsTitle = "stats.md"
+	job := &csvStatsJob{source: captureDocumentSnapshot(state.space.Current()), title: "stats.md"}
+	_, gen := job.slot.Start(nil)
+	job.slot.Publish(gen, csvStatsResult{markdown: "# CSV Stats\n\nok\n"})
+	state.csvStats = job
 	panicMsg := "synthetic worker panic"
 	state.workerPanicNotice.Store(&panicMsg)
 
@@ -54,7 +54,7 @@ func TestActionQueueMaintenanceNeverRunsInsidePaint(t *testing.T) {
 	if len(state.pendingSystemDocuments) != 1 {
 		t.Fatalf("paint() consumed pendingSystemDocuments prematurely: len=%d", len(state.pendingSystemDocuments))
 	}
-	if state.csvStatsPending == nil {
+	if state.csvStats == nil {
 		t.Fatal("paint() consumed csvStatsPending prematurely")
 	}
 	if state.workerPanicNotice.Load() == nil {
@@ -86,8 +86,15 @@ func TestActionQueueMaintenanceNeverRunsInsidePaint(t *testing.T) {
 	if len(state.pendingSystemDocuments) != 0 {
 		t.Fatalf("pendingSystemDocuments not consumed: %v", state.pendingSystemDocuments)
 	}
-	if state.csvStatsPending != nil {
-		t.Fatal("csvStatsPending not consumed")
+	// Opening the queued system document cancels the old CSV job without consuming it.
+	for _, doc := range state.space.Documents {
+		if doc.Name == "stats.md" {
+			t.Fatal("maintenance opened CSV result outside wake")
+		}
+	}
+	state.handleWake()
+	if state.csvStats != nil {
+		t.Fatal("wake did not consume or discard CSV stats")
 	}
 	if state.workerPanicNotice.Load() != nil {
 		t.Fatal("workerPanicNotice not consumed")

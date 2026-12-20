@@ -1,7 +1,6 @@
 package drafttrash
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -88,7 +87,44 @@ func TestStoreLifecycleRetentionAndBounds(t *testing.T) {
 	if err := reloaded.Clear(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("expected cleared file to be removed, stat err = %v", err)
+	// Cleared entries leave tombstones so a stale window cannot write them
+	// back; the file therefore remains, but reloads as empty.
+	cleared, err := NewStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cleared.Count(base.Add(time.Hour)); got != 0 {
+		t.Fatalf("entries after Clear = %d, want 0", got)
+	}
+}
+
+func TestStoreRetentionExactSevenDayBoundary(t *testing.T) {
+	store, err := NewStore(filepath.Join(t.TempDir(), "draft_trash.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	if _, ok, err := store.Record("new 1", ".txt", "kept until exactly seven days", base); err != nil || !ok {
+		t.Fatalf("Record = (%v, %v)", ok, err)
+	}
+	if got := store.Count(base.Add(Retention)); got != 1 {
+		t.Fatalf("entry at exactly 7 days count = %d, want 1", got)
+	}
+	if got := store.Count(base.Add(Retention + time.Nanosecond)); got != 0 {
+		t.Fatalf("entry past 7 days count = %d, want 0", got)
+	}
+	// A fresh store verifies entries are kept just before the boundary.
+	fresh, err := NewStore(filepath.Join(t.TempDir(), "draft_trash.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := fresh.Record("new 2", ".txt", "second draft", base); err != nil || !ok {
+		t.Fatalf("second Record = (%v, %v)", ok, err)
+	}
+	if got := fresh.Count(base.Add(Retention - time.Second)); got != 1 {
+		t.Fatalf("entry before 7 days count = %d, want 1", got)
+	}
+	if got := fresh.Count(base.Add(Retention + time.Second)); got != 0 {
+		t.Fatalf("entry after 7 days count = %d, want 0", got)
 	}
 }

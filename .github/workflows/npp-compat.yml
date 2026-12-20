@@ -1,4 +1,4 @@
-name: Notepad++ Compatibility (Windows Nightly)
+name: Windows Desktop Regression & Notepad++ Compatibility
 
 on:
   schedule:
@@ -16,10 +16,10 @@ env:
   GOWORK: 'off'
 
 jobs:
-  windows-npp-compat:
-    name: Windows Win32 GUI & Notepad++ Compatibility
+  windows-native-desktop:
+    name: Windows Native Desktop Regression
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -59,6 +59,55 @@ jobs:
             Write-Warning "Desktop automation attempt $attempt failed; retrying with a fresh process"
             Start-Sleep -Seconds 2
           }
+      - name: Verify native Windows clipboard operations
+        shell: pwsh
+        env:
+          VIVAPAD_WINDOWS_CLIPBOARD_TEST: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go test ./cmd/vivapad -run '^TestMultiSelectionWritesWindowsClipboard$' -count=1 -v -timeout=1m
+          if ($LASTEXITCODE -ne 0) { throw 'VivaPad native multi-selection clipboard check failed' }
+          go test ./cmd/vivapad -run '^TestSelectionHashWritesWindowsClipboard$' -count=1 -v -timeout=1m
+          if ($LASTEXITCODE -ne 0) { throw 'VivaPad native selection hash clipboard check failed' }
+          go test ./cmd/vivapad -run '^TestDocumentPathsWriteWindowsClipboard$' -count=1 -v -timeout=1m
+          if ($LASTEXITCODE -ne 0) { throw 'VivaPad native document path clipboard check failed' }
+      - name: Verify native Windows desktop session, focus, and Help dialogs
+        shell: pwsh
+        env:
+          VIVAPAD_WINDOWS_HELP_TEST: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:VIVAPAD_RTL_DESKTOP_EXE = (Resolve-Path -LiteralPath 'build/vivapad.exe').Path
+          foreach ($suite in @(
+            @{ Name = 'Legacy session import'; Pattern = '^TestVivaPadLegacySessionSelection$'; Timeout = '2m' },
+            @{ Name = 'Finder focus round-trip'; Pattern = '^TestVivaPadWindowsFinderFocusRoundTrip$'; Timeout = '2m' },
+            @{ Name = 'Help dialogs'; Pattern = '^TestVivaPadWindowsHelpDialogs$'; Timeout = '3m' }
+          )) {
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              go test ./tools/windows -run $suite.Pattern -count=1 -v "-timeout=$($suite.Timeout)"
+              if ($LASTEXITCODE -eq 0) { break }
+              if ($attempt -eq 3) { throw "VivaPad native $($suite.Name) check failed three times" }
+              Write-Warning "$($suite.Name) attempt $attempt failed; retrying with a fresh process"
+              Start-Sleep -Seconds 2
+            }
+          }
+
+  windows-npp-compat:
+    name: Notepad++ Reference Compatibility (Manual / Frozen)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+      - name: Build native Windows executable
+        shell: bash
+        run: go build -o build/vivapad.exe ./cmd/vivapad
       - name: Cache pinned Notepad++ portable archive (Windows)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
@@ -92,26 +141,16 @@ jobs:
             go test -c -o $env:VIVAPAD_CLIPBOARD_FIXTURE_EXE ./cmd/vivapad
             if ($LASTEXITCODE -ne 0) { throw 'Build Windows clipboard fixture failed' }
             for ($attempt = 1; $attempt -le 3; $attempt++) {
-              go test ./tools/windows -run '^Test(RTLDesktopMatchesNotepadPlusPlus|NotepadPlusPlus(SummaryWords|SelectionHash|BinaryClipboard|DocumentPathClipboard|LegacySessionSelection|MultiSelection(Clipboard|WordBoundaries|Macros)|FirstMultiSelectFromCaret|MultiSelect(SearchOrigin|FromCarets|AllFromMixedSelection))|VivaPad(MultiSelectionClipboardRoundTrip|LegacySessionSelection))$' -count=1 -v -timeout=3m
+              go test ./tools/windows -run '^Test(RTLDesktopMatchesNotepadPlusPlus|NotepadPlusPlus(SummaryWords|SelectionHash|BinaryClipboard|DocumentPathClipboard|LegacySessionSelection|MultiSelection(Clipboard|WordBoundaries|Macros)|FirstMultiSelectFromCaret|MultiSelect(SearchOrigin|FromCarets|AllFromMixedSelection))|VivaPadMultiSelectionClipboardRoundTrip)$' -count=1 -v -timeout=3m
               if ($LASTEXITCODE -eq 0) { break }
               if ($attempt -eq 3) { throw 'Native desktop reference checks failed three times' }
               Write-Warning "Desktop reference attempt $attempt failed; retrying with fresh processes"
               Start-Sleep -Seconds 2
             }
-            $env:VIVAPAD_WINDOWS_CLIPBOARD_TEST = '1'
-            go test ./cmd/vivapad -run '^TestMultiSelectionWritesWindowsClipboard$' -count=1 -v -timeout=1m
-            if ($LASTEXITCODE -ne 0) { throw 'VivaPad native clipboard comparison failed' }
-            go test ./cmd/vivapad -run '^TestSelectionHashWritesWindowsClipboard$' -count=1 -v -timeout=1m
-            if ($LASTEXITCODE -ne 0) { throw 'VivaPad native selection hash comparison failed' }
-            go test ./cmd/vivapad -run '^TestDocumentPathsWriteWindowsClipboard$' -count=1 -v -timeout=1m
-            if ($LASTEXITCODE -ne 0) { throw 'VivaPad native document path comparison failed' }
             go test ./tools/windows -run '^TestWindowsRecentClosedFileRestore$' -count=1 -v -timeout=2m
             if ($LASTEXITCODE -ne 0) { throw 'Native recent file restore comparison failed' }
-            go test ./tools/windows -run '^Test(NotepadPlusPlus|VivaPadWindows)FinderFocusRoundTrip$' -count=1 -v -timeout=2m
-            if ($LASTEXITCODE -ne 0) { throw 'Native search results focus comparison failed' }
-            $env:VIVAPAD_WINDOWS_HELP_TEST = '1'
-            go test ./tools/windows -run '^TestVivaPadWindowsHelpDialogs$' -count=1 -v -timeout=3m
-            if ($LASTEXITCODE -ne 0) { throw 'VivaPad native Help dialog checks failed' }
+            go test ./tools/windows -run '^TestNotepadPlusPlusFinderFocusRoundTrip$' -count=1 -v -timeout=2m
+            if ($LASTEXITCODE -ne 0) { throw 'Notepad++ search results focus comparison failed' }
           } finally {
             Remove-Item -LiteralPath $work -Recurse -Force
           }

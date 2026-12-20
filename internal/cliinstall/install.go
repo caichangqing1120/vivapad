@@ -23,6 +23,36 @@ type Result struct {
 	ConfigError     string
 }
 
+// posixShimScript returns a POSIX /bin/sh launcher forwarding all arguments to execPath.
+func posixShimScript(execPath string) string {
+	quoted := strings.ReplaceAll(execPath, `"`, `\"`)
+	return "#!/bin/sh\nexec \"" + quoted + "\" \"$@\"\n"
+}
+
+// unixLauncherScript returns the `vp` launcher script. On macOS (detachColdStart)
+// GUI launches without terminal/piped input are backgrounded so cold-starting the
+// GUI does not occupy the terminal foreground. Query commands, wait sessions, and
+// invocations that receive piped or redirected stdin stay in the foreground so
+// their output and input are preserved.
+func unixLauncherScript(execPath string, detachColdStart bool) string {
+	if !detachColdStart {
+		return posixShimScript(execPath)
+	}
+	quoted := strings.ReplaceAll(execPath, `"`, `\"`)
+	return "#!/bin/sh\n" +
+		"exe=\"" + quoted + "\"\n" +
+		"for arg in \"$@\"; do\n" +
+		"  case \"$arg\" in\n" +
+		"    --) break ;;\n" +
+		"    -w|--wait|-h|--help|-V|--version|--register-shell|--unregister-shell|-) exec \"$exe\" \"$@\" ;;\n" +
+		"  esac\n" +
+		"done\n" +
+		"if [ -p /dev/stdin ] || [ -f /dev/stdin ]; then\n" +
+		"  exec \"$exe\" \"$@\"\n" +
+		"fi\n" +
+		"nohup \"$exe\" \"$@\" >/dev/null 2>&1 </dev/null &\n"
+}
+
 func pathContainsDir(dir string) bool {
 	cleaned := filepath.Clean(dir)
 	for _, part := range filepath.SplitList(os.Getenv("PATH")) {

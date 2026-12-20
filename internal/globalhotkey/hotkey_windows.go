@@ -3,10 +3,12 @@
 package globalhotkey
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -19,15 +21,18 @@ const (
 	modWin      = 0x0008
 	modNoRepeat = 0x4000
 	wmHotKey    = 0x0312
-	wmQuit      = 0x0012
+
+	qsAllInput           = 0x04FF
+	waitObject0          = 0x00000000
+	hotkeyPollFallbackMS = 50
 )
 
 var (
 	user32           = windows.NewLazySystemDLL("user32.dll")
 	procRegisterHK   = user32.NewProc("RegisterHotKey")
 	procUnregisterHK = user32.NewProc("UnregisterHotKey")
-	procGetMessageW  = user32.NewProc("GetMessageW")
-	procPostThreadW  = user32.NewProc("PostThreadMessageW")
+	procPeekMessageW = user32.NewProc("PeekMessageW")
+	procMsgWait      = user32.NewProc("MsgWaitForMultipleObjects")
 	nextHotkeyID     atomic.Int32
 )
 
@@ -46,18 +51,45 @@ type windowsHandle struct {
 	threadID uint32
 	done     chan struct{}
 	once     sync.Once
+	stop     chan struct{}
+	event    windows.Handle
+	closeErr error
+	signal   func() error
 }
 
 func (h *windowsHandle) Spec() Spec { return h.spec }
 
 func (h *windowsHandle) Close() error {
 	h.once.Do(func() {
-		if h.threadID != 0 {
-			_, _, _ = procPostThreadW.Call(uintptr(h.threadID), wmQuit, 0, 0)
+		// Wake the message loop through a kernel event rather than posting a
+		// WM_QUIT to the thread queue. A stray WM_QUIT would otherwise be
+		// inherited by the next hotkey registration that reuses this OS thread.
+		// Signal before closing stop: the loop is still running (and therefore
+		// still owns an open event handle), and the stop channel plus the short
+		// MsgWait timeout keep shutdown bounded even when signaling fails.
+		var signalErr error
+		if h.signal != nil {
+			signalErr = h.signal()
+		} else if h.event != 0 {
+			if err := windows.SetEvent(h.event); err != nil {
+				signalErr = fmt.Errorf("SetEvent failed: %w", err)
+			}
 		}
-		<-h.done
+		if h.stop != nil {
+			close(h.stop)
+		}
+		h.closeErr = signalErr
+		select {
+		case <-h.done:
+		case <-time.After(time.Second):
+			if h.closeErr != nil {
+				h.closeErr = fmt.Errorf("global hotkey shutdown timed out: %w", h.closeErr)
+			} else {
+				h.closeErr = fmt.Errorf("global hotkey shutdown timed out")
+			}
+		}
 	})
-	return nil
+	return h.closeErr
 }
 
 func platformStatus() (bool, string, string) {
@@ -88,13 +120,27 @@ func registerPlatform(spec Spec, onTrigger func()) (Handle, error) {
 	ready := make(chan error, 1)
 	tidCh := make(chan uint32, 1)
 	done := make(chan struct{})
+	stop := make(chan struct{})
+	event, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		return nil, fmt.Errorf("CreateEventW failed: %w", err)
+	}
 	go func() {
 		defer close(done)
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
+		defer func() {
+			// Drain every queued message, including an externally posted
+			// WM_QUIT, before this OS thread returns to the Go runtime.
+			drainThreadMessages(id, nil)
+			_ = windows.CloseHandle(event)
+		}()
 		tid := windows.GetCurrentThreadId()
 		r1, _, callErr := procRegisterHK.Call(0, uintptr(id), uintptr(mods), uintptr(vk))
 		if r1 == 0 {
+			if errors.Is(callErr, windows.ERROR_HOTKEY_ALREADY_REGISTERED) {
+				callErr = fmt.Errorf("shortcut %s is already in use: %w", spec.String(), callErr)
+			}
 			tidCh <- 0
 			ready <- fmt.Errorf("RegisterHotKey failed: %w", callErr)
 			return
@@ -102,22 +148,56 @@ func registerPlatform(spec Spec, onTrigger func()) (Handle, error) {
 		defer procUnregisterHK.Call(0, uintptr(id))
 		tidCh <- tid
 		ready <- nil
-		var msg winMsg
-		for {
-			ret, _, _ := procGetMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
-			if int32(ret) <= 0 {
-				return
-			}
-			if msg.Message == wmHotKey && int32(msg.WParam) == id {
-				onTrigger()
-			}
-		}
+		runWindowsMessageLoop(id, event, stop, onTrigger)
 	}()
 	tid := <-tidCh
 	if err := <-ready; err != nil {
 		return nil, err
 	}
-	return &windowsHandle{spec: spec, threadID: tid, done: done}, nil
+	return &windowsHandle{spec: spec, threadID: tid, done: done, stop: stop, event: event}, nil
+}
+
+func drainThreadMessages(id int32, onTrigger func()) {
+	var msg winMsg
+	for {
+		ret, _, _ := procPeekMessageW.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 1)
+		if ret == 0 {
+			return
+		}
+		if onTrigger != nil && msg.Message == wmHotKey && int32(msg.WParam) == id {
+			// Callbacks may close their own handle. Keep them off the message thread.
+			go onTrigger()
+		}
+	}
+}
+
+func runWindowsMessageLoop(id int32, event windows.Handle, stop <-chan struct{}, onTrigger func()) {
+	defer drainThreadMessages(id, nil)
+	for {
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		drainThreadMessages(id, onTrigger)
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		handles := [1]uintptr{uintptr(event)}
+		r, _, _ := procMsgWait.Call(1, uintptr(unsafe.Pointer(&handles[0])), 0, hotkeyPollFallbackMS, qsAllInput)
+		if r == waitObject0 {
+			return
+		}
+		if r == windows.WAIT_FAILED {
+			select {
+			case <-stop:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
 }
 
 func windowsVirtualKey(key string) (uint32, bool) {

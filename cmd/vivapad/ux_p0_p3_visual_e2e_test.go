@@ -234,6 +234,7 @@ func TestUXP0P3VisualLayoutGate(t *testing.T) {
 		state.space.Select(state.documentIndex(right))
 		state.command(compareSplitCommand)
 		session := openUXSession(t, state, 1280, 800)
+		clickID(t, session.Driver(), compareOptionsID)
 		clickID(t, session.Driver(), compareSemanticID)
 		clickID(t, session.Driver(), compareFoldUnchangedID)
 		assertZeroLayoutProblems(t, session, "08-compare-25")

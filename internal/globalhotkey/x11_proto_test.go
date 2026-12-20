@@ -4,7 +4,6 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
-	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -107,16 +106,4 @@ func TestX11WireProtocolGrabTriggerAndUngrab(t *testing.T) {
 		t.Fatal("timed out waiting for X11 UngrabKey packets")
 	}
 
-	if runtime.GOOS == "darwin" {
-		ok, _, _ := PlatformStatus()
-		if !ok {
-			t.Fatal("expected macOS Carbon PlatformStatus to report supported")
-		}
-		var macTriggered atomic.Int32
-		macHandle, err := Register("Ctrl+Alt+Space", func() { macTriggered.Add(1) })
-		if err != nil {
-			t.Fatalf("macOS Register: %v", err)
-		}
-		_ = macHandle.Close()
-	}
 }

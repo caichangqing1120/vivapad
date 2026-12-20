@@ -93,6 +93,18 @@ func (state *model) paintShortcutsPreferences(canvas *gfx.Canvas, body gfx.Rect)
 	}
 	body.Y += presetRowH + 6
 	body.Height = max(80, body.Height-presetRowH-6)
+	if status, failed := state.globalHotkeyStatusText(); failed {
+		palette := state.palette()
+		lineH := float32(15)
+		lines := canvas.WrapLines(nil, status, 10.5, gfx.WeightRegular, body.Width, 2)
+		for index, line := range lines {
+			state.interfaceLabel(canvas, line,
+				gfx.Rect{X: body.X, Y: body.Y + float32(index)*lineH, Width: body.Width, Height: lineH}, palette.warning, 10.5)
+		}
+		used := float32(len(lines))*lineH + 4
+		body.Y += used
+		body.Height = max(80, body.Height-used)
+	}
 
 	mapper := state.ensurePrefMapper()
 	state.refreshMapperRowsFor(mapper)

@@ -202,6 +202,18 @@ func (state *model) handleEditAndLineCommand(doc *document.Document, command str
 		state.invalidator.Invalidate()
 	case "Redact Selection", "Redact Selection with Bullets":
 		state.redactSelection(command == "Redact Selection with Bullets")
+	case smartRedactCommand:
+		target := doc
+		if paneDoc := state.paneDocument(state.activePane); paneDoc != nil {
+			target = paneDoc
+		}
+		state.smartRedact(target)
+	case copyRedactedCommand:
+		target := doc
+		if paneDoc := state.paneDocument(state.activePane); paneDoc != nil {
+			target = paneDoc
+		}
+		state.copyRedactedText(target)
 	case "Copy Current Full File path", "Copy Current Filename", "Copy Current Dir. Path", "Copy All Filenames", "Copy All File Paths":
 		state.copyDocumentPaths(command)
 	case "Duplicate Line":

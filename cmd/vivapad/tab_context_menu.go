@@ -95,7 +95,7 @@ func (state *model) paintTabContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 	rightTargets := state.tabContextRightTargets(ctx.doc, ctx.pane)
 	canCloseRight := len(rightTargets) > 0
 
-	const itemCount = 16
+	const itemCount = 17
 	const swatchRowH = float32(28)
 	const chromePad = float32(42) + swatchRowH // separators + padding + inline swatch row
 	rowHeight := float32(23)
@@ -129,6 +129,7 @@ func (state *model) paintTabContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 	readOnlyID := tabContextItems.At(13)
 	renameID := tabContextItems.At(14)
 	closeUnmodID := tabContextItems.At(15)
+	renameDraftID := tabContextItems.At(16)
 
 	// Group 1: Path & Disk operations
 	menu.AddItem(components.ContextMenuItem{
@@ -230,6 +231,13 @@ func (state *model) paintTabContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 	menu.AddItem(components.ContextMenuItem{
 		ID:    closeUnmodID,
 		Label: state.preferenceText("Close All Unchanged"),
+	})
+	menu.AddSeparator()
+	menu.AddItem(components.ContextMenuItem{
+		ID:       renameDraftID,
+		Label:    state.tr("Rename Draft (Temporary Alias)", "重命名草稿（临时别名）"),
+		Icon:     replaceIcon,
+		Disabled: hasPath || ctx.doc.LargeFile() != nil,
 	})
 	menu.AddSeparator()
 	swatchBar := menu.AddContent(swatchRowH)
@@ -382,6 +390,11 @@ func (state *model) paintTabContextMenu(canvas *gfx.Canvas, size gfx.Size) {
 		ctx.state = ctx.state.Dismiss()
 		selectCtxDoc(target, pane)
 		state.command("Rename...")
+	case !hasPath && ctx.doc.LargeFile() == nil && canvas.Clicked(renameDraftID):
+		target, pane := ctx.doc, ctx.pane
+		ctx.state = ctx.state.Dismiss()
+		selectCtxDoc(target, pane)
+		state.requestRename()
 	case ctx.doc.LargeFile() == nil && canvas.Clicked(readOnlyID):
 		target, pane := ctx.doc, ctx.pane
 		ctx.state = ctx.state.Dismiss()

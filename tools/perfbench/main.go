@@ -87,6 +87,14 @@ var metricOrder = []metricSpec{
 		minAbs:     2.0,
 	},
 	{
+		key:        "key_eof_cjk_wrap_p99_ms",
+		label:      "Keypress + arrow p99 at EOF (10 MB CJK + Word Wrap / 15 cycles)",
+		quickLabel: "Keypress + arrow p99 at EOF (quick: 10 MB CJK + Word Wrap / 8 cycles)",
+		unit:       "ms",
+		target:     33,
+		minAbs:     2.0,
+	},
+	{
 		key:        "scroll_1m_p95_ms",
 		label:      "Scroll frame p95 (1M-line log / 120 frames)",
 		quickLabel: "Scroll frame p95 (quick: 120k-line log / 40 frames)",
@@ -103,20 +111,68 @@ var metricOrder = []metricSpec{
 		minAbs:     5.0,
 	},
 	{
+		key:        "open_multiline_64mb_ms",
+		label:      "64 MB real multiline log open + full line index",
+		quickLabel: "64 MB real multiline log open + full line index (64 MB real)",
+		unit:       "ms",
+		target:     1000,
+		minAbs:     15.0,
+	},
+	{
+		key:        "single_long_line_10mb_ms",
+		label:      "10 MB single-line JSON open + scroll + literal search (32 scrolls)",
+		quickLabel: "10 MB single-line JSON open + scroll + literal search (quick: 10 MB / 16 scrolls)",
+		unit:       "ms",
+		target:     1500,
+		minAbs:     15.0,
+	},
+	{
 		key:        "search_literal_ms",
-		label:      "Large literal full-text search (256 MB)",
-		quickLabel: "Large literal full-text search (quick: 64 MB)",
+		label:      "Large literal forward full-scan search (256 MB to EOF)",
+		quickLabel: "Large literal forward full-scan search (quick: 64 MB to EOF)",
 		unit:       "ms",
 		target:     1500,
 		minAbs:     15.0,
 	},
 	{
 		key:        "idle_rss_mb",
-		label:      "Idle process RSS",
-		quickLabel: "Idle process RSS",
+		label:      "Idle process RSS (isolated)",
+		quickLabel: "Idle process RSS (isolated)",
 		unit:       "MB",
 		target:     120,
 		minAbs:     8.0,
+	},
+	{
+		key:        "key_eof_cjk_wrap_rss_mb",
+		label:      "Isolated peak RSS (10 MB CJK + Word Wrap EOF)",
+		quickLabel: "Isolated peak RSS (10 MB CJK + Word Wrap EOF)",
+		unit:       "MB",
+		target:     300,
+		minAbs:     10.0,
+	},
+	{
+		key:        "open_multiline_64mb_rss_mb",
+		label:      "Isolated peak RSS (64 MB real multiline open + index)",
+		quickLabel: "Isolated peak RSS (64 MB real multiline open + index)",
+		unit:       "MB",
+		target:     200,
+		minAbs:     10.0,
+	},
+	{
+		key:        "single_long_line_10mb_rss_mb",
+		label:      "Isolated peak RSS (10 MB single-line JSON)",
+		quickLabel: "Isolated peak RSS (10 MB single-line JSON)",
+		unit:       "MB",
+		target:     250,
+		minAbs:     10.0,
+	},
+	{
+		key:        "peak_rss_mb",
+		label:      "Peak process RSS (max across isolated scenarios)",
+		quickLabel: "Peak process RSS (quick: max across isolated scenarios)",
+		unit:       "MB",
+		target:     512,
+		minAbs:     12.0,
 	},
 	{
 		key:        "recovery_flush_ms",
@@ -138,6 +194,7 @@ const (
 	StatusWarnOverTarget VerdictStatus = "WARN (over target)"
 	StatusFailBudget     VerdictStatus = "FAIL (budget)"
 	StatusFailRegression VerdictStatus = "FAIL (regression)"
+	StatusFailMissing    VerdictStatus = "FAIL (missing)"
 )
 
 // MetricVerdict captures the full evaluation breakdown for one metric.
@@ -155,9 +212,9 @@ type MetricVerdict struct {
 
 func fixtureScaleForMode(mode string) string {
 	if mode == "full" {
-		return "full (Quality Bar: 10 MB Go / 30 MB JSON / 1M-line log / 256 MB search / 1 GB sparse)"
+		return "full (Quality Bar: 10 MB Go / 30 MB JSON / 10 MB CJK wrap EOF / 64 MB real multiline / 10 MB single-line JSON / 1M-line log / 256 MB forward search / 1 GB sparse; per-scenario isolated RSS)"
 	}
-	return "quick (scaled: 2 MB Go / 18 MB JSON / 120k-line log / 64 MB search / 1 GB sparse)"
+	return "quick (scaled: 2 MB Go / 18 MB JSON / 10 MB CJK wrap EOF [8 cycles] / 64 MB real multiline / 10 MB single-line JSON [16 scrolls] / 120k-line log / 64 MB forward search / 1 GB sparse; per-scenario isolated RSS)"
 }
 
 func main() {
@@ -215,11 +272,7 @@ func main() {
 		if err != nil {
 			fatal("load head: %v", err)
 		}
-		table, regressed := formatComparison(base, head, *threshold)
-		fmt.Print(table)
-		if regressed {
-			os.Exit(1)
-		}
+		runCompareAndExit(base, head, *threshold)
 		return
 	}
 
@@ -263,10 +316,10 @@ func main() {
 
 		// Warmup rounds (discarded) for both binaries before interleaved measurement.
 		for w := 0; w < numWarmup; w++ {
-			if _, err := runPerfRound(baseBin, tmpRoot, fmt.Sprintf("warmup-base-%d", w), mode); err != nil {
+			if _, err := runPerfRound(baseBin, tmpRoot, fmt.Sprintf("warmup-base-%d", w), mode, false); err != nil {
 				fatal("base warmup %d failed: %v", w+1, err)
 			}
-			if _, err := runPerfRound(headBin, tmpRoot, fmt.Sprintf("warmup-head-%d", w), mode); err != nil {
+			if _, err := runPerfRound(headBin, tmpRoot, fmt.Sprintf("warmup-head-%d", w), mode, true); err != nil {
 				fatal("head warmup %d failed: %v", w+1, err)
 			}
 		}
@@ -276,23 +329,23 @@ func main() {
 		for r := 0; r < numRounds; r++ {
 			// Alternate order every round (B->H, H->B, B->H, ...) to cancel temporal drift.
 			if r%2 == 0 {
-				sampleB, err := runPerfRound(baseBin, tmpRoot, fmt.Sprintf("base-round-%d", r), mode)
+				sampleB, err := runPerfRound(baseBin, tmpRoot, fmt.Sprintf("base-round-%d", r), mode, false)
 				if err != nil {
 					fatal("base round %d failed: %v", r+1, err)
 				}
 				appendSample(baseCollected, sampleB)
-				sampleH, err := runPerfRound(headBin, tmpRoot, fmt.Sprintf("head-round-%d", r), mode)
+				sampleH, err := runPerfRound(headBin, tmpRoot, fmt.Sprintf("head-round-%d", r), mode, true)
 				if err != nil {
 					fatal("head round %d failed: %v", r+1, err)
 				}
 				appendSample(headCollected, sampleH)
 			} else {
-				sampleH, err := runPerfRound(headBin, tmpRoot, fmt.Sprintf("head-round-%d", r), mode)
+				sampleH, err := runPerfRound(headBin, tmpRoot, fmt.Sprintf("head-round-%d", r), mode, true)
 				if err != nil {
 					fatal("head round %d failed: %v", r+1, err)
 				}
 				appendSample(headCollected, sampleH)
-				sampleB, err := runPerfRound(baseBin, tmpRoot, fmt.Sprintf("base-round-%d", r), mode)
+				sampleB, err := runPerfRound(baseBin, tmpRoot, fmt.Sprintf("base-round-%d", r), mode, false)
 				if err != nil {
 					fatal("base round %d failed: %v", r+1, err)
 				}
@@ -312,11 +365,7 @@ func main() {
 				fatal("write head out: %v", err)
 			}
 		}
-		table, regressed := formatComparison(baseReport, headReport, *threshold)
-		fmt.Print(table)
-		if regressed {
-			os.Exit(1)
-		}
+		runCompareAndExit(baseReport, headReport, *threshold)
 		return
 	}
 
@@ -326,14 +375,14 @@ func main() {
 	}
 
 	for w := 0; w < numWarmup; w++ {
-		if _, err := runPerfRound(binPath, tmpRoot, fmt.Sprintf("warmup-%d", w), mode); err != nil {
+		if _, err := runPerfRound(binPath, tmpRoot, fmt.Sprintf("warmup-%d", w), mode, true); err != nil {
 			fatal("warmup round %d failed: %v", w+1, err)
 		}
 	}
 
 	collected := make(map[string][]float64)
 	for r := 0; r < numRounds; r++ {
-		sample, err := runPerfRound(binPath, tmpRoot, fmt.Sprintf("round-%d", r), mode)
+		sample, err := runPerfRound(binPath, tmpRoot, fmt.Sprintf("round-%d", r), mode, true)
 		if err != nil {
 			fatal("round %d failed: %v", r+1, err)
 		}
@@ -352,11 +401,7 @@ func main() {
 		if err != nil {
 			fatal("load baseline: %v", err)
 		}
-		table, regressed := formatComparison(base, report, *threshold)
-		fmt.Print(table)
-		if regressed {
-			os.Exit(1)
-		}
+		runCompareAndExit(base, report, *threshold)
 		return
 	}
 
@@ -371,6 +416,17 @@ func main() {
 	} else {
 		fmt.Print(formatReportTable(report))
 		fmt.Printf("\nSaved report to %s\n", *outPath)
+	}
+}
+
+func runCompareAndExit(base, head Report, threshold float64) {
+	table, regressed := formatComparison(base, head, threshold)
+	fmt.Print(table)
+	if regressed {
+		if missing := findMissingMetrics(base, head); len(missing) > 0 {
+			fmt.Fprintf(os.Stderr, "perfbench: comparison failed due to missing required metric(s): %s\n", strings.Join(missing, ", "))
+		}
+		os.Exit(1)
 	}
 }
 
@@ -406,7 +462,7 @@ func buildPerfTestBinary(repoDir, binPath, tmpRoot string) error {
 	return nil
 }
 
-func runPerfRound(binPath, tmpRoot, tag, mode string) (map[string]float64, error) {
+func runPerfRound(binPath, tmpRoot, tag, mode string, requireAll bool) (map[string]float64, error) {
 	roundDir := filepath.Join(tmpRoot, "run-"+tag)
 	if err := os.MkdirAll(roundDir, 0o755); err != nil {
 		return nil, err
@@ -414,7 +470,11 @@ func runPerfRound(binPath, tmpRoot, tag, mode string) (map[string]float64, error
 	defer os.RemoveAll(roundDir)
 
 	roundFile := filepath.Join(roundDir, "metrics.json")
-	runCmd := exec.Command(binPath, "-test.run=^TestPerfBenchSuite$", "-test.count=1", "-test.timeout=180s")
+	timeout := "300s"
+	if mode == "full" {
+		timeout = "600s"
+	}
+	runCmd := exec.Command(binPath, "-test.run=^TestPerfBenchSuite$", "-test.count=1", "-test.timeout="+timeout)
 	runCmd.Env = append(os.Environ(),
 		"TMPDIR="+roundDir,
 		"TEMP="+roundDir,
@@ -436,7 +496,38 @@ func runPerfRound(binPath, tmpRoot, tag, mode string) (map[string]float64, error
 	if err := json.Unmarshal(raw, &sample); err != nil {
 		return nil, fmt.Errorf("parse output: %w", err)
 	}
+	if requireAll {
+		if err := validateSample(sample); err != nil {
+			return nil, err
+		}
+	}
 	return sample, nil
+}
+
+func validateSample(sample map[string]float64) error {
+	var missing []string
+	var invalid []string
+	for _, spec := range metricOrder {
+		v, ok := sample[spec.key]
+		if !ok {
+			missing = append(missing, spec.key)
+			continue
+		}
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			invalid = append(invalid, fmt.Sprintf("%s=%v", spec.key, v))
+		}
+	}
+	if len(missing) > 0 || len(invalid) > 0 {
+		var parts []string
+		if len(missing) > 0 {
+			parts = append(parts, "missing required metric(s): "+strings.Join(missing, ", "))
+		}
+		if len(invalid) > 0 {
+			parts = append(parts, "invalid metric value(s): "+strings.Join(invalid, ", "))
+		}
+		return fmt.Errorf("%s", strings.Join(parts, "; "))
+	}
+	return nil
 }
 
 func appendSample(collected map[string][]float64, sample map[string]float64) {
@@ -587,6 +678,8 @@ func formatReportTable(r Report) string {
 	for _, spec := range metricOrder {
 		m, ok := r.Metrics[spec.key]
 		if !ok {
+			fmt.Fprintf(&b, "| %s | MISSING | MISSING | MISSING | < %.0f %s |\n",
+				spec.labelForMode(mode), spec.target, spec.unit)
 			continue
 		}
 		fmt.Fprintf(&b, "| %s | %.2f %s | %.2f %s | %.2f %s | < %.0f %s |\n",
@@ -667,6 +760,38 @@ func evaluateMetric(spec metricSpec, base, head Metric, threshold float64) Metri
 	return v
 }
 
+func isValidMetric(m Metric, ok bool) bool {
+	if !ok {
+		return false
+	}
+	return !math.IsNaN(m.Median) && !math.IsInf(m.Median, 0) && m.Median >= 0
+}
+
+func describeMissingSides(okB, okH bool) string {
+	switch {
+	case !okB && !okH:
+		return "missing in base & head"
+	case !okB:
+		return "missing in base"
+	default:
+		return "missing in head"
+	}
+}
+
+func findMissingMetrics(base, head Report) []string {
+	var missing []string
+	for _, spec := range metricOrder {
+		bm, okB := base.Metrics[spec.key]
+		hm, okH := head.Metrics[spec.key]
+		validB := isValidMetric(bm, okB)
+		validH := isValidMetric(hm, okH)
+		if !validB || !validH {
+			missing = append(missing, fmt.Sprintf("%s (%s)", spec.key, describeMissingSides(validB, validH)))
+		}
+	}
+	return missing
+}
+
 func formatComparison(base, head Report, threshold float64) (string, bool) {
 	regressed := false
 	mode := head.Mode
@@ -697,10 +822,31 @@ func formatComparison(base, head Report, threshold float64) (string, bool) {
 	b.WriteString("\n| Metric | Base | Head | Delta | Abs Drift | Target | Status |\n")
 	b.WriteString("| :--- | ---: | ---: | ---: | ---: | ---: | :--- |\n")
 
+	var missingDetails []string
 	for _, spec := range metricOrder {
 		bm, okB := base.Metrics[spec.key]
 		hm, okH := head.Metrics[spec.key]
-		if !okB || !okH {
+		validB := isValidMetric(bm, okB)
+		validH := isValidMetric(hm, okH)
+		if !validB || !validH {
+			regressed = true
+			side := describeMissingSides(validB, validH)
+			missingDetails = append(missingDetails, fmt.Sprintf("%s (%s)", spec.key, side))
+			baseStr := "MISSING"
+			if validB {
+				baseStr = fmt.Sprintf("%.2f %s", bm.Median, spec.unit)
+			}
+			headStr := "MISSING"
+			if validH {
+				headStr = fmt.Sprintf("%.2f %s", hm.Median, spec.unit)
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | N/A | N/A | < %.0f %s | %s: %s |\n",
+				spec.labelForMode(mode),
+				baseStr,
+				headStr,
+				spec.target, spec.unit,
+				StatusFailMissing, side,
+			)
 			continue
 		}
 		v := evaluateMetric(spec, bm, hm, threshold)
@@ -720,6 +866,9 @@ func formatComparison(base, head Report, threshold float64) (string, bool) {
 			v.Target, spec.unit,
 			v.Status,
 		)
+	}
+	if len(missingDetails) > 0 {
+		fmt.Fprintf(&b, "\n> Error: required metric(s) missing: %s\n", strings.Join(missingDetails, ", "))
 	}
 	return b.String(), regressed
 }

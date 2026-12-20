@@ -401,7 +401,7 @@ func (state *model) menuParentItemID(menu int, command string) gfx.ID {
 		}
 		return gfx.ID{}
 	}
-	idx := slices.Index(menuCommands[menu], command)
+	idx := slices.Index(state.menuCommandsFor(menu), command)
 	if idx < 0 {
 		return gfx.ID{}
 	}
@@ -423,7 +423,7 @@ func (state *model) menuCommandForItemID(id gfx.ID) (string, bool) {
 		}
 		return "", false
 	}
-	cmds := menuCommands[state.menuOpen]
+	cmds := state.menuCommandsFor(state.menuOpen)
 	for idx, cmd := range cmds {
 		if id == menuItemScope.At(idx) {
 			return cmd, cmd != ""
@@ -686,11 +686,15 @@ func (state *model) selectTopMenu(index int) {
 	}
 }
 
-func menuDividerBefore(menu, index int) bool {
-	if index <= 0 || menu < 0 || menu >= len(menuCommands) || index >= len(menuCommands[menu]) {
+func (state *model) menuDividerBefore(menu, index int) bool {
+	if index <= 0 || menu < 0 || menu >= len(menuCommands) {
 		return false
 	}
-	cmd := menuCommands[menu][index]
+	cmds := state.menuCommandsFor(menu)
+	if index >= len(cmds) {
+		return false
+	}
+	cmd := cmds[index]
 	switch menu {
 	case menuIndexFile:
 		return cmd == "Save" || cmd == "Reload from Disk" || cmd == "Close All" || cmd == "Open Folder as Workspace..." || cmd == "Print..." || cmd == "Exit"
@@ -1122,7 +1126,7 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 		state.paintRunSubmenu(canvas, size, x)
 		return
 	}
-	commands := menuCommands[state.menuOpen]
+	commands := state.menuCommandsFor(state.menuOpen)
 	count := 0
 	for _, command := range commands {
 		if command != "" {
@@ -1299,7 +1303,7 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 		command := commands[index]
 		item := gfx.Rect{X: rows.X, Y: rows.Y + float32(row)*rowHeight, Width: rows.Width, Height: rowHeight}
 		id := menuItemScope.At(index)
-		if row > 0 && menuDividerBefore(state.menuOpen, index) {
+		if row > 0 && state.menuDividerBefore(state.menuOpen, index) {
 			canvas.Fill(gfx.Rect{X: item.X + 8, Y: item.Y, Width: item.Width - 16, Height: 1}, palette.chromeLine)
 		}
 		rowHighlighted := menuHot == id || (activeFlyoutCmd != "" && command == activeFlyoutCmd)
@@ -1569,12 +1573,16 @@ func (state *model) menuSelected(command string) bool {
 		return state.folderVisible
 	case "Document Map":
 		return state.documentMapVisible
+	case logTimelineCommand:
+		return state.logTimelineVisible
 	case "Monitoring (tail -f)":
 		return state.monitors[state.paneDocument(state.activePane)] != nil
 	case "Function List":
 		return state.functionListVisible
 	case "Document List":
 		return state.documentListVisible
+	case structureOutlineCommand:
+		return state.outlineVisible || state.functionListVisible
 	case outlinePanelCommand:
 		return state.outlineVisible
 	case archiveExplorerCommand:

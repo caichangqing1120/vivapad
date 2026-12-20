@@ -1,8 +1,11 @@
 package updater
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path"
+	"strconv"
 	"strings"
 )
 
@@ -145,4 +148,62 @@ func detectWindowsManaged(execPath, resolvedPath, scoopDir, scoopGlobalDir strin
 		}
 	}
 	return ManagedInfo{}
+}
+
+// ManagedError preserves actionable instructions through wrapped update errors.
+type ManagedError struct {
+	Info ManagedInfo
+	Err  error
+}
+
+func (e *ManagedError) Error() string {
+	if e.Info.Command != "" {
+		return fmt.Sprintf("Use your system package manager (%s) to update VivaPad: %v", e.Info.Command, e.Err)
+	}
+	return fmt.Sprintf("Use your system package manager to update VivaPad: %v", e.Err)
+}
+func (e *ManagedError) Unwrap() error { return e.Err }
+
+// ManagedUpgradeCommand returns the complete, copyable command without parsing
+// localized error messages or discarding it in the UI's error summarizer.
+func ManagedUpgradeCommand(err error) string {
+	var managed *ManagedError
+	if errors.As(err, &managed) {
+		return managed.Info.Command
+	}
+	return ""
+}
+
+const debManualUpgradeCommand = "# Download the latest .deb for your architecture from\n# https://github.com/caichangqing1120/vivapad/releases/latest\nsudo apt install ./vivapad_*.deb"
+
+// dpkg ownership alone does not imply an APT repository provides this package.
+// Only recommend APT upgrade when its candidate actually has a repository source.
+func linuxDEBManaged(policy string) ManagedInfo {
+	info := ManagedInfo{Managed: true, Manager: "dpkg (.deb)", Command: debManualUpgradeCommand}
+	candidate, current := "", ""
+	for _, line := range strings.Split(policy, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == "Candidate:" {
+			candidate = fields[1]
+			continue
+		}
+		if len(fields) == 3 && fields[0] == "***" {
+			current = fields[1]
+			continue
+		}
+		if len(fields) == 2 {
+			if _, err := strconv.Atoi(fields[1]); err == nil {
+				current = fields[0]
+				continue
+			}
+		}
+		if candidate != "" && candidate != "(none)" && current == candidate && len(fields) >= 3 {
+			if _, err := strconv.Atoi(fields[0]); err == nil && fields[len(fields)-1] == "Packages" {
+				info.Manager = "APT"
+				info.Command = "sudo apt update && sudo apt install --only-upgrade vivapad"
+				return info
+			}
+		}
+	}
+	return info
 }

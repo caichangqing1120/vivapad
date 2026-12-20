@@ -20,6 +20,7 @@ type LaunchRequest struct {
 	StreamID       string   `json:"stream_id,omitempty"`
 	StreamKind     string   `json:"stream_kind,omitempty"` // "start", "chunk", or "end"
 	StreamTitle    string   `json:"stream_title,omitempty"`
+	Wait           bool     `json:"wait,omitempty"`
 }
 
 // EndpointPath returns the OS-appropriate IPC endpoint inside configDir.
