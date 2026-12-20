@@ -94,9 +94,12 @@ func (state *model) confirmTrash() {
 	state.closedHistory = slices.DeleteFunc(state.closedHistory, func(entry recent.Entry) bool { return entry.Path == path })
 	var recentError error
 	if state.recentPath != "" {
-		recentError = recent.Save(state.recentPath, state.recentEntries)
+		recentError = recent.Remove(state.recentPath, path)
 	}
-	closedError := state.saveClosedHistory()
+	var closedError error
+	if state.closedPath != "" {
+		closedError = recent.Remove(state.closedPath, path)
+	}
 	if recentError != nil {
 		state.notice = "File moved, but recent history was not saved: " + recentError.Error()
 		if closedError != nil {

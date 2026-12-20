@@ -64,6 +64,41 @@ func TestNPPImportWriterBackupAndPatch(t *testing.T) {
 	}
 }
 
+func TestNPPImportPreferencesMergePreservesOtherWindowChanges(t *testing.T) {
+	state := nppWriterModel(t)
+	if err := preferences.Save(state.preferencesPath, preferences.Default()); err != nil {
+		t.Fatal(err)
+	}
+	width := 8
+	plan := &nppimport.Plan{Preferences: nppimport.PreferencesPatch{TabWidth: &width}}
+	writer := newNPPImportWriter(state, plan)
+	defer writer.close()
+	existing, err := writer.existing()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another window changes known fields after this import took its snapshot.
+	other, err := preferences.Load(state.preferencesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other.ShowEOL = true
+	other.FontSize = 22
+	if err := preferences.Save(state.preferencesPath, other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nppimport.Apply(plan, writer, nppimport.ApplyOptions{Existing: existing}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := preferences.Load(state.preferencesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.TabWidth != 8 || !saved.ShowEOL || saved.FontSize != 22 {
+		t.Fatalf("import overwrote another window's settings: %+v", saved)
+	}
+}
+
 func TestNPPImportBackupFailureWritesNothing(t *testing.T) {
 	state := nppWriterModel(t)
 	old := []syntax.UDL{{Name: "Old", Extensions: []string{"old"}}}

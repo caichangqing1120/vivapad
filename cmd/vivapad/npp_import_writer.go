@@ -60,7 +60,9 @@ func newNPPImportWriter(state *model, plan *nppimport.Plan) *nppImportWriter {
 	if plan.Session != nil {
 		w.paths[nppimport.Session] = state.sessionPath
 	}
-	if state.preferencesPath != "" {
+	if layout := state.storageLayout(); layout.SettingsDir != "" {
+		w.configDir = layout.SettingsDir
+	} else if state.preferencesPath != "" {
 		w.configDir = filepath.Dir(state.preferencesPath)
 	} else if state.sessionPath != "" {
 		w.configDir = filepath.Dir(state.sessionPath)
@@ -275,8 +277,11 @@ func (w *nppImportWriter) SaveRunCommands(items []runcommand.Named) error {
 	return nil
 }
 func (w *nppImportWriter) MergePreferences(patch nppimport.PreferencesPatch) error {
-	merged := patch.Merge(w.prefs)
-	if err := preferences.Save(w.paths[nppimport.Preference], merged); err != nil {
+	base := w.prefs
+	merged := patch.Merge(base)
+	// Apply only the imported fields to the latest settings on disk so other
+	// windows keep their own changes and unknown fields.
+	if err := preferences.SaveMerged(w.paths[nppimport.Preference], base, merged); err != nil {
 		return err
 	}
 	w.prefs = merged

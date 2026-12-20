@@ -51,11 +51,10 @@ func TestApplyIncomingLaunchRequestOpensRelativeFileAndJumpsLine(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sessionPath := filepath.Join(dir, "session.json")
-	if err := state.listenForLaunchRequests(sessionPath); err != nil {
+	if err := state.listenForLaunchRequests(dir); err != nil {
 		t.Fatal(err)
 	}
-	endpoint := singleInstanceEndpoint(sessionPath)
+	endpoint := singleInstanceEndpoint(dir)
 	request := singleinstance.LaunchRequest{
 		Args: []string{"hello.txt:2"},
 		Cwd:  dir,

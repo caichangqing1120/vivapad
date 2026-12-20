@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -462,10 +461,10 @@ func (state *model) jumpToTimelineBucket(doc *document.Document, b logfilter.Tim
 // Saved & Shareable Filter Rule Sets (P2-2)
 
 func (state *model) logRuleSetsPath() string {
-	if state == nil || state.sessionPath == "" {
+	if state == nil {
 		return ""
 	}
-	return filepath.Join(filepath.Dir(state.sessionPath), "log-rulesets.json")
+	return state.storageLayout().LogRuleSetsFile()
 }
 
 func (state *model) loadSavedLogRuleSets() {

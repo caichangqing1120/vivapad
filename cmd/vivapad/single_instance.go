@@ -7,11 +7,11 @@ import (
 	"vivapad/internal/singleinstance"
 )
 
-func singleInstanceEndpoint(sessionPath string) string {
-	if sessionPath == "" {
+func singleInstanceEndpoint(runtimeDir string) string {
+	if runtimeDir == "" {
 		return ""
 	}
-	return singleinstance.EndpointPath(filepath.Dir(sessionPath))
+	return singleinstance.EndpointPath(runtimeDir)
 }
 
 func parseLaunchPlanInDir(args []string, cwd string) launchPlan {
@@ -35,8 +35,8 @@ func parseLaunchPlanInDir(args []string, cwd string) launchPlan {
 	return plan
 }
 
-func tryForwardSingleInstance(sessionPath string, args []string, piped string, pipedTruncated bool, hasStdin bool) bool {
-	endpoint := singleInstanceEndpoint(sessionPath)
+func tryForwardSingleInstance(runtimeDir string, args []string, piped string, pipedTruncated bool, hasStdin bool) bool {
+	endpoint := singleInstanceEndpoint(runtimeDir)
 	if endpoint == "" {
 		return false
 	}
@@ -51,8 +51,8 @@ func tryForwardSingleInstance(sessionPath string, args []string, piped string, p
 	return err == nil && forwarded
 }
 
-func (state *model) listenForLaunchRequests(sessionPath string) error {
-	endpoint := singleInstanceEndpoint(sessionPath)
+func (state *model) listenForLaunchRequests(runtimeDir string) error {
+	endpoint := singleInstanceEndpoint(runtimeDir)
 	if endpoint == "" {
 		return nil
 	}

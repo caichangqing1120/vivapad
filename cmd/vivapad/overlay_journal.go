@@ -231,7 +231,11 @@ func (state *model) removeOverlayJournal(doc *document.Document) error {
 			return ctx.Err()
 		}
 	}
-	path := overlaylog.LogPath(filepath.Join(filepath.Dir(state.sessionPath), "large-recovery"), doc.Path)
+	recoveryDir := state.largeRecoveryDir()
+	if recoveryDir == "" {
+		recoveryDir = filepath.Join(filepath.Dir(state.sessionPath), "large-recovery")
+	}
+	path := overlaylog.LogPath(recoveryDir, doc.Path)
 	if err != nil && !errors.Is(err, overlaylog.ErrLocked) {
 		if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
 			err = nil

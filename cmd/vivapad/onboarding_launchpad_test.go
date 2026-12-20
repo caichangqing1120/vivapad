@@ -240,8 +240,12 @@ func TestOnboardingQuickSetupAndKeymapPresetPersistAcrossRestarts(t *testing.T) 
 	if err != nil {
 		t.Fatalf("preferences.Load: %v", err)
 	}
-	if !stored.OnboardingDismissed || stored.KeymapPreset != "vscode" {
-		t.Fatalf("persisted preferences = %+v, want OnboardingDismissed=true KeymapPreset=vscode", stored)
+	local, err := preferences.LoadLocal(filepath.Join(dir, "local-state.json"))
+	if err != nil {
+		t.Fatalf("preferences.LoadLocal: %v", err)
+	}
+	if !local.OnboardingDismissed || stored.KeymapPreset != "vscode" {
+		t.Fatalf("persisted preferences = %+v, local = %+v, want OnboardingDismissed=true KeymapPreset=vscode", stored, local)
 	}
 
 	// 5. Next launch with non-empty file does NOT show tip bar and retains active VS Code keymap preset highlight.

@@ -49,8 +49,8 @@ func (state *model) ensureLocalHistoryStore() *localhistory.Store {
 	if state.localHistoryStore != nil {
 		return state.localHistoryStore
 	}
-	if state.sessionPath != "" {
-		state.localHistoryStore = localhistory.NewStore(filepath.Join(filepath.Dir(state.sessionPath), "history"))
+	if layout := state.storageLayout(); layout.StateDir != "" {
+		state.localHistoryStore = localhistory.NewStore(layout.LocalHistoryDir())
 	} else if state.preferencesPath != "" {
 		state.localHistoryStore = localhistory.NewStore(filepath.Join(filepath.Dir(state.preferencesPath), "history"))
 	}

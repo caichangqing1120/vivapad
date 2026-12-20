@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -22,10 +21,10 @@ const (
 )
 
 func (state *model) customThemesPath() string {
-	if state == nil || state.sessionPath == "" {
+	if state == nil {
 		return ""
 	}
-	return filepath.Join(filepath.Dir(state.sessionPath), "custom-themes.json")
+	return state.storageLayout().CustomThemesFile()
 }
 
 func (state *model) loadSavedCustomThemes() {

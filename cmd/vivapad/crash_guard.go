@@ -50,10 +50,7 @@ func (state *model) crashDir() string {
 	if state.crashDirOverride != "" {
 		return state.crashDirOverride
 	}
-	if state.sessionPath != "" {
-		return filepath.Join(filepath.Dir(state.sessionPath), "crashes")
-	}
-	return ""
+	return state.storageLayout().CrashesDir()
 }
 
 func (state *model) initCrashGuard() {

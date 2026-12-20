@@ -62,10 +62,13 @@ func main() {
 		}
 		return
 	}
+	layout, sessionPath, layoutErr := prepareStorageLayout()
+	if layoutErr != nil {
+		log.Printf("configuration migration unavailable: %v", layoutErr)
+	}
 	liveColdStdin := false
 	if (plan.readStdin || (len(plan.targets) == 0 && stdinIsPiped())) && !plan.formatJSON && !independent {
-		sessionPath, _ := defaultSessionPath()
-		if tryStreamStdinToSingleInstance(sessionPath, os.Stdin, "stdin (live)") {
+		if tryStreamStdinToSingleInstance(layout.RuntimeDir, os.Stdin, "stdin (live)") {
 			return
 		}
 	}
@@ -82,11 +85,10 @@ func main() {
 			log.Printf("failed to read piped stdin: %v", stdinErr)
 		}
 	}
-	sessionPath, err := defaultSessionPath()
-	if err != nil {
-		log.Printf("session storage unavailable: %v", err)
+	if sessionPath == "" {
+		log.Printf("session storage unavailable")
 	}
-	if !independent && tryForwardSingleInstance(sessionPath, args, piped, pipedTruncated, plan.readStdin || piped != "") {
+	if !independent && tryForwardSingleInstance(layout.RuntimeDir, args, piped, pipedTruncated, plan.readStdin || piped != "") {
 		return
 	}
 	if err := fileassociation.Register(); err != nil {
@@ -96,7 +98,7 @@ func main() {
 		runtime.LockOSThread()
 	}
 	var canvas gfx.Canvas
-	state := newStartupModelMode(plan.paths(), sessionPath, independent)
+	state := newStartupModelLayout(plan.paths(), layout, sessionPath, independent)
 	state.applyLaunchPlan(plan, piped, pipedTruncated)
 	defer privilegedsave.CloseSession()
 	state.systemLanguages = app.PreferredLanguages
@@ -136,7 +138,7 @@ func main() {
 			}
 			if !independent {
 				// The event loop outlives this callback. handleClosed releases both registrations.
-				if err := state.listenForLaunchRequests(sessionPath); err != nil && !errors.Is(err, singleinstance.ErrAlreadyRunning) {
+				if err := state.listenForLaunchRequests(layout.RuntimeDir); err != nil && !errors.Is(err, singleinstance.ErrAlreadyRunning) {
 					log.Printf("single-instance forwarding unavailable: %v", err)
 				}
 				if hkHandle, regErr := globalhotkey.Register(globalhotkey.DefaultShortcut, func() {

@@ -107,13 +107,13 @@ type extRow struct {
 
 func (state *model) ensureExtensions() *extensionUIState {
 	if state.extensions == nil {
-		configDir := ""
-		if state.preferencesPath != "" {
-			configDir = filepath.Dir(state.preferencesPath)
-		}
-		extDir := ""
-		grantsPath := ""
-		if configDir != "" {
+		layout := state.storageLayout()
+		extDir := layout.ExtensionsDir()
+		// Permission grants are machine-local: never place them in the portable
+		// settings/sync directory.
+		grantsPath := layout.ExtensionGrantsFile()
+		if extDir == "" && state.preferencesPath != "" {
+			configDir := filepath.Dir(state.preferencesPath)
 			extDir = filepath.Join(configDir, "extensions")
 			grantsPath = filepath.Join(configDir, "extension-grants.json")
 		}

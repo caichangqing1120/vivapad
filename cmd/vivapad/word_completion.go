@@ -86,8 +86,8 @@ func (state *model) startFunctionCompletion() {
 
 func (state *model) functionCatalog(language string) (*completion.FunctionCatalog, error) {
 	spec, _ := syntax.LanguageByMode(language)
-	directory := ""
-	if state.preferencesPath != "" {
+	directory := state.storageLayout().SettingsDir
+	if directory == "" && state.preferencesPath != "" {
 		directory = filepath.Dir(state.preferencesPath)
 	}
 	return completion.LoadFunctionCatalog(directory, spec.NPPName)

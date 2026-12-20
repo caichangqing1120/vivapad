@@ -22,6 +22,7 @@ import (
 	"vivapad/internal/recovery"
 	"vivapad/internal/runcommand"
 	"vivapad/internal/searchfiles"
+	"vivapad/internal/sharepack"
 	"vivapad/internal/shortcuts"
 	"vivapad/internal/singleinstance"
 	"vivapad/internal/syntax"
@@ -557,6 +558,9 @@ type modelSessionSyncState struct {
 	authorizeSave               func(string, []byte, []byte) error
 	launchAdministrator         func(string) error
 	sessionPath                 string
+	storage                     sharepack.Paths
+	localStatePath              string
+	preferencesBase             preferences.State
 	removeRecovery              func(string) error
 	recoveryPath                string
 	recoveryWriter              *recovery.Writer

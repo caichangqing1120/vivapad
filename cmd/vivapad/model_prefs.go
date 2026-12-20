@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -133,9 +134,22 @@ func (state *model) savePreferences() error {
 		return errors.New("settings storage unavailable")
 	}
 	stored := state.currentPreferences()
-	if err := preferences.Save(state.preferencesPath, stored); err != nil {
+	// Merge only this window's dirty fields into the latest settings on disk so
+	// other windows keep their own changes and unknown fields.
+	if err := preferences.SaveMerged(state.preferencesPath, state.preferencesBase, stored); err != nil {
 		state.notice = "Settings not saved: " + err.Error()
 		return err
+	}
+	state.preferencesBase = stored
+	localPath := state.localStatePath
+	if localPath == "" && state.preferencesPath != "" {
+		localPath = filepath.Join(filepath.Dir(state.preferencesPath), "local-state.json")
+	}
+	if localPath != "" {
+		if err := preferences.SaveLocal(localPath, stored.Local()); err != nil {
+			state.notice = "Local window state not saved: " + err.Error()
+			return err
+		}
 	}
 	return nil
 }

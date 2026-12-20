@@ -181,10 +181,10 @@ func (state *model) applyImportedSharePack(pack sharepack.Pack) (sharepack.Summa
 }
 
 func (state *model) langPacksDir() string {
-	if state == nil || state.sessionPath == "" {
+	if state == nil {
 		return ""
 	}
-	return filepath.Join(filepath.Dir(state.sessionPath), "langpacks")
+	return state.storageLayout().LangPacksDir()
 }
 
 func (state *model) requestInstallLanguagePack() {
@@ -390,8 +390,8 @@ func (state *model) paintSharePackDialog(canvas *gfx.Canvas, size gfx.Size) {
 		gfx.Rect{X: sec3.X + 14, Y: sec3.Y + 8, Width: sec3.Width - 28, Height: 18},
 		gfx.TextStyle{Size: 12, Weight: gfx.WeightSemibold, Color: palette.text})
 	activeDir := defaultBaseConfigDir()
-	if state.sessionPath != "" {
-		activeDir = filepath.Dir(state.sessionPath)
+	if layout := state.storageLayout(); layout.SettingsDir != "" {
+		activeDir = layout.SettingsDir
 	}
 	syncBtnY := sec3.Y + sec3H - btnH - 8
 	dirW := max(float32(40), sec3.Width-220)

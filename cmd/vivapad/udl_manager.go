@@ -400,7 +400,7 @@ func (state *model) writeUDLJSON(path string, data []byte) error {
 			return errors.New(state.tr("destination is open in the editor", "目标文件正在编辑器中打开"))
 		}
 	}
-	return privatejson.WriteAtomic(target, data)
+	return privatejson.WriteAtomicNoLock(target, data)
 }
 
 func (state *model) applyUDLHighlight(doc *document.Document, snapshot *components.CodeEditorSnapshot) {

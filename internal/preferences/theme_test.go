@@ -30,7 +30,7 @@ func TestThemeSettingsMigrateAndRoundTrip(t *testing.T) {
 		}
 	}
 	data, err := os.ReadFile(path)
-	if err != nil || !strings.Contains(string(data), `"theme":"follow-system"`) {
+	if err != nil || !strings.Contains(string(data), `"theme": "follow-system"`) {
 		t.Fatalf("saved settings = %s, %v", data, err)
 	}
 	if err := os.WriteFile(path, []byte(strings.ReplaceAll(string(data), `"follow-system"`, `"unknown-theme"`)), 0600); err != nil {

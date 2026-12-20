@@ -401,6 +401,11 @@ func (state *model) resetPreferences() {
 		state.preferencesNotice = state.tr("Could not reset preferences", "无法恢复默认设置") + ": " + err.Error()
 		return
 	}
+	state.preferencesBase = defaults
+	var localErr error
+	if state.localStatePath != "" {
+		localErr = preferences.SaveLocal(state.localStatePath, preferences.LocalState{})
+	}
 	state.applyPreferences(defaults)
 	state.closeAllMenus()
 	state.tabPicker.open = false
@@ -408,6 +413,9 @@ func (state *model) resetPreferences() {
 	state.resetUpdateChannelOrSourceState()
 	state.openPrintPreferenceFields()
 	state.preferencesNotice = state.tr("Default preferences restored", "已恢复默认设置")
+	if localErr != nil {
+		state.preferencesNotice += "; " + state.tr("local state not reset", "本机状态未重置") + ": " + localErr.Error()
+	}
 }
 
 func (state *model) openConfigFolder() {
@@ -415,7 +423,10 @@ func (state *model) openConfigFolder() {
 		state.preferencesNotice = state.tr("Settings storage is unavailable", "设置目录不可用")
 		return
 	}
-	path := filepath.Dir(state.preferencesPath)
+	path := state.storageLayout().SettingsDir
+	if path == "" {
+		path = filepath.Dir(state.preferencesPath)
+	}
 	err := os.MkdirAll(path, 0700)
 	if err == nil {
 		err = external.OpenFolder(path)

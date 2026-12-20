@@ -2,16 +2,11 @@ package preferences
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
 	"unicode/utf8"
 
 	"vivapad/internal/datetime"
 	"vivapad/internal/printing"
-	"vivapad/internal/privatejson"
 	"vivapad/internal/websearch"
 )
 
@@ -73,31 +68,39 @@ type State struct {
 	ShowWrapSymbol         bool   `json:"show_wrap_symbol,omitempty"`
 	// ChangeHistoryView selects how the change history is drawn: "margin"
 	// (default lane), "indicator" (in-text marks only), "both", or "off".
-	ChangeHistoryView     string            `json:"change_history_view,omitempty"`
-	ShowNonPrinting       bool              `json:"show_non_printing,omitempty"`
-	ShowControls          bool              `json:"show_controls,omitempty"`
-	NPCMode               string            `json:"npc_mode,omitempty"`
-	NPCIncludeControls    bool              `json:"npc_include_controls,omitempty"`
-	EditorFontFamily      string            `json:"editor_font_family,omitempty"`
-	RainbowCSV            bool              `json:"rainbow_csv"`
-	AutoDetectLanguage    bool              `json:"auto_detect_language"`
-	EditorConfigEnabled   bool              `json:"editorconfig_enabled"`
-	GroupLargeTypingUndo  bool              `json:"group_large_typing_undo"`
-	StickyScrollDisabled  bool              `json:"sticky_scroll_disabled,omitempty"`
-	FontLigaturesDisabled bool              `json:"font_ligatures_disabled,omitempty"`
-	SmoothScrollDisabled  bool              `json:"smooth_scroll_disabled,omitempty"`
-	PrefsWidth            int               `json:"prefs_width,omitempty"`
-	PrefsHeight           int               `json:"prefs_height,omitempty"`
-	LeftDockWidth         int               `json:"left_dock_width,omitempty"`
-	ResultPanelHeight     int               `json:"result_panel_height,omitempty"`
-	FindHistory           []string          `json:"find_history,omitempty"`
-	ReplaceHistory        []string          `json:"replace_history,omitempty"`
-	AutoSaveMode          string            `json:"auto_save_mode,omitempty"`
-	AutoSaveDelayMs       int               `json:"auto_save_delay_ms,omitempty"`
-	OnboardingDismissed   bool              `json:"onboarding_dismissed,omitempty"`
-	KeymapPreset          string            `json:"keymap_preset,omitempty"`
-	Print                 printing.Settings `json:"print_settings"`
-	WebSearch             websearch.Config  `json:"web_search,omitzero"`
+	ChangeHistoryView     string `json:"change_history_view,omitempty"`
+	ShowNonPrinting       bool   `json:"show_non_printing,omitempty"`
+	ShowControls          bool   `json:"show_controls,omitempty"`
+	NPCMode               string `json:"npc_mode,omitempty"`
+	NPCIncludeControls    bool   `json:"npc_include_controls,omitempty"`
+	EditorFontFamily      string `json:"editor_font_family,omitempty"`
+	RainbowCSV            bool   `json:"rainbow_csv"`
+	AutoDetectLanguage    bool   `json:"auto_detect_language"`
+	EditorConfigEnabled   bool   `json:"editorconfig_enabled"`
+	GroupLargeTypingUndo  bool   `json:"group_large_typing_undo"`
+	StickyScrollDisabled  bool   `json:"sticky_scroll_disabled,omitempty"`
+	FontLigaturesDisabled bool   `json:"font_ligatures_disabled,omitempty"`
+	SmoothScrollDisabled  bool   `json:"smooth_scroll_disabled,omitempty"`
+	// Local-only volatile state is kept here for source compatibility with
+	// existing callers, but it is never serialized into settings.json. Use
+	// Local()/SetLocal() and LoadLocal()/SaveLocal() to persist it under the
+	// machine-local state directory.
+	PrefsWidth          int               `json:"-"`
+	PrefsHeight         int               `json:"-"`
+	LeftDockWidth       int               `json:"-"`
+	ResultPanelHeight   int               `json:"-"`
+	FindHistory         []string          `json:"-"`
+	ReplaceHistory      []string          `json:"-"`
+	OnboardingDismissed bool              `json:"-"`
+	AutoSaveMode        string            `json:"auto_save_mode,omitempty"`
+	AutoSaveDelayMs     int               `json:"auto_save_delay_ms,omitempty"`
+	KeymapPreset        string            `json:"keymap_preset,omitempty"`
+	Print               printing.Settings `json:"print_settings"`
+	WebSearch           websearch.Config  `json:"web_search,omitzero"`
+
+	// extra preserves unknown fields from supported settings versions so they
+	// survive a load/save round trip.
+	extra map[string]json.RawMessage
 }
 
 type diskState struct {
@@ -243,120 +246,4 @@ func validateSearchHistory(kind string, entries []string) error {
 		}
 	}
 	return nil
-}
-
-func Load(path string) (State, error) {
-	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return Default(), nil
-	}
-	if err != nil {
-		return State{}, err
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return State{}, err
-	}
-	if info.Size() > maxSize {
-		return State{}, fmt.Errorf("settings exceed 64 KiB")
-	}
-	decoder := json.NewDecoder(io.LimitReader(file, maxSize))
-	decoder.DisallowUnknownFields()
-	var stored diskState
-	if err := decoder.Decode(&stored); err != nil {
-		return State{}, err
-	}
-	var extra json.RawMessage
-	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		return State{}, fmt.Errorf("settings have trailing data")
-	}
-	if stored.Version < 1 || stored.Version > version {
-		return State{}, fmt.Errorf("unsupported settings version %d", stored.Version)
-	}
-	if stored.Version == 1 {
-		stored.State.SubFontSize = stored.State.FontSize
-		stored.State.ZoomSync = false
-	}
-	if stored.Version < 3 {
-		stored.State.Print = printing.DefaultSettings()
-	}
-	if stored.Version < 4 {
-		stored.State.ShowIndentGuides = true
-	}
-	if stored.Version < 5 {
-		stored.State.ShowControls = true
-	}
-	if stored.Version < 6 {
-		// Older files had no setting: keep the margin on, as it was before.
-		stored.State.ChangeHistoryView = "margin"
-	}
-	if stored.Version < 10 {
-		stored.State.RestorePreviousSession = true
-		stored.State.RestoreUnsavedChanges = false
-		stored.State.RestoreTemporaryFiles = false
-	}
-	if stored.Version < 11 {
-		stored.State.AdminSaveCacheMinutes = 10
-	}
-	if stored.Version < 12 {
-		stored.State.RainbowCSV = true
-		stored.State.AutoDetectLanguage = true
-		stored.State.EditorConfigEnabled = true
-	}
-	if stored.State.DateTimeFormat == "" {
-		stored.State.DateTimeFormat = datetime.DefaultFormat
-	}
-	if stored.State.NPCMode == "" {
-		stored.State.NPCMode = "abbreviation"
-	}
-	stored.State.Theme = stored.State.Theme.Normalized()
-	stored.State.defaultGeneral()
-	if err := stored.State.validate(); err != nil {
-		return State{}, err
-	}
-	return stored.State, nil
-}
-
-func Save(path string, state State) error {
-	state.Theme = state.Theme.Normalized()
-	state.defaultGeneral()
-	if err := state.validate(); err != nil {
-		return err
-	}
-	data, err := json.Marshal(diskState{Version: version, State: state})
-	if err != nil {
-		return err
-	}
-	directory := filepath.Dir(path)
-	if err := os.MkdirAll(directory, 0700); err != nil {
-		return err
-	}
-	info, err := os.Lstat(directory)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("settings directory is not a regular directory")
-	}
-	if err := os.Chmod(directory, 0700); err != nil {
-		return err
-	}
-	file, err := os.CreateTemp(directory, ".vivapad-settings-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	if _, err := file.Write(data); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return privatejson.Replace(file.Name(), path)
 }

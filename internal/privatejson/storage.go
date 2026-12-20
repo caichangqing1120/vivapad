@@ -9,6 +9,38 @@ import (
 	"path/filepath"
 )
 
+// ReadRegularFile reads path after verifying it is a bounded regular file and
+// that the opened handle still refers to the same file.
+func ReadRegularFile(path string, limit int64) ([]byte, error) {
+	bound, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !bound.Mode().IsRegular() || bound.Size() > limit {
+		return nil, fmt.Errorf("invalid configuration file size or type")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > limit || !os.SameFile(bound, info) {
+		return nil, fmt.Errorf("invalid configuration file size or type")
+	}
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("invalid configuration file size or type")
+	}
+	return data, nil
+}
+
 func Load(path string, limit int64, dst any) error {
 	if path == "" {
 		return nil
@@ -48,6 +80,7 @@ func Load(path string, limit int64, dst any) error {
 	return nil
 }
 
+// Save writes value to path under the cross-process lock for path.
 func Save(path string, limit int64, value any) error {
 	if path == "" {
 		return errors.New("configuration storage unavailable")
@@ -62,7 +95,32 @@ func Save(path string, limit int64, value any) error {
 	return WriteAtomic(path, data)
 }
 
+// WriteAtomic writes data to path atomically while holding the cross-process
+// lock for path.
 func WriteAtomic(path string, data []byte) error {
+	if path == "" {
+		return errors.New("choose a path before saving")
+	}
+	return WithLock(path, func() error {
+		return WriteAtomicLocked(path, data)
+	})
+}
+
+// WriteAtomicNoLock writes data to path atomically without an advisory lock.
+// Use it for user-chosen export destinations, where an extra lock entry for an
+// arbitrary export path is unnecessary; shared configuration files must use
+// WriteAtomic.
+func WriteAtomicNoLock(path string, data []byte) error {
+	return writeAtomic(path, data)
+}
+
+// WriteAtomicLocked writes data to path atomically. The caller must already
+// hold the lock for path (for example through WithLock).
+func WriteAtomicLocked(path string, data []byte) error {
+	return writeAtomic(path, data)
+}
+
+func writeAtomic(path string, data []byte) error {
 	if path == "" {
 		return errors.New("choose a path before saving")
 	}
@@ -70,15 +128,19 @@ func WriteAtomic(path string, data []byte) error {
 	if err := os.MkdirAll(directory, 0700); err != nil {
 		return err
 	}
-	info, err := os.Lstat(directory)
+	resolved, err := filepath.EvalSymlinks(directory)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(resolved)
 	if err != nil {
 		return err
 	}
 	if !info.IsDir() {
 		return fmt.Errorf("configuration directory is not a regular directory")
 	}
-	if info, err := os.Lstat(path); err == nil {
-		if !info.Mode().IsRegular() {
+	if existing, err := os.Lstat(path); err == nil {
+		if !existing.Mode().IsRegular() {
 			return fmt.Errorf("configuration target is not a regular file")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -90,6 +152,9 @@ func WriteAtomic(path string, data []byte) error {
 	}
 	defer os.Remove(temp.Name())
 	defer temp.Close()
+	if err := temp.Chmod(0600); err != nil {
+		return err
+	}
 	if _, err := temp.Write(data); err != nil {
 		return err
 	}
