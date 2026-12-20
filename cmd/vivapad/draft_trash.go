@@ -121,6 +121,80 @@ func (state *model) recordClosedDraftChecked(doc *document.Document) (bool, erro
 	return recorded && entry.Truncated, nil
 }
 
+func (state *model) shouldAutoArchiveDraft(doc *document.Document) bool {
+	if !state.closeUnsavedDraftToTrash || doc == nil || doc.Path != "" || doc.LargeFile() != nil || doc.Editor == nil {
+		return false
+	}
+	if state.streamDocs[doc] {
+		return false
+	}
+	content := doc.Editor.String()
+	if strings.TrimSpace(content) == "" {
+		return false
+	}
+	// Auto-archive closes without confirmation only when the complete draft fits
+	// in a Closed Drafts Trash entry; larger drafts keep the confirmation flow.
+	return len(content) <= drafttrash.MaxEntryBytes
+}
+
+// autoArchiveDraftClose closes a non-empty unsaved draft tab directly into the
+// 7-day Closed Drafts Trash without prompting, and offers a one-click Undo toast.
+func (state *model) autoArchiveDraftClose(index int) bool {
+	if index < 0 || index >= len(state.space.Documents) {
+		return false
+	}
+	doc := state.space.Documents[index]
+	if !state.shouldAutoArchiveDraft(doc) {
+		return false
+	}
+	content := doc.Editor.String()
+	entry, recorded, err := state.ensureDraftTrash().Record(doc.Name, state.languageFor(doc), content, state.nowTime())
+	if err != nil {
+		state.notice = state.tr("Draft trash not saved: ", "草稿箱保存失败：") + err.Error()
+		state.showToastKind(state.notice, toastError)
+		return false
+	}
+	if !recorded {
+		return false
+	}
+	if err := state.removeOverlayJournal(doc); err != nil {
+		state.notice = state.tr("Cannot discard recovery journal: ", "无法丢弃恢复日志：") + err.Error()
+		return false
+	}
+	if err := state.space.Close(index, true); err != nil {
+		state.notice = err.Error()
+		return false
+	}
+	state.recordClosed(doc)
+	state.releaseDocument(doc)
+	state.rebindClosedDocument(doc)
+	msg := state.tr("Draft archived to Closed Drafts Trash (kept 7 days)", "草稿已移入草稿箱（保留 7 天）")
+	state.notice = msg
+	state.showToastAction(msg, state.tr("Undo", "撤销"), func() { state.undoArchivedDraft(entry) })
+	state.invalidator.Invalidate()
+	return true
+}
+
+func (state *model) undoArchivedDraft(entry drafttrash.Entry) {
+	popped, found, err := state.ensureDraftTrash().Pop(entry.ID)
+	if err != nil {
+		state.notice = state.tr("Cannot undo draft archive: ", "无法撤销草稿归档：") + err.Error()
+		state.invalidator.Invalidate()
+		return
+	}
+	if !found {
+		popped = entry
+	}
+	doc := state.restoreDraftIntoEditor(popped)
+	if popped.OrigName != "" && doc != nil && !isDefaultUntitledName(popped.OrigName) {
+		doc.Name = popped.OrigName
+	}
+	msg := state.tr("Restored draft: ", "已恢复草稿：") + popped.Title
+	state.notice = msg
+	state.showToast(msg)
+	state.invalidator.Invalidate()
+}
+
 func (state *model) rebuildDraftTrashFilter() {
 	ui := state.draftTrashUI
 	if ui == nil {
@@ -245,6 +319,9 @@ func (state *model) restoreDraftIntoEditor(entry drafttrash.Entry) *document.Doc
 	}
 	doc.Editor.Insert(entry.Content)
 	doc.Editor.MoveTo(0, false)
+	if entry.OrigName != "" && !isDefaultUntitledName(entry.OrigName) {
+		doc.Name = entry.OrigName
+	}
 	if entry.Language != "" {
 		state.languages[doc] = entry.Language
 	}

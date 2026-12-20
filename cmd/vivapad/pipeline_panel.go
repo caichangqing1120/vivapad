@@ -141,6 +141,7 @@ func (state *model) ensurePipelineUI() *pipelineUIState {
 			query:      text.NewEditor(""),
 			lastSpec:   "\x00",
 			historyIdx: -1,
+			history:    append([]string(nil), state.pipelineHistory...),
 		}
 	}
 	return state.pipelineUI
@@ -179,6 +180,10 @@ func (state *model) recordPipelineHistory(spec string) {
 	updated, changed := recordMRUHistory(ui.history, spec)
 	if changed {
 		ui.history = updated
+		state.pipelineHistory = append([]string(nil), ui.history...)
+		if state.preferencesPath != "" {
+			_ = state.savePreferences()
+		}
 	}
 	ui.historyIdx = -1
 }

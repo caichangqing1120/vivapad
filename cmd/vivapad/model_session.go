@@ -141,7 +141,11 @@ func newStartupModelMode(paths []string, sessionPath string, independent bool) *
 			state.restoreSessionPinned(stored.Pinned)
 			state.restoreSessionDirection(stored.RTL)
 			state.restoreTabColors(stored.TabColors)
+			argsOpenedFolder := state.folderVisible
 			state.restoreFolderWorkspace(stored)
+			if argsOpenedFolder {
+				state.folderVisible = true
+			}
 			state.restoreFunctionDock(stored)
 		} else {
 			state.openArguments(paths, nil)

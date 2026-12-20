@@ -203,6 +203,11 @@ func TestHexOfferIgnoresOtherErrors(t *testing.T) {
 		t.Run(entry, func(t *testing.T) {
 			state, driver := startDriver(t)
 			path := filepath.Join(t.TempDir(), "missing.txt")
+			if entry == "arguments" {
+				// New non-existent files with an existing parent open as bound tabs;
+				// use a missing parent directory to keep exercising the error path.
+				path = filepath.Join(t.TempDir(), "missing-parent", "missing.txt")
+			}
 			if entry == "reload" {
 				hexOfferWrite(t, path, "text")
 				state.openDocumentPaths([]string{path})

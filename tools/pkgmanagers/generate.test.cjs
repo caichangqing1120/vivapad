@@ -76,6 +76,13 @@ test('generateManifests writes Cask, Scoop, Winget, install.sh, and install.ps1'
     assert.match(outputs['install.sh'], new RegExp('b'.repeat(64)));
     assert.match(outputs['install.sh'], /vivapad\.desktop/);
     assert.match(outputs['install.sh'], /\[Desktop Entry\]/);
+    assert.match(outputs['install.sh'], /MimeType=[^\n]*text\/x-log/);
+    assert.match(outputs['install.sh'], /MimeType=[^\n]*application\/json/);
+    assert.match(outputs['install.sh'], /Actions=new-window;new-empty-window;/);
+    assert.match(outputs['install.sh'], /\[Desktop Action new-window\]/);
+    assert.match(outputs['install.sh'], /\[Desktop Action new-empty-window\]/);
+    assert.match(outputs['install.sh'], /--new-window %F/);
+    assert.match(outputs['install.sh'], /--new-window\nIcon=/);
     if (process.platform !== 'win32') {
       execFileSync('sh', ['-n', path.join(dir, 'install.sh')]);
     }

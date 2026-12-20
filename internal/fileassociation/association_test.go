@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -161,5 +162,36 @@ func TestNonWindowsShellRegistrationIsNoOp(t *testing.T) {
 	}
 	if err := Unregister(); err != nil {
 		t.Fatalf("Unregister() on %s = %v, want nil", runtime.GOOS, err)
+	}
+}
+
+func TestDirectoryContextMenuEntriesAndUnregister(t *testing.T) {
+	exe := `C:\Program Files\VivaPad\vivapad.exe`
+	entries := directoryContextEntries(exe)
+	if len(entries) != 6 {
+		t.Fatalf("directoryContextEntries len = %d, want 6", len(entries))
+	}
+	foundDir, foundBg := false, false
+	for _, e := range entries {
+		if e.Path == `Software\Classes\Directory\shell\VivaPad\command` && e.Value == `"`+exe+`" "%1"` {
+			foundDir = true
+		}
+		if e.Path == `Software\Classes\Directory\Background\shell\VivaPad\command` && e.Value == `"`+exe+`" "%V"` {
+			foundBg = true
+		}
+	}
+	if !foundDir || !foundBg {
+		t.Fatalf("directory/background commands missing: dir=%v bg=%v entries=%+v", foundDir, foundBg, entries)
+	}
+	keys := unregisterKeyTrees()
+	for _, want := range []string{
+		`Software\Classes\Directory\shell\VivaPad\command`,
+		`Software\Classes\Directory\shell\VivaPad`,
+		`Software\Classes\Directory\Background\shell\VivaPad\command`,
+		`Software\Classes\Directory\Background\shell\VivaPad`,
+	} {
+		if !slices.Contains(keys, want) {
+			t.Errorf("unregisterKeyTrees missing %q", want)
+		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"vivapad/internal/document"
 	"vivapad/internal/external"
 	"vivapad/internal/foldertree"
+	"vivapad/internal/globalhotkey"
 	"vivapad/internal/printing"
 	"vivapad/internal/recovery"
 	"vivapad/internal/runcommand"
@@ -537,6 +538,9 @@ func newModel() *model {
 		rainbowCSV: true, autoDetectLanguage: true, editorConfigEnabled: true,
 		lastRecovery: recovery.State{Active: -1},
 	}
+	state.globalHotkeyEnabled = true
+	state.globalHotkeyShortcut = globalhotkey.DefaultShortcut
+	state.globalHotkeyDraft = text.NewEditor(globalhotkey.DefaultShortcut)
 	state.winHeaderScheme = "A"
 	state.markdownSplit.ratio = 0.5
 	state.fontLigatures = true

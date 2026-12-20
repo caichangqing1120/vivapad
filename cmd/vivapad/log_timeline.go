@@ -19,10 +19,17 @@ import (
 	"vivapad/internal/logfilter"
 )
 
-const (
-	exportLogRuleSetCommand = "Export Log Filter Rule Set..."
-	importLogRuleSetCommand = "Import Log Filter Rule Set..."
-)
+const exportLogRuleSetCommand = "Export Log Filter Rule Set..."
+const importLogRuleSetCommand = "Import Log Filter Rule Set..."
+const logTimelineCommand = "Log Timeline"
+
+func (state *model) toggleLogTimeline() {
+	state.logTimelineVisible = !state.logTimelineVisible
+	if state.logTimelineVisible {
+		state.logTimelineMode = true
+	}
+	state.invalidator.Invalidate()
+}
 
 var (
 	timelineModeToggleID = tree.ID(page, "docmap-timeline-toggle")

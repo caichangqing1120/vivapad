@@ -8,16 +8,23 @@ import (
 	"vivapad/internal/globalhotkey"
 )
 
+var registerGlobalHotkey = globalhotkey.Register
+
 // registerGlobalHotkey performs the one startup registration and records its
 // actual outcome. Platform support alone says nothing about whether another
 // application already owns the shortcut, so the result must reach the UI.
+// The shortcut comes from the configurable global hotkey preference.
 func (state *model) registerGlobalHotkey(onTrigger func()) error {
 	register := state.hotkeyRegister
 	if register == nil {
-		register = globalhotkey.Register
+		register = registerGlobalHotkey
+	}
+	shortcut := strings.TrimSpace(state.globalHotkeyShortcut)
+	if shortcut == "" {
+		shortcut = globalhotkey.DefaultShortcut
 	}
 	state.hotkeyAttempted = true
-	handle, err := register(globalhotkey.DefaultShortcut, onTrigger)
+	handle, err := register(shortcut, onTrigger)
 	if err != nil {
 		state.globalHotkeyHandle = nil
 		state.hotkeyErr = err
@@ -32,7 +39,13 @@ func (state *model) registerGlobalHotkey(onTrigger func()) error {
 // startup registration result. failed reports a registration error so entry
 // points can render it with warning styling.
 func (state *model) globalHotkeyStatusText() (text string, failed bool) {
-	shortcut := globalhotkey.DefaultShortcut
+	if !state.globalHotkeyEnabled {
+		return state.tr("Global hotkey disabled", "全局热键已关闭"), false
+	}
+	shortcut := strings.TrimSpace(state.globalHotkeyShortcut)
+	if shortcut == "" {
+		shortcut = globalhotkey.DefaultShortcut
+	}
 	if state.hotkeyAttempted {
 		if state.hotkeyErr != nil {
 			return fmt.Sprintf(state.tr("Global Hotkey (%s): registration failed — %s", "全局热键（%s）：注册失败 — %s"),
@@ -41,6 +54,9 @@ func (state *model) globalHotkeyStatusText() (text string, failed bool) {
 		if state.globalHotkeyHandle != nil {
 			return fmt.Sprintf(state.tr("Global Hotkey (%s): registered and active.", "全局热键（%s）：已注册并生效。"), shortcut), false
 		}
+	}
+	if state.globalHotkeyStatus != "" {
+		return state.globalHotkeyStatus, state.hotkeyErr != nil
 	}
 	_, hintEN, hintZH := globalhotkey.PlatformStatus()
 	hint := hintEN

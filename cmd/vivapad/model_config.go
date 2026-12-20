@@ -164,6 +164,7 @@ func (state *model) handleWake() {
 	state.consumeCSVStatsResult()
 	state.consumeLargeSearch()
 	state.consumeLogFilter()
+	state.consumeLogJSONTrack()
 	state.consumePipelineResult()
 	state.consumeTimeSlice()
 	state.consumeLargeExtract()
@@ -181,6 +182,7 @@ func (state *model) handleWake() {
 }
 
 func (state *model) handleClosed() {
+	state.fireAllLaunchWaiters()
 	if state.launchServer != nil {
 		_ = state.launchServer.Close()
 		state.launchServer = nil
@@ -197,6 +199,7 @@ func (state *model) handleClosed() {
 	state.cancelLogMerge()
 	state.cancelCSVStats()
 	state.cancelLogFilterJob()
+	state.cancelLogJSONTrack()
 	state.cancelPipelineJob()
 	state.cancelTimeSliceJob()
 	state.cancelLargeExtract()

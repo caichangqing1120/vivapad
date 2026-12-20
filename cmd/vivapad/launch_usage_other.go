@@ -4,7 +4,11 @@ package main
 
 import "os"
 
-func writeLaunchUsage() error {
-	_, err := os.Stdout.WriteString(launchUsage)
+func writeLaunchOutput(text string) error {
+	_, err := os.Stdout.WriteString(text)
 	return err
+}
+
+func writeLaunchUsage() error {
+	return writeLaunchOutput(launchUsage)
 }

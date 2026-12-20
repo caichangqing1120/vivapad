@@ -39,6 +39,12 @@ var (
 	logFilterRowScope         = tree.Sub(page, tree.Name("log-filter-rows"))
 	logFilterRuleSetBtnID     = tree.ID(page, "log-filter-ruleset-btn")
 	logFilterRuleSetDismissID = tree.ID(page, "log-filter-ruleset-dismiss")
+	logFilterTimelineID       = tree.ID(page, "log-filter-timeline")
+	logFilterToPipelineID     = tree.ID(page, "log-filter-to-pipeline")
+	logFilterToNDJSONID       = tree.ID(page, "log-filter-to-ndjson")
+	logJSONTrackID            = tree.ID(page, "log-jsonl-track")
+	logJSONDiffID             = tree.ID(page, "log-jsonl-diff")
+	logJSONDiffBackID         = tree.ID(page, "log-jsonl-diff-back")
 )
 
 var logFilterPresets = [...]struct {
@@ -97,6 +103,13 @@ type logFilterState struct {
 	focusPend         bool
 	ruleSetMenuOpen   bool
 	job               *logFilterJob
+	trackJob          *logJSONTrackJob
+	trackRunning      bool
+	trackValue        string
+	jsonDiffOpen      bool
+	jsonDiffRows      []historyDiffRow
+	jsonDiffOffset    int
+	jsonDiffVisible   int
 }
 
 func (state *model) ensureLogFilter() *logFilterState {
@@ -384,6 +397,14 @@ func (state *model) paintLogFilterPanel(canvas *gfx.Canvas, width, y, height flo
 	closeBounds := gfx.Rect{X: right - 24, Y: y + 6, Width: 24, Height: 24}
 	right = closeBounds.X - 6
 
+	timelineLabel := state.tr("Timeline", "时间轴")
+	timelineW := min(float32(88), max(float32(54), canvas.TextWidth(timelineLabel, 11)+16))
+	timelineBounds := gfx.Rect{}
+	if width >= 620 {
+		timelineBounds = gfx.Rect{X: right - timelineW, Y: y + 6, Width: timelineW, Height: 24}
+		right = timelineBounds.X - 6
+	}
+
 	sliceLabel := state.tr("Time Slice", "时间窗")
 	sliceW := min(float32(94), max(float32(52), canvas.TextWidth(sliceLabel, 11)+16))
 	sliceBounds := gfx.Rect{}
@@ -541,6 +562,19 @@ func (state *model) paintLogFilterPanel(canvas *gfx.Canvas, width, y, height flo
 		}
 	}
 
+	if timelineBounds.Width > 0 {
+		tBg, tBorder, tInk := palette.toolbar, palette.border, palette.text
+		if state.logTimelineVisible {
+			tBg, tBorder, tInk = palette.selectedRow, palette.accent, palette.accent
+		} else if canvas.Hovered() == logFilterTimelineID {
+			tBg, tBorder = palette.hover, palette.accent
+		}
+		canvas.RoundedBorder(timelineBounds, 5, 1, tBorder, tBg)
+		canvas.LabelCenter(canvas.FitLine(timelineLabel, 11, gfx.WeightMedium, timelineBounds.Width-8), timelineBounds, gfx.TextStyle{Size: 11, Weight: gfx.WeightMedium, Color: tInk})
+		if hitButton(canvas, logFilterTimelineID, timelineBounds, state.tr("Open Log Timeline", "打开日志时间轴")) {
+			state.toggleLogTimeline()
+		}
+	}
 	if sliceBounds.Width > 0 {
 		sBg, sBorder := palette.toolbar, palette.border
 		if canvas.Hovered() == logFilterTimeSliceID {
@@ -579,6 +613,34 @@ func (state *model) paintLogFilterPanel(canvas *gfx.Canvas, width, y, height flo
 		}
 	}
 	ruleRight := width - 8
+	if width >= 560 {
+		canRelay := !lf.running && len(lf.result.Matches) > 0
+		ndLabel := state.tr("→ NDJSON", "→ 表格")
+		ndW := max(float32(64), canvas.TextWidth(ndLabel, 10.5)+14)
+		ndBounds := gfx.Rect{X: ruleRight - ndW, Y: statusY + 1, Width: ndW, Height: 19}
+		ruleRight = ndBounds.X - 6
+		plLabel := state.tr("→ Pipeline", "→ 管道")
+		plW := max(float32(64), canvas.TextWidth(plLabel, 10.5)+14)
+		plBounds := gfx.Rect{X: ruleRight - plW, Y: statusY + 1, Width: plW, Height: 19}
+		ruleRight = plBounds.X - 6
+		paintRelay := func(id gfx.ID, bounds gfx.Rect, label, hint string, run func()) {
+			bg, border, ink := palette.toolbar, palette.border, palette.muted
+			if canRelay {
+				ink = palette.text
+				if canvas.Hovered() == id {
+					bg, border = palette.hover, palette.accent
+				}
+			}
+			canvas.RoundedBorder(bounds, 4, 1, border, bg)
+			canvas.LabelCenter(canvas.FitLine(label, 10.5, gfx.WeightMedium, bounds.Width-6), bounds, gfx.TextStyle{Size: 10.5, Weight: gfx.WeightMedium, Color: ink})
+			canvas.HitWithOptions(id, bounds, hint, gfx.HitOptions{Role: gfx.RoleButton, Disabled: !canRelay, SkipFocus: true})
+			if canRelay && canvas.Clicked(id) {
+				run()
+			}
+		}
+		paintRelay(logFilterToPipelineID, plBounds, plLabel, state.tr("Send filtered lines to Text Pipeline", "将过滤结果送入流式文本管道"), state.relayLogFilterToPipeline)
+		paintRelay(logFilterToNDJSONID, ndBounds, ndLabel, state.tr("Open filtered lines in NDJSON Table view", "将过滤结果打开为 NDJSON 表格视图"), state.relayLogFilterToNDJSON)
+	}
 	var ruleSetBtnBounds gfx.Rect
 	if width >= 460 {
 		rsLabel := state.tr("Rule Sets ▾", "规则集 ▾")
@@ -625,24 +687,7 @@ func (state *model) paintLogFilterPanel(canvas *gfx.Canvas, width, y, height flo
 
 	listY := y + 58
 	listH := max(22, height-62)
-	inspectLine := ""
-	if lf.selected >= 0 && lf.selected < len(lf.result.Matches) {
-		inspectLine = lf.result.Matches[lf.selected].Text
-	} else if doc := lf.doc; doc != nil && doc.Editor != nil && doc.LargeFile() == nil {
-		raw := state.cachedDocText(doc)
-		caretByte := doc.Editor.ByteOffset(doc.Editor.Caret())
-		if caretByte < 0 {
-			caretByte = 0
-		} else if caretByte > len(raw) {
-			caretByte = len(raw)
-		}
-		lineStart := strings.LastIndexByte(raw[:caretByte], '\n') + 1
-		lineEnd := len(raw)
-		if nl := strings.IndexByte(raw[caretByte:], '\n'); nl >= 0 {
-			lineEnd = caretByte + nl
-		}
-		inspectLine = strings.TrimSuffix(raw[lineStart:lineEnd], "\r")
-	}
+	inspectLine := state.logFilterInspectLine(lf)
 	var jsonFields []logfilter.JSONField
 	var prettyJSON string
 	var hasJSON bool
@@ -725,90 +770,139 @@ func (state *model) paintLogFilterPanel(canvas *gfx.Canvas, width, y, height flo
 			state.showInActivePane(created)
 			state.invalidator.Invalidate()
 		}
-		canvas.Fill(gfx.Rect{X: drawerBounds.X + 8, Y: drawerBounds.Y + 30, Width: drawerBounds.Width - 16, Height: 1}, surface.divider)
-		bodyRect := gfx.Rect{X: drawerBounds.X + 2, Y: drawerBounds.Y + 32, Width: drawerBounds.Width - 4, Height: max(18, drawerBounds.Height-34)}
+		actionY := drawerBounds.Y + 30
+		if lf.jsonDiffOpen {
+			backLabel := state.tr("Back", "返回")
+			backW := state.settingsButtonWidth(canvas, backLabel)
+			backBtn := gfx.Rect{X: drawerBounds.X + 8, Y: actionY, Width: backW, Height: 22}
+			if state.settingsButton(canvas, logJSONDiffBackID, backBtn, backLabel, false) {
+				lf.jsonDiffOpen = false
+				lf.jsonDiffRows = nil
+			}
+			state.settingsLabel(canvas, state.tr("Diff with previous line", "与上一条对比"), gfx.Rect{X: backBtn.X + backBtn.Width + 8, Y: actionY, Width: max(20, drawerBounds.Width-backBtn.Width-24), Height: 22}, palette.text, 11, gfx.WeightSemibold)
+		} else {
+			trackLabel := state.tr("Track in Tabs", "跨标签追踪")
+			trackW := state.settingsButtonWidth(canvas, trackLabel)
+			trackBtn := gfx.Rect{X: drawerBounds.X + 8, Y: actionY, Width: trackW, Height: 22}
+			diffLabel := state.tr("Diff Previous", "与上一条对比")
+			diffW := state.settingsButtonWidth(canvas, diffLabel)
+			diffBtn := gfx.Rect{X: trackBtn.X + trackBtn.Width + 4, Y: actionY, Width: diffW, Height: 22}
+			if state.settingsButton(canvas, logJSONTrackID, trackBtn, trackLabel, false) {
+				state.startLogJSONTrack(state.logJSONTrackValue(lf))
+			}
+			if state.settingsButton(canvas, logJSONDiffID, diffBtn, diffLabel, false) {
+				state.diffLogJSONWithPrevious()
+			}
+		}
+		canvas.Fill(gfx.Rect{X: drawerBounds.X + 8, Y: drawerBounds.Y + 56, Width: drawerBounds.Width - 16, Height: 1}, surface.divider)
+		bodyRect := gfx.Rect{X: drawerBounds.X + 2, Y: drawerBounds.Y + 58, Width: drawerBounds.Width - 4, Height: max(18, drawerBounds.Height-60)}
 		canvas.HitWithOptions(logJSONPanelID, bodyRect, state.tr("JSON Inspector fields", "JSON 字段列表"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true})
-		rowH := float32(20)
-		lf.jsonFieldCount = len(jsonFields)
-		lf.jsonVisible = max(1, int(bodyRect.Height/rowH))
-		lf.jsonScroll = min(max(0, lf.jsonScroll), max(0, len(jsonFields)-lf.jsonVisible))
-		if lf.jsonSelectedField >= len(jsonFields) {
-			lf.jsonSelectedField = -1
-		}
-		canvas.Clip(bodyRect)
-		fy := bodyRect.Y + 2
-		for rIdx := 0; rIdx < lf.jsonVisible && lf.jsonScroll+rIdx < len(jsonFields); rIdx++ {
-			idx := lf.jsonScroll + rIdx
-			f := jsonFields[idx]
-			fid := logJSONFieldScope.At(idx)
-			rowRect := gfx.Rect{X: drawerBounds.X + 6, Y: fy, Width: drawerBounds.Width - 12, Height: rowH}
-			selected := lf.jsonSelectedField == idx
-			if selected {
-				canvas.Rounded(rowRect, 4, palette.selectedRow)
-			} else if canvas.Hovered() == fid {
-				canvas.Rounded(rowRect, 4, palette.hover)
+		if lf.jsonDiffOpen {
+			rowH := float32(18)
+			visible := max(1, int(bodyRect.Height/rowH))
+			lf.jsonDiffVisible = visible
+			lf.jsonDiffOffset = min(max(0, lf.jsonDiffOffset), max(0, len(lf.jsonDiffRows)-visible))
+			canvas.Clip(bodyRect)
+			dy := bodyRect.Y + 2
+			for di := 0; di < visible && lf.jsonDiffOffset+di < len(lf.jsonDiffRows); di++ {
+				row := lf.jsonDiffRows[lf.jsonDiffOffset+di]
+				prefix := " "
+				ink := palette.text
+				if row.kind < 0 {
+					prefix = "-"
+					ink = palette.diff[0]
+				} else if row.kind > 0 {
+					prefix = "+"
+					ink = palette.diff[1]
+				}
+				line := prefix + " " + row.lineNo + " " + row.text
+				canvas.Label(canvas.FitLine(line, 10.5, gfx.WeightRegular, bodyRect.Width-12), gfx.Rect{X: bodyRect.X + 6, Y: dy, Width: bodyRect.Width - 12, Height: rowH}, gfx.TextStyle{Size: 10.5, Color: ink, Mono: true})
+				dy += rowH
 			}
-			keyW := min(drawerBounds.Width*0.34, canvas.TextWidth(f.Key, 10.5)+10)
-			canvas.Label(canvas.FitLine(f.Key, 10.5, gfx.WeightMedium, keyW), gfx.Rect{X: rowRect.X + 4, Y: fy, Width: keyW, Height: rowH}, gfx.TextStyle{Size: 10.5, Weight: gfx.WeightMedium, Color: palette.accent, Mono: true})
-			rightLimit := rowRect.X + rowRect.Width - 4
-			if selected && rowRect.Width >= 200 {
-				// Inline quick action pills: Filter / Highlight / Copy
-				pillBtn := func(id gfx.ID, label string) bool {
-					pw := canvas.TextWidthWeight(label, 9.5, gfx.WeightMedium) + 10
-					pr := gfx.Rect{X: rightLimit - pw, Y: fy + 2, Width: pw, Height: rowH - 4}
-					rightLimit = pr.X - 3
-					pbg := surface.btnBg
-					if canvas.Hovered() == id {
-						pbg = surface.accentSoft
-					}
-					canvas.RoundedBorder(pr, 4, 1, surface.border, pbg)
-					canvas.LabelCenter(label, pr, gfx.TextStyle{Size: 9.5, Weight: gfx.WeightMedium, Color: palette.accent})
-					return hitButton(canvas, id, pr, label+" "+f.Key)
+			canvas.Unclip()
+		} else {
+			rowH := float32(20)
+			lf.jsonFieldCount = len(jsonFields)
+			lf.jsonVisible = max(1, int(bodyRect.Height/rowH))
+			lf.jsonScroll = min(max(0, lf.jsonScroll), max(0, len(jsonFields)-lf.jsonVisible))
+			if lf.jsonSelectedField >= len(jsonFields) {
+				lf.jsonSelectedField = -1
+			}
+			canvas.Clip(bodyRect)
+			fy := bodyRect.Y + 2
+			for rIdx := 0; rIdx < lf.jsonVisible && lf.jsonScroll+rIdx < len(jsonFields); rIdx++ {
+				idx := lf.jsonScroll + rIdx
+				f := jsonFields[idx]
+				fid := logJSONFieldScope.At(idx)
+				rowRect := gfx.Rect{X: drawerBounds.X + 6, Y: fy, Width: drawerBounds.Width - 12, Height: rowH}
+				selected := lf.jsonSelectedField == idx
+				if selected {
+					canvas.Rounded(rowRect, 4, palette.selectedRow)
+				} else if canvas.Hovered() == fid {
+					canvas.Rounded(rowRect, 4, palette.hover)
 				}
-				valToken := strings.Trim(f.Value, `"`)
-				if pillBtn(logJSONCopyValID, state.tr("Copy", "复制")) {
-					_ = app.SetClipboardText(valToken)
-					msg := fmt.Sprintf(state.tr("Copied %s", "已复制字段值 %s"), f.Key)
-					state.notice = msg
-					state.showToast(msg)
-				}
-				if pillBtn(logJSONHighlightID, state.tr("Mark", "高亮")) && valToken != "" {
-					if targetDoc := state.space.Current(); targetDoc != nil {
-						if targetDoc.LargeFile() != nil {
-							if state.largeStyledTokens == nil {
-								state.largeStyledTokens = make(map[*document.Document][tokenStyleCount]string)
-							}
-							arr := state.largeStyledTokens[targetDoc]
-							arr[state.nextAutoTokenStyle%tokenStyleCount] = valToken
-							state.largeStyledTokens[targetDoc] = arr
-						} else {
-							state.styleTokenText(targetDoc, state.nextAutoTokenStyle%tokenStyleCount, valToken)
+				keyW := min(drawerBounds.Width*0.34, canvas.TextWidth(f.Key, 10.5)+10)
+				canvas.Label(canvas.FitLine(f.Key, 10.5, gfx.WeightMedium, keyW), gfx.Rect{X: rowRect.X + 4, Y: fy, Width: keyW, Height: rowH}, gfx.TextStyle{Size: 10.5, Weight: gfx.WeightMedium, Color: palette.accent, Mono: true})
+				rightLimit := rowRect.X + rowRect.Width - 4
+				if selected && rowRect.Width >= 200 {
+					// Inline quick action pills: Filter / Highlight / Copy
+					pillBtn := func(id gfx.ID, label string) bool {
+						pw := canvas.TextWidthWeight(label, 9.5, gfx.WeightMedium) + 10
+						pr := gfx.Rect{X: rightLimit - pw, Y: fy + 2, Width: pw, Height: rowH - 4}
+						rightLimit = pr.X - 3
+						pbg := surface.btnBg
+						if canvas.Hovered() == id {
+							pbg = surface.accentSoft
 						}
-						state.nextAutoTokenStyle = (state.nextAutoTokenStyle + 1) % tokenStyleCount
-						state.invalidator.Invalidate()
+						canvas.RoundedBorder(pr, 4, 1, surface.border, pbg)
+						canvas.LabelCenter(label, pr, gfx.TextStyle{Size: 9.5, Weight: gfx.WeightMedium, Color: palette.accent})
+						return hitButton(canvas, id, pr, label+" "+f.Key)
+					}
+					valToken := strings.Trim(f.Value, `"`)
+					if pillBtn(logJSONCopyValID, state.tr("Copy", "复制")) {
+						_ = app.SetClipboardText(valToken)
+						msg := fmt.Sprintf(state.tr("Copied %s", "已复制字段值 %s"), f.Key)
+						state.notice = msg
+						state.showToast(msg)
+					}
+					if pillBtn(logJSONHighlightID, state.tr("Mark", "高亮")) && valToken != "" {
+						if targetDoc := state.space.Current(); targetDoc != nil {
+							if targetDoc.LargeFile() != nil {
+								if state.largeStyledTokens == nil {
+									state.largeStyledTokens = make(map[*document.Document][tokenStyleCount]string)
+								}
+								arr := state.largeStyledTokens[targetDoc]
+								arr[state.nextAutoTokenStyle%tokenStyleCount] = valToken
+								state.largeStyledTokens[targetDoc] = arr
+							} else {
+								state.styleTokenText(targetDoc, state.nextAutoTokenStyle%tokenStyleCount, valToken)
+							}
+							state.nextAutoTokenStyle = (state.nextAutoTokenStyle + 1) % tokenStyleCount
+							state.invalidator.Invalidate()
+						}
+					}
+					if pillBtn(logJSONFilterID, state.tr("Filter", "过滤")) && valToken != "" {
+						lf.regex = false
+						lf.invert = false
+						setSearchFieldText(lf.query, valToken)
+						state.runLogFilter()
 					}
 				}
-				if pillBtn(logJSONFilterID, state.tr("Filter", "过滤")) && valToken != "" {
-					lf.regex = false
-					lf.invert = false
-					setSearchFieldText(lf.query, valToken)
-					state.runLogFilter()
+				valX := rowRect.X + 8 + keyW
+				valW := max(16, rightLimit-valX)
+				canvas.Label(canvas.FitLine(f.Value, 10.5, gfx.WeightRegular, valW), gfx.Rect{X: valX, Y: fy, Width: valW, Height: rowH}, gfx.TextStyle{Size: 10.5, Color: palette.text, Mono: true})
+				hitW := max(20, rightLimit-rowRect.X)
+				canvas.HitWithOptions(fid, gfx.Rect{X: rowRect.X, Y: rowRect.Y, Width: hitW, Height: rowRect.Height}, f.Key+": "+f.Value, gfx.HitOptions{Role: gfx.RoleButton, Selected: selected, SkipFocus: true})
+				if canvas.Clicked(fid) {
+					if lf.jsonSelectedField == idx {
+						lf.jsonSelectedField = -1
+					} else {
+						lf.jsonSelectedField = idx
+					}
 				}
+				fy += rowH
 			}
-			valX := rowRect.X + 8 + keyW
-			valW := max(16, rightLimit-valX)
-			canvas.Label(canvas.FitLine(f.Value, 10.5, gfx.WeightRegular, valW), gfx.Rect{X: valX, Y: fy, Width: valW, Height: rowH}, gfx.TextStyle{Size: 10.5, Color: palette.text, Mono: true})
-			hitW := max(20, rightLimit-rowRect.X)
-			canvas.HitWithOptions(fid, gfx.Rect{X: rowRect.X, Y: rowRect.Y, Width: hitW, Height: rowRect.Height}, f.Key+": "+f.Value, gfx.HitOptions{Role: gfx.RoleButton, Selected: selected, SkipFocus: true})
-			if canvas.Clicked(fid) {
-				if lf.jsonSelectedField == idx {
-					lf.jsonSelectedField = -1
-				} else {
-					lf.jsonSelectedField = idx
-				}
-			}
-			fy += rowH
+			canvas.Unclip()
 		}
-		canvas.Unclip()
 	}
 }

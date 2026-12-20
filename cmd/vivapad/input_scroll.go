@@ -353,6 +353,9 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 		return scrollBoundedOffset(&state.logMergeUI.offset, len(state.logMergeUI.sources), max(1, state.logMergeUI.visible), 1, 28, event)
 	}
 	if lf := state.logFilter; lf != nil && lf.open && (event.Target == logJSONPanelID || event.Target.Scope() == logJSONFieldScope) {
+		if lf.jsonDiffOpen {
+			return scrollBoundedOffset(&lf.jsonDiffOffset, len(lf.jsonDiffRows), max(1, lf.jsonDiffVisible), 1, 18, event)
+		}
 		return scrollBoundedOffset(&lf.jsonScroll, lf.jsonFieldCount, max(1, lf.jsonVisible), 1, 20, event)
 	}
 	if lf := state.logFilter; lf != nil && lf.open && (event.Target == logFilterPaneID || event.Target.Scope() == logFilterRowScope) {

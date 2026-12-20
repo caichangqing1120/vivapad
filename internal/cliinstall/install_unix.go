@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -54,9 +55,13 @@ func InstallWithOptions(opts Options) (Result, error) {
 	}
 	linkPath := filepath.Join(dir, "vp")
 	_ = os.Remove(linkPath)
-	if err := os.Symlink(opts.ExecPath, linkPath); err != nil {
-		quoted := strings.ReplaceAll(opts.ExecPath, `"`, `\"`)
-		script := fmt.Sprintf("#!/bin/sh\nexec \"%s\" \"$@\"\n", quoted)
+	if runtime.GOOS == "darwin" {
+		script := unixLauncherScript(opts.ExecPath, true)
+		if werr := os.WriteFile(linkPath, []byte(script), 0755); werr != nil {
+			return Result{}, werr
+		}
+	} else if err := os.Symlink(opts.ExecPath, linkPath); err != nil {
+		script := posixShimScript(opts.ExecPath)
 		if werr := os.WriteFile(linkPath, []byte(script), 0755); werr != nil {
 			return Result{}, werr
 		}

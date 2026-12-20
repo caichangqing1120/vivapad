@@ -50,6 +50,7 @@ var (
 	emptyLaunchPrefsID       = tree.ID(page, "empty-launch-prefs")
 	emptyLaunchQuickSetupID  = tree.ID(page, "empty-launch-quick-setup")
 	emptyLaunchScratchDiffID = tree.ID(page, "empty-launch-scratch-diff")
+	emptyLaunchClipboardID   = tree.ID(page, "empty-launch-clipboard")
 	emptyLaunchRecentScope   = tree.Sub(page, tree.Name("empty-launch-recent"))
 )
 
@@ -77,6 +78,7 @@ func (state *model) paintEmptyEditorWatermark(canvas *gfx.Canvas, bounds gfx.Rec
 		{emptyLaunchSwitcherID, searchIcon, "Quick Switch", "快速切换", shortcuts.QuickSwitcher, func() { state.openCommandPalette(shortcuts.QuickSwitcher, editorID) }},
 		{emptyLaunchPaletteID, sparklesIcon, "Command Palette", "命令面板", shortcuts.CommandPalette, func() { state.openCommandPalette(shortcuts.CommandPalette, editorID) }},
 		{emptyLaunchPrefsID, settingsIcon, "Preferences", "偏好设置", "Preferences...", func() { state.command("Preferences...") }},
+		{emptyLaunchClipboardID, fileIcon, "New from Clipboard", "从剪贴板新建", newFromClipboardCommand, func() { state.newFromClipboardAutoParse() }},
 	}
 
 	// Place card above vertical midpoint when recent files are visible so center clicks on editorID
@@ -92,7 +94,8 @@ func (state *model) paintEmptyEditorWatermark(canvas *gfx.Canvas, bounds gfx.Rec
 	if recentCount > 0 {
 		recentH = 26 + float32(recentCount)*recentRowH
 	}
-	gridH := tileH*2 + tileGap
+	gridRows := float32((len(items) + 1) / 2)
+	gridH := tileH*gridRows + tileGap*(gridRows-1)
 	panelHeight := padY*2 + headerH + 8 + gridH + recentH
 	// Visually center the launchpad card inside the editor viewport.
 	// The 2-column action grid has a 10px center gutter so centering keeps the
