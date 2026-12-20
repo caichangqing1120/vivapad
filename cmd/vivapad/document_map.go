@@ -95,7 +95,8 @@ func (state *model) paintDocumentMap(canvas *gfx.Canvas, bounds gfx.Rect, editor
 			state.invalidator.Invalidate()
 		}
 	}
-	smallLabel(canvas, title, gfx.Rect{X: bounds.X + 10, Y: bounds.Y + 3, Width: bounds.Width - titleRight, Height: 26}, palette.text, 11)
+	titleBounds := gfx.Rect{X: bounds.X + 10, Y: bounds.Y + 3, Width: max(0, bounds.Width-titleRight), Height: 26}
+	smallLabel(canvas, canvas.FitLine(title, 11, gfx.WeightRegular, titleBounds.Width), titleBounds, palette.text, 11)
 	closeBounds := gfx.Rect{X: bounds.X + bounds.Width - 26, Y: bounds.Y + 6, Width: 18, Height: 18}
 	if canvas.Hovered() == documentMapCloseID {
 		canvas.Fill(closeBounds, palette.hover)

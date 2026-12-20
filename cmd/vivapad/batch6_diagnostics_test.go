@@ -170,6 +170,65 @@ func TestTimelineStandaloneEntryAndLogFilterButton(t *testing.T) {
 	state.closeCommandPalette()
 }
 
+func TestLogTimelineTitleFitsBesideHeaderButtons(t *testing.T) {
+	for _, size := range [][2]int{{1280, 800}, {800, 600}, {720, 600}} {
+		t.Run(fmt.Sprintf("%dx%d", size[0], size[1]), func(t *testing.T) {
+			state, driver := startDriver(t)
+			if err := driver.Resize(size[0], size[1]); err != nil {
+				t.Fatal(err)
+			}
+			doc := state.space.Current()
+			doc.Name = "service.log"
+			doc.Editor.Insert("2026-12-05T07:10:00Z INFO start\n2026-12-05T07:10:05Z WARN slow\n2026-12-05T07:10:09Z ERROR timeout\n")
+			doc.Editor.ClearHistory()
+			state.command(logTimelineCommand)
+			state.invalidator.Invalidate()
+			if err := driver.Pump(); err != nil {
+				t.Fatal(err)
+			}
+			snap := driver.Snapshot()
+			if problems := headless.CheckLayout(snap); len(problems) != 0 {
+				t.Fatalf("log timeline layout at %dx%d: %+v", size[0], size[1], problems)
+			}
+			mapLeft := float32(size[0]) - state.documentMapWidth(float32(size[0]))
+			titleIndex := -1
+			for index, txt := range snap.Texts {
+				if strings.HasPrefix(txt.Value, "Log") && txt.Bounds.Y < 140 && txt.Bounds.X >= mapLeft {
+					titleIndex = index
+					break
+				}
+			}
+			if titleIndex < 0 {
+				for _, txt := range snap.Texts {
+					if txt.Bounds.X >= mapLeft {
+						t.Logf("map text %q bounds=%+v size=%v", txt.Value, txt.Bounds, txt.Style.Size)
+					}
+				}
+				t.Fatalf("timeline title missing at %dx%d (snap %dx%d)", size[0], size[1], snap.Width, snap.Height)
+			}
+			title := snap.Texts[titleIndex]
+			width := title.Bounds.Width
+			if titleIndex < len(snap.TextWidths) && snap.TextWidths[titleIndex] > 0 {
+				width = snap.TextWidths[titleIndex]
+			}
+			titleRight := title.Bounds.X + width
+			for _, id := range []gfx.ID{documentMapCloseID, timelineModeToggleID} {
+				hit, ok := hitByID(driver, id)
+				if !ok {
+					continue
+				}
+				common := min(titleRight, hit.Bounds.X+hit.Bounds.Width) - max(title.Bounds.X, hit.Bounds.X)
+				if common > 1 {
+					t.Fatalf("title %q overlaps %v by %.1fpx", title.Value, id, common)
+				}
+			}
+			if size[0] >= 1280 && title.Value != "Log Timeline" {
+				t.Fatalf("title truncated at desktop width: %q", title.Value)
+			}
+		})
+	}
+}
+
 func TestLogFilterRelayToPipelineAndNDJSON(t *testing.T) {
 	state, driver := startDriver(t)
 	if err := driver.Resize(1280, 800); err != nil {
