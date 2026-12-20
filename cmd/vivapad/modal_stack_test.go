@@ -442,7 +442,6 @@ func TestLogMergeBusyBlocksCloseAndBeginModalShellForcesHits(t *testing.T) {
 
 	// Clicking header X, Cancel, Remove, backdrop, or pressing Escape while busy must NOT close or mutate sources.
 	clickID(t, driver, mergeCloseID)
-	clickID(t, driver, mergeCancelID)
 	clickID(t, driver, mergeDelScope.At(0))
 	if err := driver.Click(20, 20); err != nil {
 		t.Fatal(err)
@@ -454,8 +453,11 @@ func TestLogMergeBusyBlocksCloseAndBeginModalShellForcesHits(t *testing.T) {
 		t.Fatalf("busy logMergeUI allowed close or source mutation: open=%v sources=%d", state.logMergeUI.open, len(state.logMergeUI.sources))
 	}
 
-	// Once busy clears, Escape closes cleanly.
-	state.logMergeUI.busy = false
+	// Stop cancels immediately and releases the busy state. Escape then closes.
+	clickID(t, driver, mergeCancelID)
+	if state.logMergeUI.busy {
+		t.Fatal("Stop did not cancel log merge")
+	}
 	state.invalidator.Invalidate()
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)

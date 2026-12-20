@@ -2,6 +2,7 @@ package csvtable
 
 import (
 	"bufio"
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -85,6 +86,15 @@ func (h *hllSketch) count() uint64 {
 // StreamColumnStats computes per-column count, null rate, HyperLogLog approximate distinct count,
 // and numeric/lexicographical min/max in streaming constant memory suitable for GB-scale CSVs.
 func StreamColumnStats(r io.Reader, delim rune) ([]StreamColStat, error) {
+	return StreamColumnStatsContext(context.Background(), r, delim)
+}
+
+// StreamColumnStatsContext checks cancellation on each record and each input read.
+func StreamColumnStatsContext(ctx context.Context, r io.Reader, delim rune) ([]StreamColStat, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	r = statsContextReader{ctx, r}
 	if delim == 0 {
 		delim = ','
 	}
@@ -113,11 +123,21 @@ func StreamColumnStats(r io.Reader, delim rune) ([]StreamColStat, error) {
 	}
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		rec, rerr := cr.Read()
 		if errors.Is(rerr, io.EOF) {
 			break
 		}
 		if rerr != nil {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			var parseErr *csv.ParseError
+			if !errors.As(rerr, &parseErr) {
+				return nil, rerr
+			}
 			// Skip malformed rows gracefully on dirty production CSVs.
 			continue
 		}
@@ -316,4 +336,16 @@ func formatNDJSONCell(v any) string {
 		}
 		return string(b)
 	}
+}
+
+type statsContextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r statsContextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(p)
 }

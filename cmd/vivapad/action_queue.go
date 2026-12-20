@@ -321,7 +321,6 @@ func (state *model) runMaintenancePassWithRepaint(invalidateOnChange bool) bool 
 	beforeToast := state.toast.message
 
 	state.consumeSystemDocuments()
-	state.consumeCSVStatsResult()
 	state.consumeWorkerPanicNotice()
 	state.syncExternalWatches()
 	state.tickAutoSave()
@@ -351,9 +350,6 @@ func (state *model) shouldRunPostPaintMaintenance(q *frameActionQueue) bool {
 	}
 	// 1. Always process ready async/system notifications promptly.
 	if state.hasReadySystemDocuments() || state.workerPanicNotice.Load() != nil {
-		return true
-	}
-	if state.csvStatsPending != nil {
 		return true
 	}
 	// 2. Always synchronize external watches when document bindings are out of date.

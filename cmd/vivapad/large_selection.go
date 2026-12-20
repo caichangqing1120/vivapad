@@ -151,6 +151,9 @@ func (state *model) revealLargeSelectionTail(doc *document.Document, column int)
 // Called before changing the active tab/pane, including paths which already
 // changed Workspace.Current. The old pane binding remains the reliable owner.
 func (state *model) leaveLargeDocument(next *document.Document) {
+	if job := state.csvStats; job != nil && job.source.doc != next {
+		state.cancelCSVStats()
+	}
 	for doc := range state.largeViews {
 		if doc != next {
 			state.cancelLargeComposition(doc)

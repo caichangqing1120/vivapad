@@ -398,6 +398,27 @@ func init() {
 				return s.tr("Close Extensions before exiting", "请先关闭扩展管理窗口后再退出")
 			},
 			keyHandler: func(s *model, event gfx.KeyEvent) (gfx.EventResult, bool) {
+				if es := s.extensions; es.pending != nil && !event.Release {
+					step := 0
+					switch event.Key {
+					case gfx.KeyUp:
+						step = -1
+					case gfx.KeyDown:
+						step = 1
+					case gfx.KeyPageUp:
+						step = -max(1, es.consentVisible)
+					case gfx.KeyPageDown:
+						step = max(1, es.consentVisible)
+					case gfx.KeyHome:
+						step = -len(es.pending.cmd.Permissions)
+					case gfx.KeyEnd:
+						step = len(es.pending.cmd.Permissions)
+					}
+					if step != 0 {
+						es.consentOffset = min(max(0, es.consentOffset+step), max(0, len(es.pending.cmd.Permissions)-max(1, es.consentVisible)))
+						return gfx.EventResult{Handled: true, Repaint: true}, true
+					}
+				}
 				if event.Key == gfx.KeyTab {
 					return gfx.EventResult{}, true
 				}

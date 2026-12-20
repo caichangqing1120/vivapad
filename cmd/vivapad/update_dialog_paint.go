@@ -31,7 +31,12 @@ func (state *model) paintUpdatePreferences(canvas *gfx.Canvas, body gfx.Rect) {
 	if panel.buildRows == nil {
 		panel.buildRows = diagnosticRows()
 	}
+	managed := errors.Is(panel.err, update.ErrManagedExternally)
 	if body.Height < 400 || body.Width < 480 {
+		if managed {
+			state.paintManagedUpdatePreferencesCompact(canvas, body)
+			return
+		}
 		state.paintUpdatePreferencesCompact(canvas, body)
 		return
 	}
@@ -141,6 +146,11 @@ func (state *model) paintUpdatePreferences(canvas *gfx.Canvas, body gfx.Rect) {
 		}
 		bentoH = min(maxBento, availH)
 	}
+	if managed {
+		// The guidance card needs room for a wrapped upgrade command beside the
+		// controls, so let the bento row grow before the page scrolls.
+		bentoH = min(float32(360), availH)
+	}
 	leftW := float32(int((body.Width - 12) * 0.61))
 	rightW := body.Width - leftW - 12
 
@@ -155,6 +165,14 @@ func (state *model) paintUpdatePreferences(canvas *gfx.Canvas, body gfx.Rect) {
 	}
 	updateCard := state.settingsCard(canvas, gfx.Rect{X: body.X, Y: body.Y, Width: leftW, Height: bentoH}, bentoH)
 	state.paintUpdateControlsSpacious(canvas, updateCard, rowH)
+
+	if managed {
+		// Keep the diagnostics button, toggles and check action above; the
+		// externally-managed upgrade guidance takes the adjacent column instead
+		// of replacing the whole page.
+		state.paintManagedUpdateGuidance(canvas, gfx.Rect{X: body.X + leftW + 12, Y: body.Y, Width: rightW, Height: bentoH})
+		return
+	}
 
 	linkGap := float32(10)
 	linkH := (bentoH - linkGap) / 2
@@ -547,6 +565,11 @@ func (state *model) paintUpdateControlsSpacious(canvas *gfx.Canvas, card setting
 	toggleH := rowH*3 + subH
 	statusArea := card.row(canvas, toggleH, max(44, card.bounds.Height-toggleH))
 	status := state.updateStatus()
+	if errors.Is(panel.err, update.ErrManagedExternally) {
+		// The full command lives in the adjacent guidance card; keep this status
+		// line short so both columns stay readable.
+		status = state.tr("Managed by your package manager. Use the upgrade command on the right.", "此安装由系统包管理器管理，请使用右侧的升级命令。")
+	}
 	lineH := max(float32(17), state.interfaceSize(14))
 	job := panel.operation
 	buttonID, buttonLabel, emphasis, _ := state.resolveUpdateAction()
@@ -748,7 +771,10 @@ func (state *model) updateStatus() string {
 	case updater.AllErrorsIs(panel.err, update.ErrSignature):
 		return state.tr("Update signature rejected", "更新签名验证失败")
 	case errors.Is(panel.err, update.ErrManagedExternally):
-		return state.tr("Use your system package manager", "请使用系统包管理器更新")
+		if command := updater.ManagedUpgradeCommand(panel.err); command != "" {
+			return state.tr("Update using this command\n", "请使用以下命令更新\n") + command
+		}
+		return panel.err.Error()
 	case panel.err != nil:
 		return state.tr("Update failed: ", "更新失败：") + summarizeUpdateError(panel.err, state.chineseUI)
 	case panel.prepared != nil:
@@ -964,4 +990,132 @@ func sanitizeFallbackUpdateError(err error, chinese bool) string {
 		cleaned = strings.TrimSpace(b.String()) + "…"
 	}
 	return cleaned
+}
+
+func (state *model) paintManagedUpdatePreferencesCompact(canvas *gfx.Canvas, body gfx.Rect) {
+	panel, palette := &state.updates, state.palette()
+	topH := float32(30)
+	copyBase := state.tr("Copy Diagnostics", "复制诊断信息")
+	copyLabel := copyBase
+	if time.Now().Before(panel.copiedUntil) {
+		copyLabel = state.tr("Copied", "已复制")
+	}
+	copyW := state.settingsButtonWidth(canvas, copyBase)
+	state.settingsLabel(canvas, state.tr("Build Information", "构建信息"),
+		gfx.Rect{X: body.X, Y: body.Y, Width: max(40, body.Width-copyW-8), Height: topH}, palette.text, 13, gfx.WeightSemibold)
+	copyBounds := gfx.Rect{X: body.X + body.Width - copyW, Y: body.Y + 2, Width: copyW, Height: 26}
+	if state.settingsButton(canvas, copyDiagnosticsID, copyBounds, copyLabel, false) {
+		state.copyDiagnosticsToClipboard()
+	}
+
+	rowH := float32(26)
+	toggleY := body.Y + topH + 6
+	available := body.Y + body.Height - toggleY
+	if minGuideH := float32(96); available < rowH*4+minGuideH {
+		rowH = max(float32(22), (available-minGuideH)/4)
+	}
+	toggleH := rowH * 4
+	card := state.settingsCard(canvas, gfx.Rect{X: body.X, Y: toggleY, Width: body.Width, Height: toggleH}, toggleH)
+	if state.paintUpdateToggleRows(canvas, card, 0, rowH, rowH, state.tr("Channel", "渠道"), state.tr("Download source", "下载源"), false) {
+		return
+	}
+
+	guideY := toggleY + toggleH + 8
+	guideH := body.Y + body.Height - guideY
+	if guideH < 48 {
+		return
+	}
+	state.paintManagedUpdateGuidance(canvas, gfx.Rect{X: body.X, Y: guideY, Width: body.Width, Height: guideH})
+}
+
+// paintManagedUpdateGuidance renders the externally-managed upgrade guidance
+// inside a bounded card. Callers keep the diagnostics button and every update
+// preference control visible around it.
+func (state *model) paintManagedUpdateGuidance(canvas *gfx.Canvas, card gfx.Rect) {
+	palette := state.palette()
+	surface := state.settingsColors()
+	canvas.RoundedBorder(card, 12, 1, surface.border, surface.tile)
+	area := card.Inset(gfx.All(14))
+	if area.Width < 40 || area.Height < 60 {
+		return
+	}
+	titleSize := state.interfaceSize(12.5)
+	titleH := titleSize + 6
+	title := state.tr("Externally managed installation", "由外部安装工具管理")
+	state.settingsLabel(canvas, canvas.FitLine(title, titleSize, gfx.WeightSemibold, area.Width),
+		gfx.Rect{X: area.X, Y: area.Y, Width: area.Width, Height: titleH}, palette.text, titleSize, gfx.WeightSemibold)
+
+	command := updater.ManagedUpgradeCommand(state.updates.err)
+	display := command
+	if display == "" && state.updates.err != nil {
+		display = state.updates.err.Error()
+	}
+	if strings.TrimSpace(display) == "" {
+		return
+	}
+
+	btnH := float32(28)
+	buttonY := area.Y + area.Height - btnH
+	bodyTop := area.Y + titleH
+	bodyBottom := buttonY - 8
+	bodyH := bodyBottom - bodyTop
+
+	hint := state.tr("Use the original installation method to upgrade. The command below can be copied.",
+		"请沿用原安装方式升级。下方命令可直接复制。")
+	hintSize := state.interfaceSize(10.5)
+	hintLineH := hintSize + 4
+	hintLines := canvas.WrapLines(nil, hint, hintSize, gfx.WeightRegular, area.Width, 2)
+	hintH := float32(len(hintLines)) * hintLineH
+
+	commandLines := func(size float32) []string {
+		lines := make([]string, 0, 4)
+		for _, part := range strings.Split(display, "\n") {
+			lines = append(lines, canvas.WrapLines(nil, part, size, gfx.WeightRegular, area.Width, 64)...)
+		}
+		return lines
+	}
+	// The hint yields entirely when the card cannot also fit the command at the
+	// smallest readable size; the title still explains the state.
+	minCommandH := float32(len(commandLines(9))) * 13
+	if bodyH >= hintH+6+minCommandH {
+		for index, line := range hintLines {
+			canvas.Label(line, gfx.Rect{X: area.X, Y: bodyTop + float32(index)*hintLineH, Width: area.Width, Height: hintLineH},
+				gfx.TextStyle{Size: hintSize, Color: palette.muted})
+		}
+		bodyTop += hintH + 6
+		bodyH = bodyBottom - bodyTop
+	}
+
+	// Shrink the command just enough to keep every explicit line visible in the
+	// available card height.
+	size := state.interfaceSize(10.5)
+	var lines []string
+	for {
+		lines = commandLines(size)
+		if float32(len(lines))*(size+4) <= bodyH || size <= 9 {
+			break
+		}
+		size -= 0.5
+	}
+	lineH := size + 4
+	for index, line := range lines {
+		y := bodyTop + float32(index)*lineH
+		if y+lineH > bodyBottom {
+			break
+		}
+		canvas.Label(line, gfx.Rect{X: area.X, Y: y, Width: area.Width, Height: lineH},
+			gfx.TextStyle{Size: size, Color: palette.text})
+	}
+
+	if command != "" {
+		label := state.tr("Copy Upgrade Command", "复制升级命令")
+		bounds := gfx.Rect{X: area.X, Y: buttonY, Width: state.settingsButtonWidth(canvas, label), Height: btnH}
+		if state.settingsButton(canvas, copyUpdateCommandID, bounds, label, true) {
+			if err := app.SetClipboardText(command); err != nil {
+				state.showToast(err.Error())
+			} else {
+				state.showToast(state.tr("Upgrade command copied", "已复制升级命令"))
+			}
+		}
+	}
 }

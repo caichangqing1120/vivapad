@@ -276,11 +276,11 @@ func MergeToTempFile(ctx context.Context, sources []Source, dir string, maxLines
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", Stats{}, err
 	}
-	outPath := filepath.Join(dir, fmt.Sprintf("merged-%d.log", time.Now().UnixNano()))
-	f, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := os.CreateTemp(dir, "merged-*.log")
 	if err != nil {
 		return "", Stats{}, err
 	}
+	outPath := f.Name()
 	stats, merr := MergeToWriter(ctx, sources, f, maxLines)
 	cerr := f.Close()
 	if merr != nil {

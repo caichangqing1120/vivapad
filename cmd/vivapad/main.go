@@ -12,7 +12,6 @@ import (
 	"vivapad/internal/crashguard"
 	"vivapad/internal/extension"
 	"vivapad/internal/fileassociation"
-	"vivapad/internal/globalhotkey"
 	"vivapad/internal/printing"
 	"vivapad/internal/privilegedsave"
 	"vivapad/internal/singleinstance"
@@ -139,15 +138,15 @@ func main() {
 				if err := state.listenForLaunchRequests(sessionPath); err != nil && !errors.Is(err, singleinstance.ErrAlreadyRunning) {
 					log.Printf("single-instance forwarding unavailable: %v", err)
 				}
-				if hkHandle, regErr := globalhotkey.Register(globalhotkey.DefaultShortcut, func() {
+				if err := state.registerGlobalHotkey(func() {
 					if !state.postToWindow(func() {
 						window.Show()
 						state.activateScratchpadFromHotkey()
 					}) {
 						log.Print("could not queue scratchpad activation")
 					}
-				}); regErr == nil && hkHandle != nil {
-					state.globalHotkeyHandle = hkHandle
+				}); err != nil {
+					log.Printf("global hotkey registration failed: %v", err)
 				}
 				if state.autoUpdate {
 					state.startAutomaticUpdates(5 * time.Second)

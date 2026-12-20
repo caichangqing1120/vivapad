@@ -36,6 +36,9 @@ func (state *model) closeTab(index int) {
 }
 
 func (state *model) releaseDocument(doc *document.Document) {
+	if job := state.csvStats; job != nil && job.source.doc == doc {
+		state.cancelCSVStats()
+	}
 	if job := state.openSearch; job != nil {
 		for _, source := range job.sources {
 			if source.snapshot.doc == doc {

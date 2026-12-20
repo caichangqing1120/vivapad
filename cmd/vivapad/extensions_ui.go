@@ -52,6 +52,7 @@ var (
 	extImportID             = tree.ID(page, "extensions-import")
 	extRunScope             = tree.Sub(page, tree.Name("extensions-run"))
 	extRemoveScope          = tree.Sub(page, tree.Name("extensions-remove"))
+	extConsentListID        = tree.ID(page, "extensions-consent-list")
 	extConsentOnceID        = tree.ID(page, "extensions-consent-once")
 	extConsentAlwaysID      = tree.ID(page, "extensions-consent-always")
 	extConsentDenyID        = tree.ID(page, "extensions-consent-deny")
@@ -82,19 +83,21 @@ type extRunReply struct {
 }
 
 type extensionUIState struct {
-	open         bool
-	extDir       string
-	runner       *extension.Runner
-	grants       *extension.GrantStore
-	exts         []extension.LoadedExtension
-	loadErrs     []extension.LoadError
-	pending      *extConsentRequest
-	job          *extRunJob
-	offset       int
-	notice       string
-	lastLogTitle string
-	lastLogBody  string
-	lastLogErr   bool
+	open           bool
+	extDir         string
+	runner         *extension.Runner
+	grants         *extension.GrantStore
+	exts           []extension.LoadedExtension
+	loadErrs       []extension.LoadError
+	pending        *extConsentRequest
+	job            *extRunJob
+	consentOffset  int
+	consentVisible int
+	offset         int
+	notice         string
+	lastLogTitle   string
+	lastLogBody    string
+	lastLogErr     bool
 }
 
 type extRow struct {
@@ -171,6 +174,7 @@ func (state *model) runExtensionOrPrompt(ext extension.LoadedExtension, cmd exte
 		return
 	}
 	if len(cmd.Permissions) > 0 && !es.grants.Check(ext, cmd.ID) {
+		es.consentOffset = 0
 		es.pending = &extConsentRequest{ext: ext, cmd: cmd}
 		state.invalidator.Invalidate()
 		return
@@ -641,36 +645,48 @@ func (state *model) paintExtensionConsentDialog(canvas *gfx.Canvas, size gfx.Siz
 		BackdropLabel: state.tr("Extensions", "扩展管理"),
 		Title:         state.tr("Authorize Extension Execution", "确认扩展权限"),
 		Width:         min(float32(560), max(0, size.Width-24)),
-		Height:        310,
+		Height:        360,
 		BackdropColor: gfx.RGBA(0, 0, 0, 0.30),
 		TrapFocus:     true,
 	})
 	defer closeShell()
 	x, y, width, height := shell.X, shell.Y, shell.Width, shell.Height
 	meta := fmt.Sprintf("%s (v%s) — %s", req.ext.Manifest.Name, req.ext.Manifest.Version, req.cmd.Title.Display(state.chineseUI))
-	state.interfaceLabel(canvas, meta, gfx.Rect{X: x + 20, Y: y + 42, Width: width - 40, Height: 20}, palette.text, 12)
-	state.interfaceLabel(canvas, req.ext.Executable, gfx.Rect{X: x + 20, Y: y + 64, Width: width - 40, Height: 18}, palette.muted, 10)
+	state.interfaceLabel(canvas, canvas.FitLine(meta, state.interfaceSize(12), gfx.WeightRegular, width-40), gfx.Rect{X: x + 20, Y: y + 42, Width: width - 40, Height: 20}, palette.text, 12)
+	state.interfaceLabel(canvas, canvas.FitLine(req.ext.Executable, state.interfaceSize(10), gfx.WeightRegular, width-40), gfx.Rect{X: x + 20, Y: y + 64, Width: width - 40, Height: 18}, palette.muted, 10)
 
-	permY := y + 92
-	for i, perm := range req.cmd.Permissions {
-		if i >= 5 {
-			break
-		}
-		color := palette.text
-		suffix := ""
+	warn := state.tr(
+		"VivaPad limits document data at protocol level. OS network, process and disk access has no enforced sandbox.",
+		"VivaPad 在协议层限制文档数据传递。系统层无强制沙箱，不限制联网、子进程或磁盘访问。",
+	)
+	warnSize := state.interfaceSize(11)
+	warnLineH := max(float32(17), warnSize+3)
+	warnLines := canvas.WrapLines(nil, warn, warnSize, gfx.WeightRegular, width-40, 8)
+	warnH := float32(len(warnLines)) * warnLineH
+	warnY := y + height - 54 - warnH
+	list := gfx.Rect{X: x + 20, Y: y + 112, Width: width - 40, Height: warnY - (y + 112) - 12}
+	es := state.extensions
+	rowH := max(float32(22), state.interfaceSize(11)+6)
+	es.consentVisible = max(1, int((list.Height-8)/rowH))
+	es.consentOffset = min(max(0, es.consentOffset), max(0, len(req.cmd.Permissions)-es.consentVisible))
+	heading := fmt.Sprintf(state.tr("Permissions (%d)", "权限（%d）"), len(req.cmd.Permissions))
+	if len(req.cmd.Permissions) > es.consentVisible {
+		heading += fmt.Sprintf(" · %d–%d / %d", es.consentOffset+1, min(len(req.cmd.Permissions), es.consentOffset+es.consentVisible), len(req.cmd.Permissions))
+	}
+	state.interfaceLabel(canvas, heading, gfx.Rect{X: x + 20, Y: y + 88, Width: width - 40, Height: 20}, palette.text, 11)
+	canvas.RoundedBorder(list, 6, 1, palette.border, state.settingsColors().tile)
+	canvas.HitWithOptions(extConsentListID, list, state.tr("Permissions, scroll or use arrow and page keys", "权限列表，可用滚轮、方向键或翻页键滚动"), gfx.HitOptions{Role: gfx.RoleGroup})
+	for row := 0; row < es.consentVisible && es.consentOffset+row < len(req.cmd.Permissions); row++ {
+		perm := req.cmd.Permissions[es.consentOffset+row]
+		color, suffix := palette.text, ""
 		if extension.IsHighRiskPermission(perm) {
 			color = palette.danger
 			suffix = state.tr(" (high risk)", "（高风险）")
 		}
-		state.interfaceLabel(canvas, "• "+perm+suffix, gfx.Rect{X: x + 24, Y: permY + float32(i)*22, Width: width - 48, Height: 20}, color, 11)
+		state.interfaceLabel(canvas, "• "+perm+suffix, gfx.Rect{X: list.X + 8, Y: list.Y + 4 + float32(row)*rowH, Width: list.Width - 16, Height: rowH}, color, 11)
 	}
-
-	warn := state.tr(
-		"Note: VivaPad enforces document data permissions at protocol level; OS network/process/disk access is not sandboxed.",
-		"说明：VivaPad 仅在协议层限制文档数据传递；系统层不对联网、子进程或磁盘访问做强制沙箱隔离。",
-	)
-	for i, line := range canvas.WrapLines(nil, warn, 11, gfx.WeightRegular, width-40, 2) {
-		state.interfaceLabel(canvas, line, gfx.Rect{X: x + 20, Y: y + height - 92 + float32(i)*17, Width: width - 40, Height: 17}, palette.warning, 11)
+	for i, line := range warnLines {
+		canvas.Label(line, gfx.Rect{X: x + 20, Y: warnY + float32(i)*warnLineH, Width: width - 40, Height: warnLineH}, gfx.TextStyle{Size: warnSize, Color: palette.warning})
 	}
 
 	denyLabel := state.tr("Deny", "拒绝")

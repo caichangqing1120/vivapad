@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -244,67 +245,82 @@ func (state *model) handleIncomingStreamRequest(req singleinstance.LaunchRequest
 	return true
 }
 
-// runCSVStreamStats computes constant-memory HyperLogLog distinct counts, null rates,
-// min/max, and numeric averages for either regular or GB-scale paged CSV/TSV files.
+type csvStatsJob struct {
+	source documentSnapshot
+	title  string
+	slot   asyncSlot[csvStatsResult]
+}
+
+type csvStatsResult struct {
+	markdown string
+	err      error
+}
+
+func (state *model) cancelCSVStats() {
+	if job := state.csvStats; job != nil {
+		state.csvStats = nil
+		job.slot.Cancel(nil)
+	}
+}
+
+// Capture document metadata and content on the UI thread. Both ordinary and
+// paged documents use the same cancellable worker and wake-only consumption.
 func (state *model) runCSVStreamStats() {
+	state.cancelCSVStats()
 	doc := state.space.Current()
 	if doc == nil {
 		return
 	}
 	delim := rune(',')
-	ext := strings.ToLower(filepath.Ext(doc.Name))
-	if ext == ".tsv" || strings.Contains(strings.ToLower(state.languageFor(doc)), "tsv") {
+	name := doc.Name
+	if strings.EqualFold(filepath.Ext(name), ".tsv") || strings.Contains(strings.ToLower(state.languageFor(doc)), "tsv") {
 		delim = '\t'
 	}
-	title := doc.Name + " · stats.md"
-	if lf := doc.LargeFile(); lf != nil {
-		size := lf.Progress().Size
-		state.notice = state.tr("Computing streaming CSV stats (HLL)…", "正在流式计算超大 CSV 列统计（HyperLogLog）…")
-		inv := &state.invalidator
-		ch := make(chan string, 1)
-		state.csvStatsPending = ch
-		state.csvStatsTitle = title
-		crashguard.Go(func() {
-			sr := io.NewSectionReader(lf, 0, size)
-			stats, err := csvtable.StreamColumnStats(sr, delim)
-			if err != nil {
-				ch <- "# Error\n\n" + err.Error() + "\n"
+	snapshot := captureDocumentSnapshot(doc)
+	if snapshot.file == nil && delim == ',' {
+		delim = csvtable.DetectDelimiter(snapshot.value)
+	}
+	job := &csvStatsJob{source: snapshot, title: name + " · stats.md"}
+	ctx, generation := job.slot.Start(nil)
+	state.csvStats = job
+	state.notice = state.tr("Computing streaming CSV stats (HLL)…", "正在流式计算 CSV 列统计（HyperLogLog）…")
+	inv := &state.invalidator
+	crashguard.Go(func() {
+		reader := io.NewSectionReader(snapshot.reader(), 0, snapshot.size)
+		stats, err := csvtable.StreamColumnStatsContext(ctx, reader, delim)
+		result := csvStatsResult{err: err}
+		if err == nil {
+			if len(stats) == 0 {
+				result.err = fmt.Errorf("no CSV columns found")
 			} else {
-				header := fmt.Sprintf("# CSV Streaming Column Stats · %s (%.1f MiB)\n\n", doc.Name, float64(size)/(1024*1024))
-				ch <- header + csvtable.FormatStreamStatsMarkdown(stats)
+				result.markdown = fmt.Sprintf("# CSV Column Stats · %s\n\n%s", name, csvtable.FormatStreamStatsMarkdown(stats))
 			}
+		}
+		if job.slot.Publish(generation, result) {
 			inv.Invalidate()
-		})
-		return
-	}
-	raw := state.cachedDocText(doc)
-	if delim == ',' {
-		delim = csvtable.DetectDelimiter(raw)
-	}
-	stats, err := csvtable.StreamColumnStats(strings.NewReader(raw), delim)
-	if err != nil {
-		state.notice = err.Error()
-		return
-	}
-	if len(stats) == 0 {
-		state.notice = state.tr("No CSV columns found", "未检测到 CSV 列")
-		return
-	}
-	report := fmt.Sprintf("# CSV Column Stats · %s\n\n%s", doc.Name, csvtable.FormatStreamStatsMarkdown(stats))
-	state.openNamedScratchTab(title, report, ".md")
-	state.showToast(fmt.Sprintf(state.tr("Computed stats for %d columns", "已完成 %d 列流式统计（含 HLL 近似去重）"), len(stats)))
+		}
+	})
 }
 
 func (state *model) consumeCSVStatsResult() {
-	if state.csvStatsPending == nil {
+	job := state.csvStats
+	if job == nil {
 		return
 	}
-	select {
-	case md := <-state.csvStatsPending:
-		title := state.csvStatsTitle
-		state.csvStatsPending = nil
-		state.csvStatsTitle = ""
-		state.openNamedScratchTab(title, md, ".md")
-	default:
+	if state.space.Current() != job.source.doc || !job.source.currentDocument() {
+		state.cancelCSVStats()
+		return
 	}
+	result, ok := job.slot.Take()
+	if !ok {
+		return
+	}
+	state.csvStats = nil
+	if result.err != nil {
+		if result.err != context.Canceled {
+			state.notice = result.err.Error()
+		}
+		return
+	}
+	state.openNamedScratchTab(job.title, result.markdown, ".md")
 }

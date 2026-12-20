@@ -20,6 +20,7 @@ import (
 const checkUpdatesCommand = "Check for Updates..."
 
 var (
+	copyUpdateCommandID = tree.ID(page, "copy-update-command")
 	copyDiagnosticsID   = tree.ID(page, "copy-diagnostics")
 	checkUpdateID       = tree.ID(page, "check-update")
 	downloadUpdateID    = tree.ID(page, "download-update")

@@ -306,6 +306,9 @@ type modelMacroRunState struct {
 	runInput           *text.Editor
 	runName            *text.Editor
 	globalHotkeyHandle globalhotkey.Handle
+	hotkeyErr          error
+	hotkeyAttempted    bool
+	hotkeyRegister     func(string, func()) (globalhotkey.Handle, error)
 	launchServer       *singleinstance.Server
 }
 
@@ -699,8 +702,7 @@ type modelEditorAuxState struct {
 	mergedTempFiles  []string
 	liveStreams      map[string]*document.Document
 	streamDocs       map[*document.Document]bool
-	csvStatsPending  chan string
-	csvStatsTitle    string
+	csvStats         *csvStatsJob
 	sharePackUI      sharePackDialogState
 	paintFrame       uint64
 }

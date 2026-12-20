@@ -35,8 +35,7 @@ type logMergeDialogState struct {
 	visible int
 	busy    bool
 	errText string
-	cancel  context.CancelFunc
-	result  chan logMergeResult
+	slot    asyncSlot[logMergeResult]
 }
 
 type logMergeResult struct {
@@ -69,15 +68,26 @@ func (state *model) closeLogMergeDialog() {
 	state.invalidator.Invalidate()
 }
 
+func cleanupLogMergeResult(res logMergeResult) {
+	if res.outPath != "" {
+		_ = os.Remove(res.outPath)
+	}
+}
+
+func (ui *logMergeDialogState) publishResult(generation uint64, result logMergeResult) bool {
+	if !ui.slot.Publish(generation, result) {
+		cleanupLogMergeResult(result)
+		return false
+	}
+	return true
+}
+
 func (state *model) cancelLogMerge() {
-	if state.logMergeUI == nil || !state.logMergeUI.busy {
-		return
+	if ui := state.logMergeUI; ui != nil {
+		ui.slot.Cancel(cleanupLogMergeResult)
+		ui.busy = false
+		ui.errText = state.tr("Log merge canceled", "已取消日志合并")
 	}
-	if state.logMergeUI.cancel != nil {
-		state.logMergeUI.cancel()
-		state.logMergeUI.cancel = nil
-	}
-	state.logMergeUI.errText = state.tr("Canceling log merge…", "正在取消合并…")
 	state.invalidator.Invalidate()
 }
 
@@ -115,24 +125,25 @@ func (state *model) addOpenTabsToLogMerge() {
 
 func (state *model) runLogMergeAsync() {
 	ui := state.logMergeUI
-	if ui == nil || ui.busy || len(ui.sources) < 2 {
+	if ui == nil || len(ui.sources) < 2 {
 		if ui != nil && len(ui.sources) < 2 {
 			ui.errText = state.tr("Please add at least 2 log files to merge.", "请至少添加 2 个日志文件进行合并。")
 		}
 		return
 	}
+	state.cancelLogMerge()
 	ui.busy = true
 	ui.errText = ""
-	ctx, cancel := context.WithCancel(context.Background())
-	ui.cancel = cancel
-	ch := make(chan logMergeResult, 1)
-	ui.result = ch
+	ctx, generation := ui.slot.Start(cleanupLogMergeResult)
 	sources := append([]logmerge.Source(nil), ui.sources...)
 	tempDir := filepath.Join(os.TempDir(), "vivapad-logmerge")
 	inv := &state.invalidator
 	crashguard.Go(func() {
 		outPath, stats, err := logmerge.MergeToTempFile(ctx, sources, tempDir, 0)
-		ch <- logMergeResult{outPath: outPath, stats: stats, err: err}
+		res := logMergeResult{outPath: outPath, stats: stats, err: err}
+		if !ui.publishResult(generation, res) {
+			return
+		}
 		inv.Invalidate()
 	})
 }
@@ -159,29 +170,21 @@ func (state *model) mergeLogPathsSync(paths []string) error {
 
 func (state *model) consumeLogMergeResult() {
 	ui := state.logMergeUI
-	if ui == nil || !ui.busy || ui.result == nil {
+	if ui == nil || !ui.busy {
 		return
 	}
-	select {
-	case res := <-ui.result:
-		ui.busy = false
-		ui.result = nil
-		if ui.cancel != nil {
-			ui.cancel()
-			ui.cancel = nil
-		}
-		if res.err != nil {
-			if res.err == context.Canceled {
-				ui.errText = state.tr("Log merge canceled", "已取消日志合并")
-			} else {
-				ui.errText = res.err.Error()
-			}
-			return
-		}
-		ui.open = false
-		state.openMergedLogResult(res.outPath, res.stats)
-	default:
+	res, ok := ui.slot.Take()
+	if !ok {
+		return
 	}
+	ui.busy = false
+	if res.err != nil {
+		cleanupLogMergeResult(res)
+		ui.errText = res.err.Error()
+		return
+	}
+	ui.open = false
+	state.openMergedLogResult(res.outPath, res.stats)
 }
 
 func (state *model) openMergedLogResult(outPath string, stats logmerge.Stats) {
@@ -213,7 +216,6 @@ func (state *model) cleanupMergedLogTemps() {
 }
 
 func (state *model) paintLogMergeDialog(canvas *gfx.Canvas, size gfx.Size) {
-	state.consumeLogMergeResult()
 	ui := state.logMergeUI
 	if ui == nil || !ui.open {
 		return

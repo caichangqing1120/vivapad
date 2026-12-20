@@ -160,6 +160,8 @@ func (state *model) handleWake() {
 	state.consumeBatchJob()
 	state.consumeFileSearch()
 	state.consumeOpenSearch()
+	state.consumeLogMergeResult()
+	state.consumeCSVStatsResult()
 	state.consumeLargeSearch()
 	state.consumeLogFilter()
 	state.consumePipelineResult()
@@ -191,6 +193,9 @@ func (state *model) handleClosed() {
 		state.unregisterCrashHook()
 		state.unregisterCrashHook = nil
 	}
+	state.cancelOpenSearch()
+	state.cancelLogMerge()
+	state.cancelCSVStats()
 	state.cancelLogFilterJob()
 	state.cancelPipelineJob()
 	state.cancelTimeSliceJob()

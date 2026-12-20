@@ -16,6 +16,12 @@ func scrollBoundedOffset(offset *int, total, visible, stepMag int, rowH float32,
 }
 
 func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
+	if es := state.extensions; es != nil && es.open && es.pending != nil {
+		if event.Target == extConsentListID {
+			return scrollBoundedOffset(&es.consentOffset, len(es.pending.cmd.Permissions), max(1, es.consentVisible), 1, 22, event)
+		}
+		return gfx.EventResult{Handled: true}
+	}
 	if state.replaceConfirmOpen && state.replacePlan != nil &&
 		(event.Target == replaceConfirmListID || event.Target.Scope() == replaceFileCheckScope) {
 		return scrollBoundedOffset(&state.searchAssist.replaceConfirmOffset, len(state.replacePlan.Changes), max(1, state.searchAssist.replaceConfirmVisible), 1, 26, event)
