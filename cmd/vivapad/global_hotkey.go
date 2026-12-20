@@ -66,6 +66,30 @@ func (state *model) globalHotkeyStatusText() (text string, failed bool) {
 	return fmt.Sprintf(state.tr("Global Hotkey (%s): %s", "全局热键（%s）：%s"), shortcut, hint), false
 }
 
+// globalHotkeyRowStatus is a compact status for the narrow Preferences row.
+// The full registration message is shown in onboarding and the Shortcuts page.
+func (state *model) globalHotkeyRowStatus() (text string, failed bool) {
+	if !state.globalHotkeyEnabled {
+		return state.tr("Disabled", "已关闭"), false
+	}
+	if state.hotkeyAttempted {
+		if state.hotkeyErr != nil {
+			return state.tr("Registration failed", "注册失败"), true
+		}
+		if state.globalHotkeyHandle != nil {
+			return state.tr("Registered and active", "已注册并生效"), false
+		}
+	}
+	if state.hotkeyErr != nil {
+		return state.tr("Registration failed", "注册失败"), true
+	}
+	supported, _, _ := globalhotkey.PlatformStatus()
+	if supported {
+		return state.tr("Supported", "平台支持"), false
+	}
+	return state.tr("Unavailable", "当前不可用"), false
+}
+
 func (state *model) globalHotkeyFailureReason() string {
 	err := state.hotkeyErr
 	if err == nil {

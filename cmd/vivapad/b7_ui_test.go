@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/gfx"
@@ -131,6 +132,13 @@ func TestCSVHalfScreenExportDropdownAndColumnMenu(t *testing.T) {
 			}
 			docsBefore := len(state.space.Documents)
 			clickID(t, driver, csvColMenuStatsID)
+			statsDeadline := time.Now().Add(3 * time.Second)
+			for len(state.space.Documents) == docsBefore && time.Now().Before(statsDeadline) {
+				if err := driver.Pump(); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(time.Millisecond)
+			}
 			if len(state.space.Documents) != docsBefore+1 || !strings.Contains(strings.ToLower(state.space.Current().Name), "stats") {
 				t.Fatalf("column stats menu did not open report tab: docs=%d name=%q", len(state.space.Documents), state.space.Current().Name)
 			}
@@ -626,6 +634,7 @@ func TestHalfScreenVisualShotsWhenRequested(t *testing.T) {
 		}
 		// CSV export dropdown + column menu at half-screen and desktop.
 		state := newModel()
+		state.preferencesPath = filepath.Join(t.TempDir(), "settings.json")
 		state.command(theme)
 		doc := state.space.Current()
 		doc.Name = "scores.csv"
@@ -649,6 +658,7 @@ func TestHalfScreenVisualShotsWhenRequested(t *testing.T) {
 
 		// Compare options menu.
 		state = newModel()
+		state.preferencesPath = filepath.Join(t.TempDir(), "settings.json")
 		state.command(theme)
 		left := state.space.Current()
 		left.Name = "left.txt"
@@ -673,6 +683,7 @@ func TestHalfScreenVisualShotsWhenRequested(t *testing.T) {
 
 		// Compact find bar.
 		state = newModel()
+		state.preferencesPath = filepath.Join(t.TempDir(), "settings.json")
 		state.command(theme)
 		state.space.Current().Editor.Insert("alpha beta alpha\n")
 		state.command("Replace...")
@@ -682,6 +693,10 @@ func TestHalfScreenVisualShotsWhenRequested(t *testing.T) {
 			t.Fatal(err)
 		}
 		shot(session, "find-compact-"+tag+"-720x600.png")
+		if err := session.Resize(1280, 800); err != nil {
+			t.Fatal(err)
+		}
+		shot(session, "find-compact-"+tag+"-1280x800.png")
 
 		// Markdown preview links/anchors.
 		dirMD := t.TempDir()
@@ -710,22 +725,90 @@ func TestHalfScreenVisualShotsWhenRequested(t *testing.T) {
 		for _, page := range []struct {
 			id   gfx.ID
 			name string
-		}{{preferencesRedactionID, "privacy"}, {preferencesStylesID, "styles"}, {preferencesSyncID, "sync"}} {
+		}{{preferencesRedactionID, "privacy"}, {preferencesStylesID, "styles"}, {preferencesSyncID, "sync"}, {preferencesSessionID, "session"}} {
 			clickID(t, drv, page.id)
 			shot(session, "preferences-"+page.name+"-"+tag+"-800x600.png")
 		}
 		if err := session.Resize(1280, 800); err != nil {
 			t.Fatal(err)
 		}
-		clickID(t, drv, preferencesStylesID)
-		shot(session, "preferences-styles-"+tag+"-1280x800.png")
+		for _, page := range []struct {
+			id   gfx.ID
+			name string
+		}{{preferencesRedactionID, "privacy"}, {preferencesStylesID, "styles"}, {preferencesSyncID, "sync"}, {preferencesSessionID, "session"}} {
+			clickID(t, drv, page.id)
+			shot(session, "preferences-"+page.name+"-"+tag+"-1280x800.png")
+		}
 
 		// Share Pack pure import/export dialog.
 		state = newModel()
+		state.preferencesPath = filepath.Join(t.TempDir(), "settings.json")
 		state.command(theme)
 		state.openSharePackDialog()
 		session = open(state, 800, 600)
 		shot(session, "share-pack-"+tag+"-800x600.png")
+
+		// Standalone log timeline panel.
+		state = newModel()
+		state.preferencesPath = filepath.Join(t.TempDir(), "settings.json")
+		state.command(theme)
+		logDoc := state.space.Current()
+		logDoc.Name = "service.log"
+		logDoc.Editor.Insert("2026-12-05T07:10:00Z INFO start\n2026-12-05T07:10:05Z WARN slow request\n2026-12-05T07:10:09Z ERROR timeout\n2026-12-05T07:10:12Z INFO done\n")
+		logDoc.Editor.ClearHistory()
+		state.command(logTimelineCommand)
+		session = open(state, 800, 600)
+		shot(session, "log-timeline-"+tag+"-800x600.png")
+		if err := session.Resize(1280, 800); err != nil {
+			t.Fatal(err)
+		}
+		shot(session, "log-timeline-"+tag+"-1280x800.png")
+
+		// JSON inspector diff with the previous line.
+		state = newModel()
+		state.preferencesPath = filepath.Join(t.TempDir(), "settings.json")
+		state.command(theme)
+		jsonDoc := state.space.Current()
+		jsonDoc.Name = "events.log"
+		jsonDoc.Editor.Insert(
+			"2026-12-05T07:10:00Z ERROR {\"service\":\"auth\",\"traceId\":\"tr-1\",\"status\":\"ok\"}\n" +
+				"2026-12-05T07:10:01Z ERROR {\"service\":\"billing\",\"traceId\":\"tr-2\",\"code\":502,\"status\":\"error\"}\n")
+		jsonDoc.Editor.ClearHistory()
+		session = open(state, 800, 600)
+		drv = session.Driver()
+		state.openLogFilter()
+		if err := drv.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		if err := drv.Type("ERROR"); err != nil {
+			t.Fatal(err)
+		}
+		if err := drv.Key(gfx.KeyEnter, 0); err != nil {
+			t.Fatal(err)
+		}
+		waitLogFilterDone(t, state, drv.Pump)
+		state.invalidator.Invalidate()
+		if err := drv.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		clickID(t, drv, logFilterRowScope.At(1))
+		state.invalidator.Invalidate()
+		if err := drv.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		clickID(t, drv, logJSONDiffID)
+		state.invalidator.Invalidate()
+		if err := drv.Pump(); err != nil {
+			t.Fatal(err)
+		}
+		if !state.logFilter.jsonDiffOpen {
+			t.Fatal("JSON diff panel did not open")
+		}
+		shot(session, "json-diff-"+tag+"-800x600.png")
+		if err := session.Resize(1280, 800); err != nil {
+			t.Fatal(err)
+		}
+		shot(session, "json-diff-"+tag+"-1280x800.png")
 	}
 }
 

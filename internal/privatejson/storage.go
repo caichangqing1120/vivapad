@@ -10,35 +10,50 @@ import (
 )
 
 // ReadRegularFile reads path after verifying it is a bounded regular file and
-// that the opened handle still refers to the same file.
+// that the opened handle still refers to the same file. When another process
+// atomically replaces the file between Lstat and Open, the read is retried on
+// the new inode instead of failing the caller.
 func ReadRegularFile(path string, limit int64) ([]byte, error) {
-	bound, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
+	const attempts = 4
+	for attempt := 0; attempt < attempts; attempt++ {
+		bound, err := os.Lstat(path)
+		if err != nil {
+			return nil, err
+		}
+		if !bound.Mode().IsRegular() || bound.Size() > limit {
+			return nil, fmt.Errorf("invalid configuration file size or type")
+		}
+		file, err := os.Open(path)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) && attempt < attempts-1 {
+				continue
+			}
+			return nil, err
+		}
+		info, err := file.Stat()
+		if err != nil {
+			file.Close()
+			return nil, err
+		}
+		if !info.Mode().IsRegular() || info.Size() > limit {
+			file.Close()
+			return nil, fmt.Errorf("invalid configuration file size or type")
+		}
+		if !os.SameFile(bound, info) {
+			file.Close()
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(file, limit+1))
+		file.Close()
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(data)) > limit {
+			return nil, fmt.Errorf("invalid configuration file size or type")
+		}
+		return data, nil
 	}
-	if !bound.Mode().IsRegular() || bound.Size() > limit {
-		return nil, fmt.Errorf("invalid configuration file size or type")
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() || info.Size() > limit || !os.SameFile(bound, info) {
-		return nil, fmt.Errorf("invalid configuration file size or type")
-	}
-	data, err := io.ReadAll(io.LimitReader(file, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("invalid configuration file size or type")
-	}
-	return data, nil
+	return nil, fmt.Errorf("invalid configuration file size or type")
 }
 
 func Load(path string, limit int64, dst any) error {
