@@ -7,6 +7,7 @@ import (
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
 	"sync/atomic"
+	"time"
 	"vivapad/internal/document"
 	"vivapad/internal/drafttrash"
 	"vivapad/internal/foldertree"
@@ -392,6 +393,8 @@ type modelTabDockState struct {
 	folderOps                  folderWorkspaceOps
 	folderFocusPath            string
 	folderWatchRefreshPending  bool
+	folderWatchDirty           bool
+	folderWatchDeadline        time.Time
 	folderWatcher              *foldertree.Watcher
 	folderWatchUnavailable     bool
 	selectionDragPane          int
@@ -563,6 +566,16 @@ type modelSessionSyncState struct {
 	removeRecovery              func(string) error
 	recoveryPath                string
 	recoveryWriter              *recovery.Writer
+	// Lightweight (16-64 MiB) documents use a separate append-only checkpoint
+	// journal; see light_recovery.go.
+	lightRecovery map[*document.Document]*lightRecoveryEntry
+	// lightRecoveryWakeAt is the deadline of the pending debounce/max-interval
+	// wake that drives the next lightweight checkpoint.
+	lightRecoveryWakeAt time.Time
+	// windowRecoveryRoot is this window's private recovery directory. The main
+	// window uses the session directory; an independent window uses
+	// <session dir>/window-recovery/<id> and never touches the main records.
+	windowRecoveryRoot string
 }
 
 // workbenchHostMeta holds command-dispatch and context bookkeeping owned

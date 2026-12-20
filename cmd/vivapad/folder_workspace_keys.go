@@ -25,7 +25,7 @@ func (state *model) folderWorkspaceKey(event gfx.KeyEvent) gfx.EventResult {
 		return result
 	}
 	hit := state.folderRowHits[hitIndex]
-	state.consumeFolderChanges()
+	state.consumeFolderChangesNow()
 	rows := state.filteredFolderRows()
 	index := slices.IndexFunc(rows, func(row folderRow) bool { return row.path == hit.path && row.directory == hit.directory })
 	if index < 0 {

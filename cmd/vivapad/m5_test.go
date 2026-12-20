@@ -213,10 +213,20 @@ func TestM5IndependentWindowLeavesMainSessionAndRecoveryAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := newStartupModelMode(nil, sessionPath, true)
-	if state.space.Current().Path != "" || state.recoveryWriter != nil {
-		t.Fatal("new blank window opened the primary session or shared recovery writer")
+	if state.space.Current().Path != "" {
+		t.Fatal("new blank window opened the primary session")
+	}
+	if state.recoveryWriter == nil {
+		t.Fatal("independent window did not create its own recovery writer")
+	}
+	windowRoot := state.windowRecoveryRoot
+	if filepath.Dir(windowRoot) != filepath.Join(root, windowRecoveryDirectory) || state.recoveryPath != filepath.Join(windowRoot, "recovery.json") {
+		t.Fatalf("independent recovery was not isolated: root=%q path=%q", windowRoot, state.recoveryPath)
 	}
 	state.persistSession()
+	if _, err := os.Stat(windowRoot); !os.IsNotExist(err) {
+		t.Fatalf("clean close kept the window recovery directory: %v", err)
+	}
 	stored, err := session.Load(sessionPath)
 	if err != nil || stored.Active != first {
 		t.Fatalf("main session was changed: %+v, %v", stored, err)

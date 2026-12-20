@@ -96,7 +96,23 @@ func newStartupModelMode(paths []string, sessionPath string, independent bool) *
 		}
 		state.sessionDraftsPath = filepath.Join(filepath.Dir(sessionPath), "session-drafts.json")
 		state.recoveryPath = filepath.Join(filepath.Dir(sessionPath), "recovery.json")
-		if !independent {
+		state.windowRecoveryRoot = filepath.Dir(sessionPath)
+		if independent {
+			// A new window keeps its crash state in an isolated directory so it
+			// can never overwrite the main window's recovery records.
+			root, rootErr := newWindowRecoveryRoot(sessionPath)
+			if rootErr != nil {
+				state.notice = "Window recovery unavailable: " + rootErr.Error()
+				state.windowRecoveryRoot = ""
+				state.recoveryPath = ""
+				state.sessionDraftsPath = ""
+			} else {
+				state.windowRecoveryRoot = root
+				state.recoveryPath = filepath.Join(root, "recovery.json")
+				state.sessionDraftsPath = filepath.Join(root, "session-drafts.json")
+				state.recoveryWriter = recovery.NewWriter(state.recoveryPath, state.invalidator.Invalidate)
+			}
+		} else {
 			state.recoveryWriter = recovery.NewWriter(state.recoveryPath, state.invalidator.Invalidate)
 		}
 	}
@@ -110,6 +126,7 @@ func newStartupModelMode(paths []string, sessionPath string, independent bool) *
 		state.restoreSessionLanguages(stored.Languages)
 		state.paneDocs[0] = state.space.Current()
 		state.resetPaneOwnership()
+		state.restoreStartupExtras()
 		return state
 	}
 	if state.restorePreviousSession {
@@ -132,6 +149,7 @@ func newStartupModelMode(paths []string, sessionPath string, independent bool) *
 		state.paneDocs[0] = state.space.Current()
 		state.resetPaneOwnership()
 		state.restoreStartupDraftsOrRecovery(state.space.Current(), stored.Paths)
+		state.restoreStartupExtras()
 		return state
 	}
 	if sessionPath == "" {
@@ -141,6 +159,7 @@ func newStartupModelMode(paths []string, sessionPath string, independent bool) *
 		state.paneDocs[0] = state.space.Current()
 		state.resetPaneOwnership()
 		state.restoreRecovery(nil)
+		state.restoreStartupExtras()
 		if state.splitEnabled {
 			state.requestInitialViewFocus()
 		}
@@ -175,6 +194,7 @@ func newStartupModelMode(paths []string, sessionPath string, independent bool) *
 		state.applySessionView(stored.View)
 	}
 	state.restoreStartupDraftsOrRecovery(nil, stored.Paths)
+	state.restoreStartupExtras()
 	if state.splitEnabled {
 		// The restored active view should accept input on the first frame.
 		state.requestInitialViewFocus()
@@ -226,6 +246,7 @@ func (state *model) restoreStartupDraftsOrRecovery(explicitActive *document.Docu
 }
 
 func (state *model) clearRecoveryOnClose() error {
+	state.shutdownLightRecovery(true)
 	if state.recoveryWriter != nil {
 		_ = state.recoveryWriter.Wait()
 	}
@@ -383,6 +404,14 @@ func (state *model) persistSession() bool {
 	// invokes quit. A failed installation leaves subscriptions and edits intact.
 	if state.independentWindow {
 		state.shutdownOverlayJournals(true)
+		if err := state.clearRecoveryOnClose(); err != nil {
+			state.notice = "Recovery not cleared: " + err.Error()
+			return false
+		}
+		if state.sessionDraftsPath != "" && !state.unrestoredDrafts {
+			_ = session.ClearDrafts(state.sessionDraftsPath)
+		}
+		state.clearWindowRecoveryRoot()
 		state.closingAccepted = true
 		return true
 	}

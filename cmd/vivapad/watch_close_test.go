@@ -8,19 +8,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fsnotify/fsnotify"
 	"vivapad/internal/document"
 	"vivapad/internal/foldertree"
 )
 
 func blockedMonitorClose(t *testing.T) (*fileMonitor, func()) {
 	t.Helper()
-	source, err := fsnotify.NewWatcher()
-	if err != nil {
-		t.Fatal(err)
-	}
 	done := make(chan struct{})
-	monitor := &fileMonitor{source: source, stop: make(chan struct{}), done: done}
+	// A manually constructed monitor with no shared watch blocks in Close only
+	// on its done channel, which release closes; this exercises the UI paths
+	// without depending on a real backend.
+	monitor := &fileMonitor{notify: make(chan struct{}, 1), stop: make(chan struct{}), done: done}
 	var once sync.Once
 	release := func() { once.Do(func() { close(done) }) }
 	t.Cleanup(func() {

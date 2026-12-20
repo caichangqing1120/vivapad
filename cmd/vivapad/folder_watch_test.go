@@ -674,3 +674,20 @@ func TestExpandedWorkspaceWatchesReplacementAtTheSamePath(t *testing.T) {
 	}
 	waitForRow("later.txt")
 }
+
+func TestFolderWatchDebounceWindowCoalescesBursts(t *testing.T) {
+	start := time.Now()
+	deadline := start.Add(folderWatchDebounce)
+	if folderRefreshDue(start.Add(10*time.Millisecond), deadline, true, false) {
+		t.Fatal("refresh ran before the debounce window elapsed")
+	}
+	if !folderRefreshDue(deadline, deadline, true, false) {
+		t.Fatal("refresh did not run at the debounce deadline")
+	}
+	if !folderRefreshDue(start.Add(10*time.Millisecond), deadline, true, true) {
+		t.Fatal("forced keyboard refresh ignored a pending notification")
+	}
+	if folderRefreshDue(deadline, deadline, false, true) {
+		t.Fatal("forced refresh ran without a pending notification")
+	}
+}
