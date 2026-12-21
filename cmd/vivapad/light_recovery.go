@@ -157,9 +157,12 @@ func (journal *lightRecoveryJournal) stop(remove bool) {
 	journal.writer = nil
 	journal.mu.Unlock()
 	if writer != nil {
-		_ = writer.Close()
-	}
-	if remove && journal.owned {
+		if remove {
+			_ = writer.Remove()
+		} else {
+			_ = writer.Close()
+		}
+	} else if remove && journal.owned {
 		_ = recovery.DiscardLight(journal.path)
 	}
 }
@@ -271,6 +274,26 @@ func (state *model) lightSnapshotFor(doc *document.Document) recovery.LightSnaps
 	}
 }
 
+// A conflict draft may still own the journal of the same disk path. Give
+// every new buffer its own record, while accepting pre-upgrade names.
+func newLightJournalPath(dir, path string) string {
+	base := recovery.LightJournalPath(dir, path)
+	return strings.TrimSuffix(base, ".vplight") + "-" + newWindowRecoveryID() + ".vplight"
+}
+
+func validLightJournalPath(dir, source, path string) bool {
+	base := recovery.LightJournalPath(dir, source)
+	if path == base {
+		return true
+	}
+	id, ok := strings.CutPrefix(path, strings.TrimSuffix(base, ".vplight")+"-")
+	if !ok {
+		return false
+	}
+	id, ok = strings.CutSuffix(id, ".vplight")
+	return ok && validWindowRecoveryID(id)
+}
+
 // checkpointLightRecovery runs from the maintenance pass: cheap revision checks
 // every tick, content snapshots only at the debounce or maximum interval.
 func (state *model) checkpointLightRecovery() {
@@ -314,7 +337,7 @@ func (state *model) checkpointLightRecovery() {
 				fingerprint = recovery.LightFingerprint{Path: doc.Path, Size: -1}
 			}
 			entry = &lightRecoveryEntry{
-				journal: state.newLightRecoveryJournal(recovery.LightJournalPath(dir, doc.Path), fingerprint, doc.Name, nil),
+				journal: state.newLightRecoveryJournal(newLightJournalPath(dir, doc.Path), fingerprint, doc.Name, nil),
 				path:    doc.Path, lastRevision: revision, lastEdit: now, lastCheckpoint: now,
 			}
 			if state.lightRecovery == nil {
@@ -466,7 +489,7 @@ func (state *model) restoreLightRecoveryRoot(root string) int {
 		// The header must name an absolute, canonical path whose hash is this
 		// journal name. A crafted journal cannot point elsewhere.
 		if !filepath.IsAbs(fingerprint.Path) || filepath.Clean(fingerprint.Path) != fingerprint.Path ||
-			recovery.LightJournalPath(dir, fingerprint.Path) != path {
+			!validLightJournalPath(dir, fingerprint.Path, path) {
 			state.notice = "Light recovery unavailable: invalid journal identity"
 			_ = recovery.RemoveLightLock(path)
 			continue
@@ -481,8 +504,7 @@ func (state *model) restoreLightRecoveryRoot(root string) int {
 		if !recovered.Found {
 			// A crash between creating the journal and the first checkpoint has
 			// nothing to restore.
-			_ = writer.Close()
-			_ = recovery.DiscardLight(path)
+			_ = writer.Remove()
 			continue
 		}
 		if err := state.restoreLightSnapshot(recovered.Snapshot, writer, path, fingerprint, baseMatches); err != nil {

@@ -32,7 +32,7 @@ const (
 	// LightMaxBytes bounds a journal so replay cannot be turned into an
 	// unbounded allocation. It fits several 64 MiB snapshots plus escapes.
 	LightMaxBytes int64 = 256 << 20
-	// LightMaxFrame bounds one JSON snapshot including escaping.
+	// lightMaxFrame bounds one encoded frame and the reconstructed text plus EOL data.
 	lightMaxFrame = 128 << 20
 )
 
@@ -131,24 +131,36 @@ func removeLightFile(path string) error {
 	return nil
 }
 
+// acquireLightLock checks the identity after locking: a concurrent cleanup
+// may have unlinked the sidecar between open and lock on Unix.
+func acquireLightLock(path string, flags int) (*os.File, error) {
+	lock, err := os.OpenFile(lightLockPath(path), os.O_RDWR|flags, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockLightFile(lock); err != nil {
+		lock.Close()
+		return nil, err
+	}
+	held, err := lock.Stat()
+	named, statErr := os.Lstat(lightLockPath(path))
+	if err != nil || statErr != nil || !named.Mode().IsRegular() || !os.SameFile(held, named) {
+		lock.Close()
+		return nil, ErrLightLocked
+	}
+	return lock, nil
+}
+
 // RemoveLightLock deletes the sidecar lock file once no writer holds it.
 func RemoveLightLock(path string) error {
-	lockPath := lightLockPath(path)
-	lock, err := os.OpenFile(lockPath, os.O_RDWR, 0600)
-	if errors.Is(err, os.ErrNotExist) {
+	lock, err := acquireLightLock(path, 0)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrLightLocked) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if err := lockLightFile(lock); err != nil {
-		lock.Close()
-		if errors.Is(err, ErrLightLocked) {
-			return nil
-		}
-		return err
-	}
-	return errors.Join(lock.Close(), removeLightFile(lockPath))
+	return releaseLightLock(lock)
 }
 
 // ComputeLightFingerprint samples an existing base.
@@ -451,21 +463,11 @@ func OpenLight(path string, fingerprint LightFingerprint, name string) (*LightWr
 	if err := os.Chmod(filepath.Dir(path), 0700); err != nil {
 		return nil, LightRecovered{}, err
 	}
-	lockPath := lightLockPath(path)
-	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := acquireLightLock(path, os.O_CREATE)
 	if err != nil {
 		return nil, LightRecovered{}, err
 	}
-	if err := lockLightFile(lock); err != nil {
-		lock.Close()
-		return nil, LightRecovered{}, err
-	}
-	// Any failure after acquiring the lock closes it and removes the sidecar;
-	// success paths hand the lock to the returned writer.
-	releaseLock := func() {
-		_ = lock.Close()
-		_ = removeLightFile(lockPath)
-	}
+	releaseLock := func() { _ = releaseLightLock(lock) }
 	header := lightHeader{Version: lightVersion, Fingerprint: fingerprint, Name: name}
 	headerB, err := encodeLightHeader(header)
 	if err != nil {
@@ -566,9 +568,8 @@ func (writer *LightWriter) retire(err error) error {
 		writer.file = nil
 	}
 	if writer.lock != nil {
-		_ = writer.lock.Close()
+		_ = releaseLightLock(writer.lock)
 		writer.lock = nil
-		_ = removeLightFile(lightLockPath(writer.path))
 	}
 	return err
 }
@@ -656,40 +657,36 @@ func (writer *LightWriter) rotate(frame []byte, sequence uint64) error {
 // Sequence is the last durable snapshot's sequence number.
 func (writer *LightWriter) Sequence() uint64 { return writer.sequence }
 
-func (writer *LightWriter) Close() error {
-	if writer.file == nil {
-		if writer.lock != nil {
-			err := writer.lock.Close()
-			writer.lock = nil
-			return err
-		}
-		return nil
+func (writer *LightWriter) Close() error { return writer.close(false) }
+
+func (writer *LightWriter) close(remove bool) error {
+	var err error
+	if writer.file != nil {
+		err = errors.Join(writer.buffer.Flush(), writer.file.Sync(), writer.file.Close())
+		writer.file = nil
 	}
-	err := writer.buffer.Flush()
-	if syncErr := writer.file.Sync(); err == nil {
-		err = syncErr
-	}
-	if closeErr := writer.file.Close(); err == nil {
-		err = closeErr
-	}
-	writer.file = nil
 	if writer.lock != nil {
-		if lockErr := writer.lock.Close(); err == nil {
-			err = lockErr
+		if remove {
+			err = errors.Join(err, removeLightFile(writer.path), releaseLightLock(writer.lock))
+		} else {
+			err = errors.Join(err, writer.lock.Close())
 		}
 		writer.lock = nil
 	}
 	return err
 }
 
-// Remove closes and deletes the journal and its lock file after a successful
-// save or a clean window close.
-func (writer *LightWriter) Remove() error {
-	closeErr := writer.Close()
-	return errors.Join(closeErr, removeLightFile(writer.path), removeLightFile(lightLockPath(writer.path)))
-}
+// Remove deletes the journal while this writer still holds ownership.
+func (writer *LightWriter) Remove() error { return writer.close(true) }
 
-// DiscardLight removes a journal the user chose not to restore.
+// DiscardLight refuses to remove a record still in use by another window.
 func DiscardLight(path string) error {
-	return errors.Join(removeLightFile(path), RemoveLightLock(path))
+	lock, err := acquireLightLock(path, os.O_CREATE)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return errors.Join(removeLightFile(path), releaseLightLock(lock))
 }

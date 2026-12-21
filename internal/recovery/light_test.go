@@ -444,3 +444,23 @@ func TestStabilityLightDeltaBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestStabilityDiscardRefusesLiveLightWriter(t *testing.T) {
+	base, fp := lightFixture(t)
+	path := LightJournalPath(t.TempDir(), base)
+	w, _, err := OpenLight(path, fp, "sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if err := w.Checkpoint(lightSnapshot("private edits")); err != nil {
+		t.Fatal(err)
+	}
+	if err := DiscardLight(path); !errors.Is(err, ErrLightLocked) {
+		t.Errorf("discard of live journal returned %v", err)
+	}
+	got, err := ReplayLight(path)
+	if err != nil || got.Snapshot.Content != "private edits" {
+		t.Fatalf("live journal lost: %v", err)
+	}
+}

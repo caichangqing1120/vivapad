@@ -16,3 +16,9 @@ func lockLightFile(file *os.File) error {
 	}
 	return err
 }
+
+// Unlink the sidecar while its inode is still locked. A concurrent
+// opener must verify the name after obtaining the lock.
+func releaseLightLock(lock *os.File) error {
+	return errors.Join(removeLightFile(lock.Name()), lock.Close())
+}

@@ -15,3 +15,9 @@ func lockLightFile(file *os.File) error {
 	}
 	return err
 }
+
+// Windows denies deletion while the sidecar is open. A concurrent
+// opener also denies deletion if it obtained a new handle in the meantime.
+func releaseLightLock(lock *os.File) error {
+	return errors.Join(lock.Close(), removeLightFile(lock.Name()))
+}

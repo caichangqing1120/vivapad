@@ -127,3 +127,76 @@ func TestStabilityArchiveFullKeepsDraftOpen(t *testing.T) {
 		t.Fatal("lost overflow")
 	}
 }
+
+// An external rewrite can leave two unsaved buffers for the same source:
+// the isolated recovery draft and a newly edited copy of the current file.
+func TestStabilityLightSeparateConflictAndCurrentFile(t *testing.T) {
+	path := smallLightFixtureFile(t)
+	session := filepath.Join(t.TempDir(), "session.json")
+	initial := newStartupModel([]string{path}, session)
+	original := initial.space.Current()
+	original.Editor.Insert("before conflict\n")
+	forceLightCheckpoint(t, initial, original)
+	initial.shutdownLightRecovery(false)
+	if err := os.WriteFile(path, []byte(strings.Repeat("replacement\n", 200)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	next := newStartupModel([]string{path}, session)
+	defer next.shutdownLightRecovery(false)
+	if len(next.space.Documents) != 2 {
+		t.Fatalf("expected separate draft and file, got %d", len(next.space.Documents))
+	}
+	var raw, detached int
+	for i, d := range next.space.Documents {
+		if d.Path == "" {
+			detached = i
+		} else {
+			raw = i
+		}
+	}
+	if raw == detached {
+		t.Fatal("missing disk or conflict tab")
+	}
+	for i, prefix := range map[int]string{raw: "current edits\n", detached: "draft edits\n"} {
+		d := next.space.Documents[i]
+		d.Editor.MoveTo(0, false)
+		d.Editor.Insert(prefix)
+	}
+	next.snapshotRecovery()
+	for _, e := range next.lightRecovery {
+		e.lastEdit = time.Now().Add(-time.Minute)
+	}
+	next.snapshotRecovery()
+	if len(next.lightRecovery) != 2 {
+		t.Fatalf("checkpoint count %d", len(next.lightRecovery))
+	}
+	if next.lightRecovery[next.space.Documents[raw]].journal.path == next.lightRecovery[next.space.Documents[detached]].journal.path {
+		t.Error("two buffers share one recovery file")
+	}
+	next.shutdownLightRecovery(false)
+	restart := newStartupModel(nil, session)
+	defer restart.shutdownLightRecovery(false)
+	if len(restart.space.Documents) != 2 {
+		t.Fatalf("two unsaved buffers needed, got %d", len(restart.space.Documents))
+	}
+	for _, d := range restart.space.Documents {
+		want := "current edits\nreplacement"
+		if d.Path == "" {
+			want = "draft edits\nbefore conflict"
+		}
+		if !d.Dirty() || !strings.HasPrefix(d.Editor.String(), want) {
+			t.Fatalf("lost %q after second restart", want)
+		}
+	}
+	for _, d := range restart.space.Documents {
+		if d.Path == "" {
+			restart.removeLightRecovery(d, true)
+		}
+	}
+	restart.shutdownLightRecovery(false)
+	final := newStartupModel(nil, session)
+	defer final.shutdownLightRecovery(false)
+	if final.recoveredDocCount != 1 || !strings.HasPrefix(final.space.Current().Editor.String(), "current edits\nreplacement") {
+		t.Fatal("discarding draft damaged the current file's journal")
+	}
+}
