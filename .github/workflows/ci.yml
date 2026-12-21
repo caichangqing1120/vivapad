@@ -163,6 +163,9 @@ jobs:
             fi
           done <<< "$listed"
           go test "${packages[@]}" -count=1 -timeout=15m
+      - name: Exercise concurrent settings readers and writers on Windows
+        if: runner.os == 'Windows'
+        run: go test ./internal/privatejson ./internal/preferences -run '^(TestMultiProcessSettingFieldMerge|TestConfigReaderAllowsAtomicReplacement|TestReadConfigAfterExclusiveHandleCloses|TestConfigSharingRetry)$' -count=10 -timeout=2m -v
       - name: Run Windows console and external action tests
         if: runner.os == 'Windows'
         run: go test ./internal/external -count=1 -v -timeout=2m

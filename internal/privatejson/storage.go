@@ -23,7 +23,7 @@ func ReadRegularFile(path string, limit int64) ([]byte, error) {
 		if !bound.Mode().IsRegular() || bound.Size() > limit {
 			return nil, fmt.Errorf("invalid configuration file size or type")
 		}
-		file, err := os.Open(path)
+		file, err := openConfig(path)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) && attempt < attempts-1 {
 				continue
@@ -70,7 +70,7 @@ func Load(path string, limit int64, dst any) error {
 	if !bound.Mode().IsRegular() || bound.Size() > limit {
 		return fmt.Errorf("invalid configuration file size or type")
 	}
-	file, err := os.Open(path)
+	file, err := openConfig(path)
 	if err != nil {
 		return err
 	}
