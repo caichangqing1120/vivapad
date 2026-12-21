@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	// DefaultChunkBytes matches the 4 MiB chunk size specified for parallel file search.
+	// DefaultChunkBytes is used for line-aligned regex and long literal searches.
 	DefaultChunkBytes int64 = 4 << 20
+	literalChunkBytes int64 = 1 << 20
 	maxPreviewBytes         = 200
 	streamProbeBytes        = 64 << 10
 )
@@ -71,10 +72,6 @@ func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string
 		return Result{}, nil
 	}
 	r = LineReader(r, size)
-	chunkSize := opts.ChunkBytes
-	if chunkSize <= 0 {
-		chunkSize = DefaultChunkBytes
-	}
 	workers := opts.Workers
 	if workers <= 0 {
 		workers = max(1, runtime.NumCPU())
@@ -138,6 +135,15 @@ func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string
 	if opts.Regex {
 		overlap = 0
 	}
+	chunkSize := opts.ChunkBytes
+	if chunkSize <= 0 {
+		// Short literals benefit from smaller worker buffers. Keep larger
+		// chunks when the overlap would add more than 1/8 in extra reads.
+		chunkSize = DefaultChunkBytes
+		if !opts.Regex && overlap <= literalChunkBytes/8 {
+			chunkSize = literalChunkBytes
+		}
+	}
 	type chunkSpec struct {
 		idx   int
 		start int64
@@ -195,13 +201,17 @@ func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string
 		inMemCap = 16 << 20
 	}
 
-	readChunk := func(ch chunkSpec) ([]byte, int, error) {
+	readChunk := func(ch chunkSpec, scratch []byte) ([]byte, int, error) {
 		needEnd := min(size, ch.end+overlap)
 		rawReadEnd := needEnd
 		if !opts.Regex && rawReadEnd < size {
 			rawReadEnd = min(size, needEnd+utf8.UTFMax)
 		}
-		buf := make([]byte, rawReadEnd-ch.start)
+		want := rawReadEnd - ch.start
+		if int64(cap(scratch)) < want {
+			scratch = make([]byte, want)
+		}
+		buf := scratch[:want]
 		n, rerr := r.ReadAt(buf, ch.start)
 		if rerr != nil && !errors.Is(rerr, io.EOF) {
 			return nil, 0, rerr
@@ -239,6 +249,9 @@ func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			// Previews are copied into strings before the next read. Keep the
+			// backing array local to this worker and this search.
+			var scratch []byte
 			for ch := range jobs {
 				if workCtx.Err() != nil {
 					return
@@ -269,7 +282,8 @@ func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string
 					continue
 				}
 
-				buf, logicalLen, rerr := readChunk(ch)
+				buf, logicalLen, rerr := readChunk(ch, scratch)
+				scratch = buf
 				if rerr != nil {
 					outs[ch.idx].err = rerr
 					cancel()
@@ -327,6 +341,7 @@ func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string
 	lineBase := 1
 	curLineStartOffset := int64(0)
 	var colTracker crossChunkColumnTracker
+	var overlapScratch []byte
 	for i, o := range outs {
 		if o.skipped {
 			res.Truncated = true
@@ -342,7 +357,8 @@ func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string
 				if err := ctx.Err(); err != nil {
 					return Result{}, err
 				}
-				buf, n, err := readChunk(ch)
+				buf, n, err := readChunk(ch, overlapScratch)
+				overlapScratch = buf
 				if err != nil {
 					return Result{}, err
 				}

@@ -383,3 +383,40 @@ func TestStabilityNonOverlappingLiteralBoundaries(t *testing.T) {
 		}
 	}
 }
+
+// A worker can reuse its read buffer because every returned preview must
+// remain independent of later reads.
+type chunkReadProbe struct {
+	*bytes.Reader
+	maxRead int
+}
+
+func (p *chunkReadProbe) ReadAt(dst []byte, off int64) (int, error) {
+	p.maxRead = max(p.maxRead, len(dst))
+	return p.Reader.ReadAt(dst, off)
+}
+
+func TestStabilityLiteralWorkerReusesReadBuffer(t *testing.T) {
+	const chunk = 1 << 20
+	line := "needle-0\r\n"
+	data := bytes.Repeat([]byte{'x'}, 6*chunk)
+	for i := 0; i < 6; i++ {
+		block := data[i*chunk : (i+1)*chunk]
+		copy(block, line)
+		block[7] += byte(i)
+		block[chunk-1] = '\r'
+	}
+	r := &chunkReadProbe{Reader: bytes.NewReader(data)}
+	got, err := SearchReaderAt(context.Background(), r, int64(len(data)), "needle", Options{MatchCase: true, Workers: 1}, nil)
+	if err != nil || len(got.Matches) != 6 {
+		t.Fatalf("matches=%v err=%v", got.Matches, err)
+	}
+	for i, hit := range got.Matches {
+		if hit.Offset != int64(i*chunk) || hit.Preview != "needle-"+string(rune('0'+i)) || hit.Line != 2*i+1 || hit.Column != 1 {
+			t.Fatalf("match %d was corrupted: %+v", i, hit)
+		}
+	}
+	if r.maxRead > chunk+len("needle")-1+utf8.UTFMax {
+		t.Fatalf("short literal read %d bytes at once", r.maxRead)
+	}
+}
