@@ -56,12 +56,12 @@ func (state *model) willStoreInSession(doc *document.Document) bool {
 		if state.updates.downgrade || state.updates.approved[doc] {
 			return false
 		}
-		if doc.Path != "" {
+		if doc.DiskPath() != "" {
 			return true
 		}
 		return doc.Dirty()
 	}
-	if doc.Path != "" {
+	if doc.DiskPath() != "" {
 		if !doc.Dirty() {
 			return true
 		}
@@ -128,7 +128,7 @@ func (state *model) sessionDraftSnapshot(doc *document.Document, tabIndex int) (
 	mode, selected := state.languages[doc]
 	return session.DraftTab{
 		Index:            tabIndex,
-		Path:             doc.Path,
+		Path:             doc.DiskPath(),
 		Name:             doc.Name,
 		Content:          doc.Editor.String(),
 		Encoding:         doc.Encoding(),

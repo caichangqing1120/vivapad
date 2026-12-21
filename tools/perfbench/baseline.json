@@ -1,106 +1,223 @@
 {
   "schema_version": 1,
-  "generated_at": "2026-12-06T01:07:40Z",
+  "generated_at": "2026-12-21T02:44:23Z",
   "mode": "quick",
+  "fixture_scale": "quick (scaled: 2 MB Go / 18 MB JSON / 10 MB CJK wrap EOF [8 cycles] / 64 MB real multiline / 10 MB single-line JSON [16 scrolls] / 120k-line log / 64 MB forward search / 1 GB sparse; per-scenario isolated RSS)",
   "platform": "darwin/arm64",
   "go_version": "go1.26.11",
   "cpus": 10,
-  "rounds": 3,
+  "rounds": 5,
+  "warmup_rounds": 1,
+  "interleaved": true,
   "metrics": {
     "cold_start_ms": {
       "unit": "ms",
-      "median": 25.39,
-      "p95": 25.93,
-      "p99": 25.93,
+      "median": 23.19,
+      "p95": 25.55,
+      "p99": 25.55,
       "target": 300,
       "values": [
-        25.39,
-        24.53,
-        25.93
+        22.78,
+        25.55,
+        23.19,
+        22.79,
+        23.55
       ]
     },
     "idle_rss_mb": {
       "unit": "MB",
-      "median": 26.69,
-      "p95": 26.71,
-      "p99": 26.71,
+      "median": 45.38,
+      "p95": 45.42,
+      "p99": 45.42,
       "target": 120,
       "values": [
-        26.69,
-        26.49,
-        26.71
+        45.41,
+        45.42,
+        45.3,
+        45.36,
+        45.38
       ]
     },
     "key_10mb_p99_ms": {
       "unit": "ms",
-      "median": 13.04,
-      "p95": 13.34,
-      "p99": 13.34,
+      "median": 4.2,
+      "p95": 6.11,
+      "p99": 6.11,
       "target": 16,
       "values": [
-        13.04,
-        12.78,
-        13.34
+        6.11,
+        5.28,
+        2.44,
+        2.97,
+        4.2
       ]
     },
     "key_30mb_p99_ms": {
       "unit": "ms",
-      "median": 7.11,
-      "p95": 7.34,
-      "p99": 7.34,
+      "median": 3.67,
+      "p95": 4.69,
+      "p99": 4.69,
       "target": 33,
       "values": [
-        6.82,
-        7.11,
-        7.34
+        3.5,
+        3.67,
+        3.53,
+        3.67,
+        4.69
+      ]
+    },
+    "key_eof_cjk_wrap_p99_ms": {
+      "unit": "ms",
+      "median": 2.51,
+      "p95": 2.99,
+      "p99": 2.99,
+      "target": 33,
+      "values": [
+        2.38,
+        2.72,
+        2.38,
+        2.99,
+        2.51
+      ]
+    },
+    "key_eof_cjk_wrap_rss_mb": {
+      "unit": "MB",
+      "median": 154.63,
+      "p95": 154.98,
+      "p99": 154.98,
+      "target": 300,
+      "values": [
+        154.3,
+        154.89,
+        154.45,
+        154.63,
+        154.98
       ]
     },
     "open_1gb_sparse_ms": {
       "unit": "ms",
-      "median": 21.95,
-      "p95": 22.81,
-      "p99": 22.81,
+      "median": 31.16,
+      "p95": 32.5,
+      "p99": 32.5,
       "target": 100,
       "values": [
-        21.95,
-        22.81,
-        21.38
+        32.5,
+        30.91,
+        30.67,
+        32.35,
+        31.16
+      ]
+    },
+    "open_multiline_64mb_ms": {
+      "unit": "ms",
+      "median": 36.94,
+      "p95": 39.97,
+      "p99": 39.97,
+      "target": 1000,
+      "values": [
+        39.56,
+        36.94,
+        36.17,
+        39.97,
+        36.44
+      ]
+    },
+    "open_multiline_64mb_rss_mb": {
+      "unit": "MB",
+      "median": 46.89,
+      "p95": 47.09,
+      "p99": 47.09,
+      "target": 200,
+      "values": [
+        47.09,
+        46.3,
+        46.42,
+        46.89,
+        47.05
+      ]
+    },
+    "peak_rss_mb": {
+      "unit": "MB",
+      "median": 229.36,
+      "p95": 246.75,
+      "p99": 246.75,
+      "target": 512,
+      "values": [
+        246.75,
+        229.25,
+        229.36,
+        228.81,
+        230.2
       ]
     },
     "recovery_flush_ms": {
       "unit": "ms",
-      "median": 2.62,
-      "p95": 4.41,
-      "p99": 4.41,
+      "median": 11.27,
+      "p95": 15.47,
+      "p99": 15.47,
       "target": 1000,
       "values": [
-        2.62,
-        2.49,
-        4.41
+        12.28,
+        15.47,
+        8.31,
+        7.48,
+        11.27
       ]
     },
     "scroll_1m_p95_ms": {
       "unit": "ms",
       "median": 0.2,
-      "p95": 0.22,
-      "p99": 0.22,
+      "p95": 0.28,
+      "p99": 0.28,
       "target": 8,
       "values": [
         0.2,
-        0.19,
-        0.22
+        0.24,
+        0.18,
+        0.28,
+        0.19
       ]
     },
     "search_literal_ms": {
       "unit": "ms",
-      "median": 86.41,
-      "p95": 87.73,
-      "p99": 87.73,
+      "median": 12.27,
+      "p95": 14.05,
+      "p99": 14.05,
       "target": 1500,
       "values": [
-        82.7,
-        87.73,
-        86.41
+        14.05,
+        12.27,
+        12.73,
+        12.09,
+        11.91
+      ]
+    },
+    "single_long_line_10mb_ms": {
+      "unit": "ms",
+      "median": 284.45,
+      "p95": 288.61,
+      "p99": 288.61,
+      "target": 1500,
+      "values": [
+        277.74,
+        286.18,
+        275.65,
+        288.61,
+        284.45
+      ]
+    },
+    "single_long_line_10mb_rss_mb": {
+      "unit": "MB",
+      "median": 77.66,
+      "p95": 77.77,
+      "p99": 77.77,
+      "target": 250,
+      "values": [
+        77.47,
+        77.36,
+        77.66,
+        77.67,
+        77.77
       ]
     }
   }

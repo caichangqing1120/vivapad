@@ -82,8 +82,11 @@ func commitReplacementVia(ops renameOps, from, to string) error {
 				return nil
 			}
 			err = retryErr
-			if !renameTransient(err) {
+			if renameUnsupported(err) {
 				break
+			}
+			if !renameTransient(err) {
+				return &os.LinkError{Op: "replace", Old: from, New: to, Err: err}
 			}
 		}
 		// A transient error that survived the bounded retries is still worth the

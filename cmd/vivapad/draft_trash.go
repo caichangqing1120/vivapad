@@ -70,7 +70,7 @@ func (state *model) nowTime() time.Time {
 }
 
 func (state *model) ensureDraftTrash() *drafttrash.Store {
-	if state.draftTrashStore == nil {
+	if state.draftTrashStore == nil || state.draftTrashStore.Path() != state.draftTrashPath {
 		store, err := drafttrash.NewStore(state.draftTrashPath)
 		if err != nil && state.notice == "" {
 			state.notice = "Draft trash unavailable: " + err.Error()
@@ -148,13 +148,14 @@ func (state *model) autoArchiveDraftClose(index int) bool {
 		return false
 	}
 	content := doc.Editor.String()
-	entry, recorded, err := state.ensureDraftTrash().Record(doc.Name, state.languageFor(doc), content, state.nowTime())
+	entry, recorded, err := state.ensureDraftTrash().Archive(doc.Name, state.languageFor(doc), content, state.nowTime())
 	if err != nil {
 		state.notice = state.tr("Draft trash not saved: ", "草稿箱保存失败：") + err.Error()
 		state.showToastKind(state.notice, toastError)
 		return false
 	}
 	if !recorded {
+		state.notice = state.tr("Draft archive full or unavailable; save or confirm discard", "草稿箱已满或不可用，请保存或确认放弃")
 		return false
 	}
 	if err := state.removeOverlayJournal(doc); err != nil {

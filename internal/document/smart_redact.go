@@ -132,7 +132,13 @@ func appendByteMatch(matches *[]byteMatch, m byteMatch) error {
 func collectRuleMatches(input string, rules RedactRules) ([]byteMatch, error) {
 	var matches []byteMatch
 	addRegex := func(re *regexp.Regexp, rule RedactRule, group int, accept func(int, int) bool) error {
-		for _, idx := range re.FindAllStringSubmatchIndex(input, MaxSmartRedactMatches+1) {
+		// Rejected candidates (such as timestamps resembling IPv6) still
+		// consume the regexp limit. Never report success for a partial scan.
+		candidates := re.FindAllStringSubmatchIndex(input, MaxSmartRedactMatches+1)
+		if len(candidates) > MaxSmartRedactMatches {
+			return ErrRedactTooManyMatches
+		}
+		for _, idx := range candidates {
 			start, end := idx[0], idx[1]
 			if group > 0 && len(idx) > group*2+1 && idx[group*2] >= 0 {
 				start, end = idx[group*2], idx[group*2+1]

@@ -100,6 +100,11 @@ func main() {
 	stdinDoc := state.applyLaunchPlan(plan, piped, pipedTruncated)
 	if plan.wait {
 		state.registerColdStartWait(plan, stdinDoc)
+		if len(state.launchWaiters) == 0 && plan.hasFileOperand() {
+			log.Printf("could not open requested file: %s", state.notice)
+			state.handleClosed()
+			return
+		}
 	}
 	defer privilegedsave.CloseSession()
 	state.systemLanguages = app.PreferredLanguages

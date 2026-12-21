@@ -29,6 +29,8 @@ type perfBenchCaseResult struct {
 
 var perfBenchCaseOrder = []string{
 	"cold_start",
+	// Measure the small fsync before writing hundreds of MiB of fixtures.
+	"recovery_flush",
 	"key_10mb",
 	"key_30mb",
 	"key_eof_cjk_wrap",
@@ -37,7 +39,6 @@ var perfBenchCaseOrder = []string{
 	"single_long_line_10mb",
 	"scroll_1m",
 	"search_literal",
-	"recovery_flush",
 }
 
 // TestPerfBenchSuite is invoked by `go run ./tools/perfbench` with VIVAPAD_PERFBENCH_OUT set.
@@ -845,9 +846,15 @@ func writeLogFixture(t *testing.T, path string, lines int) {
 	defer f.Close()
 	var buf bytes.Buffer
 	levels := [...]string{"INFO", "INFO", "DEBUG", "WARN", "ERROR"}
+	// A million short rows only occupy about 54 MiB. Exercise the actual
+	// large-file threshold in full mode; preserve the quick fixture verbatim.
+	extra := ""
+	if lines >= 1_000_000 {
+		extra = " duration_ms=127"
+	}
 	for i := 0; i < lines; i++ {
-		fmt.Fprintf(&buf, "2026-12-06T08:%02d:%02d.%03dZ %s service=api req=%d ok\n",
-			(i/60000)%60, (i/1000)%60, i%1000, levels[i%len(levels)], i)
+		fmt.Fprintf(&buf, "2026-12-06T08:%02d:%02d.%03dZ %s service=api req=%d%s ok\n",
+			(i/60000)%60, (i/1000)%60, i%1000, levels[i%len(levels)], i, extra)
 		if buf.Len() >= 256<<10 {
 			if _, err := f.Write(buf.Bytes()); err != nil {
 				t.Fatal(err)
@@ -856,7 +863,9 @@ func writeLogFixture(t *testing.T, path string, lines int) {
 		}
 	}
 	if buf.Len() > 0 {
-		_, _ = f.Write(buf.Bytes())
+		if _, err := f.Write(buf.Bytes()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -1024,5 +1033,17 @@ func TestPerfBenchRSSSamplingAndThresholdRestore(t *testing.T) {
 	}()
 	if document.LargeFileThreshold != orig {
 		t.Fatalf("document.LargeFileThreshold = %d after panic, want restored %d", document.LargeFileThreshold, orig)
+	}
+}
+
+func TestStabilityFullScrollFixtureMeetsThreshold(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "scroll.log")
+	writeLogFixture(t, path, 1_000_000)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() <= document.LargeFileThreshold {
+		t.Fatalf("fixture %d <= large threshold %d", info.Size(), document.LargeFileThreshold)
 	}
 }

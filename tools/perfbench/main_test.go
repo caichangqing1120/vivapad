@@ -374,3 +374,23 @@ func TestFormatReports_QuickModeDeclaresFixtureScale(t *testing.T) {
 		t.Fatalf("comparison table expected PASS (noise) for recovery_flush_ms:\n%s", compTable)
 	}
 }
+
+func TestBundledBaselinesContainEveryRequiredMetric(t *testing.T) {
+	for _, tc := range []struct{ path, mode string }{{"baseline.json", "quick"}, {"baseline-full.json", "full"}} {
+		t.Run(tc.mode, func(t *testing.T) {
+			report, err := loadReport(tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.Mode != tc.mode || report.Rounds < 3 || report.WarmupRounds < 1 {
+				t.Errorf("wrong measurement settings: %s rounds=%d warmup=%d", report.Mode, report.Rounds, report.WarmupRounds)
+			}
+			for _, spec := range metricOrder {
+				m, ok := report.Metrics[spec.key]
+				if !isValidMetric(m, ok) || m.Unit != spec.unit || len(m.Values) != report.Rounds {
+					t.Errorf("incomplete %s measurements", spec.key)
+				}
+			}
+		})
+	}
+}

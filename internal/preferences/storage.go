@@ -254,7 +254,22 @@ func encodeSettings(state State) ([]byte, error) {
 			return nil, err
 		}
 	}
-	data, err := json.MarshalIndent(known, "", "  ")
+	return encodeBoundedJSON(known)
+}
+
+// Prefer editable JSON but never publish a configuration our own reader
+// would reject. Compact valid near-limit legacy files before failing.
+func encodeBoundedJSON(value any) ([]byte, error) {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err == nil && len(data)+1 > maxSize {
+		data, err = json.Marshal(value)
+		if err == nil && len(data) > maxSize {
+			return nil, fmt.Errorf("settings exceed 64 KiB")
+		}
+		if len(data) == maxSize {
+			return data, err
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

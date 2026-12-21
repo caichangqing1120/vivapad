@@ -27,7 +27,7 @@ func (state *model) persistentDocPath(doc *document.Document) string {
 	if meta := state.compressedArchives[doc]; meta != nil && meta.archivePath != "" {
 		return meta.archivePath
 	}
-	return doc.Path
+	return doc.DiskPath()
 }
 
 func (state *model) cleanupCompressedArchive(doc *document.Document) {

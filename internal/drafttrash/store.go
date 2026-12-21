@@ -289,6 +289,10 @@ func (s *Store) Entries(now time.Time) []Entry {
 	return slices.Clone(s.entries)
 }
 
+// AtCapacity reports the last observed count for dialog hints without
+// doing disk I/O during paint. Archive checks again under the file lock.
+func (s *Store) AtCapacity() bool { return s != nil && len(s.entries) >= MaxEntries }
+
 func (s *Store) Count(now time.Time) int {
 	if s == nil {
 		return 0
@@ -299,6 +303,19 @@ func (s *Store) Count(now time.Time) int {
 }
 
 func (s *Store) Record(origName, language, content string, now time.Time) (Entry, bool, error) {
+	return s.record(origName, language, content, now, false)
+}
+
+// Archive records an unconfirmed close only if the full draft fits without
+// evicting another one. Capacity is checked inside the same lock as the write.
+func (s *Store) Archive(origName, language, content string, now time.Time) (Entry, bool, error) {
+	if s == nil || s.path == "" || len(content) > MaxEntryBytes {
+		return Entry{}, false, nil
+	}
+	return s.record(origName, language, content, now, true)
+}
+
+func (s *Store) record(origName, language, content string, now time.Time, archive bool) (Entry, bool, error) {
 	if s == nil || strings.TrimSpace(content) == "" {
 		return Entry{}, false, nil
 	}
@@ -313,6 +330,12 @@ func (s *Store) Record(origName, language, content string, now time.Time) (Entry
 	err := privatejson.WithLock(s.path, func() error {
 		if _, _, err := s.reloadLocked(); err != nil {
 			return err
+		}
+		if archive {
+			s.pruneInMemory(now)
+			if len(s.entries) >= MaxEntries {
+				return nil
+			}
 		}
 		var err error
 		entry, recorded, err = s.recordUnlocked(origName, language, content, now)

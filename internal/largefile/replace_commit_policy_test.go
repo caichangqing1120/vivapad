@@ -182,3 +182,14 @@ func TestCommitReplacementPreservesFilesOnPermissionDenied(t *testing.T) {
 	assertUnchangedFile(t, draft, "draft bytes")
 	assertUnchangedFile(t, target, "original bytes")
 }
+
+func TestStabilityRenameStopsOnPermanentRetryError(t *testing.T) {
+	withoutRenameDelays(t, 0, 0)
+	for _, e := range []error{errAccessDenied, errDiskFull, errFileNotFound} {
+		ops := &fakeRenameOps{posix: []error{renameErrSharingViolation, e}}
+		got := commitReplacementVia(ops, "draft", "target")
+		if !errors.Is(got, e) || ops.repCalls != 0 || ops.moveCalls != 0 {
+			t.Errorf("after retry expected %v; got %v, fallback=%d", e, got, ops.repCalls)
+		}
+	}
+}

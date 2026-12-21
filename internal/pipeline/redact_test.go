@@ -51,3 +51,11 @@ func TestPipelineRedactQuotedCredentialFieldsFullOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestStabilityPipelineRedactCandidateLimit(t *testing.T) {
+	s := strings.Repeat("password=\"\" ", document.MaxSmartRedactMatches+1) + "password=last"
+	_, err := ExecuteWithRedact(s, "redact", RedactOptions{Enabled: true, Rules: document.RedactRules{CredentialAssignments: true}})
+	if err == nil {
+		t.Fatal("pipeline produced partial redaction")
+	}
+}

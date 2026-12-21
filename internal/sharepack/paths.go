@@ -321,13 +321,15 @@ func migrateFile(source, dest string, marker migrationMarker, record func(string
 		if !destInfo.Mode().IsRegular() {
 			return false, fmt.Errorf("migration destination is not a regular file: %s", dest)
 		}
+		// A completed destination is owned by the local installation. It
+		// may have changed since import; migration never replaces or re-hashes it.
+		if _, ok := marker.Entries[dest]; ok {
+			report.Existing = append(report.Existing, dest)
+			return false, nil
+		}
 		digest, size, err := hashRegularFile(dest)
 		if err != nil {
 			return false, err
-		}
-		if existing, ok := marker.Entries[dest]; ok && existing.SHA256 == digest && existing.Size == size {
-			report.Existing = append(report.Existing, dest)
-			return false, nil
 		}
 		record(dest, source, digest, size)
 		report.Existing = append(report.Existing, dest)

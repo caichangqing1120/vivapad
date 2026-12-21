@@ -5,6 +5,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/vivaui/viva/gfx"
 	"vivapad/internal/shortcuts"
@@ -61,7 +62,7 @@ func (state *model) dismissFirstRunOnboardingTip() {
 }
 
 func (state *model) shouldShowFirstRunOnboardingTip() bool {
-	if state.onboarding.open || state.onboarding.tipDismissed || state.distractionFree || state.postIt.active ||
+	if time.Now().Before(state.toast.until) || state.onboarding.open || state.onboarding.tipDismissed || state.distractionFree || state.postIt.active ||
 		state.editorCommandFocusBlocked() || state.searchOpen || state.goToOpen || state.incrementOpen ||
 		state.resultsOpen || state.crashBanner.visible || len(state.activeBottomDocks()) > 0 {
 		return false

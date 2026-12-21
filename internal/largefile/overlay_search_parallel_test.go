@@ -224,14 +224,18 @@ func TestOverlayFindMatchesSerialReference(t *testing.T) {
 		{`\A2026-12-20T00:00:00Z`, SearchOptions{Regex: true, MatchCase: true}, false},
 	}
 	for _, q := range queries {
+		// Every boundary uses the same immutable reference result.
+		var reference []Match
+		if q.pcre {
+			reference = serialOverlayPCRE(t, o, q.query, q.options, MaxMatches).Matches
+		}
 		for _, boundary := range boundaries {
 			for _, backward := range []bool{false, true} {
 				label := fmt.Sprintf("%q boundary=%d backward=%v", q.query, boundary, backward)
 				var want Match
 				var wantFound bool
 				if q.pcre {
-					res := serialOverlayPCRE(t, o, q.query, q.options, MaxMatches)
-					want, wantFound = pickDirectionalLargeMatch(res.Matches, boundary, backward)
+					want, wantFound = pickDirectionalLargeMatch(reference, boundary, backward)
 				} else {
 					want, wantFound = serialOverlayFind(t, o, q.query, q.options, boundary, backward)
 				}
@@ -329,5 +333,55 @@ func TestOverlaySnapshotReadAtConcurrentEdits(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatal("snapshot content changed after concurrent edits")
+	}
+}
+func TestStabilityPCRENext(t *testing.T) {
+	o, _ := openOverlay(t, []byte(strings.Repeat("ab\n", 2200)))
+	if e := o.Insert(0, []byte("xx\n")); e != nil {
+		t.Fatal(e)
+	}
+	for _, b := range []int64{3 * 2001, 3 * 2101} {
+		h, ok, e := o.Find(context.Background(), "a(?=b)", SearchOptions{Regex: true}, b, false)
+		if e != nil || !ok || h.Offset != b {
+			t.Errorf("boundary %d => match %+v ok=%t e=%v", b, h, ok, e)
+		}
+	}
+}
+func TestStabilityOverlayCR(t *testing.T) {
+	for _, term := range []string{"\r", "\n", "\r\n"} {
+		o, _ := openOverlay(t, []byte(strings.Repeat("abc"+term, (2<<20)/4+8)+"needle"))
+		if e := o.Insert(0, []byte("xx"+term)); e != nil {
+			t.Fatal(e)
+		}
+		for _, regex := range []bool{false, true} {
+			opt := SearchOptions{Regex: regex, MatchCase: true}
+			r, e := o.Search(context.Background(), "needle", opt, 5)
+			w := serialOverlaySearch(t, o, "needle", opt, 5)
+			if e != nil || len(r.Matches) != 1 || r.Matches[0].Line != w.Matches[0].Line || r.Matches[0].Column != w.Matches[0].Column {
+				t.Errorf("eol=%q regex=%t results=%+v serial=%+v err=%v", term, regex, r, w, e)
+			}
+		}
+	}
+}
+func TestStabilityOverlayChunk(t *testing.T) {
+	o, _ := openOverlay(t, []byte(strings.Repeat("x", (4<<20)-2)+"aaaaa\n"))
+	if e := o.Insert(0, []byte("x")); e != nil {
+		t.Fatal(e)
+	}
+	opt := SearchOptions{MatchCase: true}
+	r, e := o.Search(context.Background(), "aa", opt, 5)
+	w := serialOverlaySearch(t, o, "aa", opt, 5)
+	if e != nil {
+		t.Fatal(e)
+	}
+	compareSearchResults(t, "spanning chunk", r, w)
+}
+func TestStabilityPCREBackwardBeyondLimit(t *testing.T) {
+	o, _ := openOverlay(t, []byte(strings.Repeat("ab\n", 2200)))
+	for _, b := range []int64{0, o.Len()} {
+		h, ok, e := o.Find(context.Background(), "a(?=b)", SearchOptions{Regex: true}, b, true)
+		if e != nil || !ok || h.Line != 2200 {
+			t.Errorf("backward boundary %d => %+v %v %v", b, h, ok, e)
+		}
 	}
 }

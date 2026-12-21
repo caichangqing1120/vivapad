@@ -236,12 +236,7 @@ func (o *Overlay) Find(ctx context.Context, query string, options SearchOptions,
 		if len(query) > pageSize {
 			return Match{}, false, errors.New("search pattern is too long")
 		}
-		res, err := SearchLinePCREReaderAt(ctx, reader, size, query, options, MaxMatches)
-		if err != nil {
-			return Match{}, false, err
-		}
-		hit, found = pickDirectionalLargeMatch(res.Matches, boundary, backward)
-		return hit, found, nil
+		return findLinePCRE(ctx, reader, size, query, options, boundary, backward)
 	}
 
 	expression, err := compileLargeExpression(query, options)

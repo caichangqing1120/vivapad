@@ -19,6 +19,7 @@ import (
 	"vivapad/internal/outline"
 	"vivapad/internal/preferences"
 	"vivapad/internal/printing"
+	"vivapad/internal/privatejson"
 	"vivapad/internal/recent"
 	"vivapad/internal/recovery"
 	"vivapad/internal/runcommand"
@@ -594,6 +595,7 @@ type modelSessionSyncState struct {
 	// window uses the session directory; an independent window uses
 	// <session dir>/window-recovery/<id> and never touches the main records.
 	windowRecoveryRoot string
+	windowRecoveryLock *privatejson.FileLock
 }
 
 // workbenchHostMeta holds command-dispatch and context bookkeeping owned

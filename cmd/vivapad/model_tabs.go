@@ -38,6 +38,10 @@ func (state *model) closeTab(index int) {
 }
 
 func (state *model) releaseDocument(doc *document.Document) {
+	if state.markdownAnchorDoc == doc {
+		state.markdownAnchorDoc = nil
+		state.markdownPendingAnchor = ""
+	}
 	if job := state.csvStats; job != nil && job.source.doc == doc {
 		state.cancelCSVStats()
 	}

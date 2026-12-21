@@ -484,3 +484,25 @@ func TestMultiProcessRecentMergeAndPaths(t *testing.T) {
 		t.Fatalf("recent entries lost under concurrency: %+v", entries)
 	}
 }
+
+func TestStabilityMigrationMarkerNotRewrittenOnLocalChange(t *testing.T) {
+	t.Setenv("VIVAPAD_CONFIG_DIR", "")
+	base := filepath.Join(t.TempDir(), "VivaPad")
+	writeTestFile(t, filepath.Join(base, "history", "old"), "original")
+	layout, report, err := PrepareLayout(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(report.Marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(layout.LocalHistoryDir(), "old"), "changed locally")
+	if _, _, err := PrepareLayout(base); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(report.Marker)
+	if err != nil || string(before) != string(after) {
+		t.Fatal("already migrated file was hashed again")
+	}
+}

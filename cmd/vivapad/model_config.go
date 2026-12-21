@@ -264,5 +264,6 @@ func (state *model) handleClosed() {
 	if state.recoveryWriter != nil {
 		state.recoveryWriter.Wait()
 	}
+	state.shutdownLightRecovery(false)
 	state.releaseActionQueue()
 }

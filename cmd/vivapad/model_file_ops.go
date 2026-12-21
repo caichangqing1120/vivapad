@@ -353,7 +353,7 @@ func (state *model) openBoundNewDocument(path string) *document.Document {
 		return nil
 	}
 	for _, existing := range state.space.Documents {
-		if existing.Path == abs {
+		if sameLaunchPath(existing.Path, abs) {
 			if idx := state.documentIndex(existing); idx >= 0 {
 				state.space.Select(idx)
 			}
@@ -367,8 +367,13 @@ func (state *model) openBoundNewDocument(path string) *document.Document {
 	} else {
 		doc = state.space.NewDocument()
 	}
-	doc.Name = base
-	doc.Path = abs
+	if err := doc.BindNewPath(abs); err != nil {
+		if !state.space.IsSoleBlankUntitled() {
+			_ = state.space.Close(state.documentIndex(doc), true)
+		}
+		state.notice = "Cannot open " + path + ": " + err.Error()
+		return nil
+	}
 	state.showInActivePane(doc)
 	state.configureCode(doc)
 	state.invalidator.Invalidate()

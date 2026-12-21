@@ -115,14 +115,14 @@ func TestLightweightCrashRecoveryRejectsChangedBaseAndKeepsJournal(t *testing.T)
 	}
 	restarted := newStartupModel(nil, sessionPath)
 	t.Cleanup(func() { restarted.shutdownLightRecovery(false) })
-	if restarted.recoveredDocCount != 0 {
-		t.Fatalf("attached a draft to a changed base: %d", restarted.recoveredDocCount)
+	if recovered := restarted.space.Current(); restarted.recoveredDocCount != 1 || recovered.Path != "" || !recovered.Dirty() || !strings.HasPrefix(recovered.Editor.String(), "draft that must not attach") {
+		t.Fatalf("changed base did not produce an independent draft: %d", restarted.recoveredDocCount)
 	}
 	if _, err := os.Stat(journal.path); err != nil {
 		t.Fatalf("changed-base journal was lost: %v", err)
 	}
-	if _, err := os.Stat(journal.path + ".lock"); !os.IsNotExist(err) {
-		t.Fatalf("changed-base recovery kept the journal lock: %v", err)
+	if _, _, err := recovery.OpenLight(journal.path, journal.fingerprint, journal.name); err != recovery.ErrLightLocked {
+		t.Fatalf("detached draft lost exclusive journal ownership: %v", err)
 	}
 	if !strings.Contains(restarted.notice, "original file changed or missing") {
 		t.Fatalf("changed-base notice = %q", restarted.notice)

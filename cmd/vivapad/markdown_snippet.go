@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -108,15 +109,38 @@ func (state *model) copyMarkdownSnippet() {
 		if view == nil {
 			return
 		}
-		code = view.selectedText()
+		if view.rangeActive && view.rangeAnchor != view.rangeCaret && !view.selectAll {
+			lo, hi := min(view.rangeAnchor, view.rangeCaret), max(view.rangeAnchor, view.rangeCaret)
+			var ok bool
+			code, ok = state.largeByteSpan(doc, lo, hi)
+			if !ok {
+				return
+			}
+			var err error
+			if overlay := doc.Overlay(); overlay != nil {
+				startLine, _, err = overlay.LineAtOffset(lo)
+			} else {
+				startLine, err = doc.LargeFile().LineNumberAtOffset(context.Background(), lo)
+			}
+			if err != nil {
+				state.notice = err.Error()
+				return
+			}
+		} else {
+			code = view.selectedText()
+			start, _ := view.selection()
+			row := strings.Count(view.value[:start], "\n")
+			if row < len(view.lines) {
+				startLine = view.lines[row].Number
+			}
+		}
 		if code == "" {
 			state.notice = state.tr("Select text in the large file view first", "请先在大文件视图中选择文本")
 			state.showToastKind(state.notice, toastWarning)
 			return
 		}
-		cur, _, _ := view.position()
-		startLine = max(1, cur)
-		endLine = startLine + strings.Count(strings.TrimSuffix(strings.ReplaceAll(code, "\r\n", "\n"), "\n"), "\n")
+		code = strings.ReplaceAll(strings.ReplaceAll(code, "\r\n", "\n"), "\r", "\n")
+		endLine = startLine + strings.Count(strings.TrimSuffix(code, "\n"), "\n")
 	} else if doc.Editor != nil {
 		raw := state.cachedDocText(doc)
 		sel := doc.Editor.Selection()

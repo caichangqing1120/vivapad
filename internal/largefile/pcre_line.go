@@ -6,11 +6,11 @@ import (
 	"errors"
 	"io"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+	"vivapad/internal/fastsearch"
 
 	"github.com/dlclark/regexp2/v2"
 )
@@ -98,12 +98,56 @@ func isInlineRegexFlagGroup(s string) bool {
 // 1 MiB line-aligned chunks, enforcing a strict per-line timeout and never returning
 // document text inside error messages.
 func (file *File) SearchLinePCRE(ctx context.Context, query string, options SearchOptions, limit int) (SearchResult, error) {
-	return SearchLinePCREReaderAt(ctx, file.handle, file.Progress().Size, query, options, limit)
+	return SearchLinePCREReaderAt(ctx, file, file.Progress().Size, query, options, limit)
+}
+
+// Directional searches retain just one candidate per chunk, independently
+// of the Find All display cap. Matches arrive in increasing offset order.
+type pcreDirection struct {
+	boundary int64
+	backward bool
+}
+
+func (d pcreDirection) consider(best []Match, m Match) []Match {
+	if m.Offset == m.End {
+		return best
+	}
+	if len(best) == 0 {
+		return append(best, m)
+	}
+	if d.backward {
+		if m.End <= d.boundary || best[0].End > d.boundary {
+			best[0] = m
+		}
+	} else if best[0].Offset < d.boundary && m.Offset >= d.boundary {
+		best[0] = m
+	}
+	return best
+}
+
+func (file *File) FindLinePCRE(ctx context.Context, query string, options SearchOptions, boundary int64, backward bool) (Match, bool, error) {
+	return findLinePCRE(ctx, file, file.Progress().Size, query, options, boundary, backward)
+}
+
+func findLinePCRE(ctx context.Context, reader io.ReaderAt, size int64, query string, options SearchOptions, boundary int64, backward bool) (Match, bool, error) {
+	res, err := searchLinePCRE(ctx, reader, size, query, options, MaxMatches, &pcreDirection{boundary, backward})
+	if err != nil || len(res.Matches) == 0 {
+		return Match{}, false, err
+	}
+	return res.Matches[0], true, nil
 }
 
 // SearchLinePCREReaderAt evaluates a single-line PCRE (regexp2) query across any io.ReaderAt
 // in parallel 1 MiB line-aligned chunks, enforcing a strict per-line timeout.
 func SearchLinePCREReaderAt(ctx context.Context, reader io.ReaderAt, size int64, query string, options SearchOptions, limit int) (SearchResult, error) {
+	return searchLinePCRE(ctx, reader, size, query, options, limit, nil)
+}
+
+func searchLinePCRE(ctx context.Context, reader io.ReaderAt, size int64, query string, options SearchOptions, limit int, direction *pcreDirection) (SearchResult, error) {
+	if err := ctx.Err(); err != nil {
+		return SearchResult{}, err
+	}
+	reader = fastsearch.LineReader(reader, size)
 	if !IsLineScopedPCRE(query) {
 		return SearchResult{}, ErrPCREMultilineUnsupported
 	}
@@ -188,7 +232,7 @@ func SearchLinePCREReaderAt(ctx context.Context, reader io.ReaderAt, size int64,
 					return
 				}
 				buf = buf[:n]
-				out := scanPCREChunk(workCtx, re, ch.start, buf, limit)
+				out := scanPCREChunk(workCtx, re, ch.start, buf, limit, direction)
 				out.index = ch.index
 				if out.err != nil {
 					cancel()
@@ -203,7 +247,6 @@ func SearchLinePCREReaderAt(ctx context.Context, reader io.ReaderAt, size int64,
 		return SearchResult{}, err
 	}
 
-	sort.Slice(results, func(i, j int) bool { return results[i].index < results[j].index })
 	var final SearchResult
 	baseLine := 1
 	for _, r := range results {
@@ -216,7 +259,11 @@ func SearchLinePCREReaderAt(ctx context.Context, reader io.ReaderAt, size int64,
 				return final, nil
 			}
 			m.Line += baseLine - 1
-			final.Matches = append(final.Matches, m)
+			if direction != nil {
+				final.Matches = direction.consider(final.Matches, m)
+			} else {
+				final.Matches = append(final.Matches, m)
+			}
 		}
 		if r.truncated && len(final.Matches) >= limit {
 			final.Truncated = true
@@ -245,7 +292,7 @@ func alignReaderToNextNewline(reader io.ReaderAt, pos, size int64) int64 {
 	return min(size, pos+pcreMaxLineBytes)
 }
 
-func scanPCREChunk(ctx context.Context, re *regexp2.Regexp, baseOffset int64, buf []byte, limit int) (out struct {
+func scanPCREChunk(ctx context.Context, re *regexp2.Regexp, baseOffset int64, buf []byte, limit int, direction *pcreDirection) (out struct {
 	index     int
 	lineCount int
 	matches   []Match
@@ -273,18 +320,38 @@ func scanPCREChunk(ctx context.Context, re *regexp2.Regexp, baseOffset int64, bu
 		if len(trimmed) <= pcreMaxLineBytes && len(out.matches) < limit {
 			lineStr := string(trimmed)
 			m, err := re.FindStringMatch(lineStr)
+			previousRune, previousByte := 0, 0
 			for m != nil && err == nil {
-				byteStart := runeOffsetToByte(lineStr, m.RuneIndex)
-				byteEnd := runeOffsetToByte(lineStr, m.RuneIndex+m.RuneLength)
+				if err := ctx.Err(); err != nil {
+					out.err = err
+					return out
+				}
+				if m.RuneLength == 0 {
+					m, err = re.FindNextMatch(m)
+					continue
+				}
+				byteStart := previousByte + runeOffsetToByte(lineStr[previousByte:], m.RuneIndex-previousRune)
+				byteEnd := byteStart + runeOffsetToByte(lineStr[byteStart:], m.RuneLength)
+				previousRune, previousByte = m.RuneIndex+m.RuneLength, byteEnd
 				preview := truncateUTF8String(lineStr, 200)
-				out.matches = append(out.matches, Match{
+				hit := Match{
 					Line:      relLine,
 					Column:    m.RuneIndex + 1,
 					Offset:    baseOffset + int64(pos) + int64(byteStart),
 					End:       baseOffset + int64(pos) + int64(byteEnd),
 					Preview:   preview,
 					lineStart: baseOffset + int64(pos),
-				})
+				}
+				if direction != nil {
+					out.matches = direction.consider(out.matches, hit)
+					if (!direction.backward && hit.Offset >= direction.boundary) || (direction.backward && hit.End > direction.boundary && out.matches[0].End <= direction.boundary) {
+						// Count the remaining lines without running any more regexps.
+						out.lineCount += bytes.Count(buf[nextPos:], []byte{'\n'})
+						return out
+					}
+				} else {
+					out.matches = append(out.matches, hit)
+				}
 				if len(out.matches) >= limit {
 					out.truncated = true
 					break

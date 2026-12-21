@@ -239,9 +239,9 @@ func (state *model) applyLaunchPlanWithTargets(plan launchPlan, stdinText string
 		state.applyTearoffDraft(plan.tearoffDraft)
 		return nil
 	}
-	if stdinText != "" {
+	if stdinText != "" || (plan.wait && plan.readStdin) {
 		doc := state.space.Current()
-		if doc == nil || !doc.Editor.CanUndo() && doc.Path != "" {
+		if !state.space.IsSoleBlankUntitled() || doc.Editor.CanUndo() || doc.Editor.CanRedo() || state.isReadOnly(doc) || doc.Editor.CompositionActive() {
 			doc = state.space.NewDocument()
 		}
 		textVal := stdinText
@@ -284,8 +284,23 @@ func (state *model) applyLaunchPlanWithTargets(plan launchPlan, stdinText string
 	}
 	if len(plan.targets) > 0 {
 		last := plan.targets[len(plan.targets)-1]
-		doc := state.space.Current()
-		if plan.formatJSON && doc != nil && doc.LargeFile() == nil && doc.Editor != nil {
+		doc := state.findLaunchDocumentByPath(last.path)
+		if doc == nil {
+			for _, candidate := range state.space.Documents {
+				if sameLaunchPath(state.persistentDocPath(candidate), last.path) {
+					doc = candidate
+					break
+				}
+			}
+		}
+		if doc == nil {
+			return nil
+		}
+		if doc != state.space.Current() {
+			state.space.Select(state.documentIndex(doc))
+			state.activateOpenedDocument(doc)
+		}
+		if plan.formatJSON && !state.isReadOnly(doc) && doc.LargeFile() == nil && doc.Editor != nil {
 			if formatted, err := texttools.FormatJSON(doc.Editor.String(), "  "); err == nil {
 				if err := replaceDocumentText(doc, formatted); err == nil {
 					state.languages[doc] = ".json"

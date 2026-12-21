@@ -9,7 +9,7 @@ import (
 )
 
 func (state *model) recordClosed(doc *document.Document) {
-	if doc == nil || doc.Path == "" {
+	if doc == nil || doc.DiskPath() == "" {
 		return
 	}
 	encoding := document.UTF8

@@ -115,11 +115,7 @@ func (state *model) startLargeSearchWith(doc *document.Document, query string, o
 			} else {
 				if options.Regex && largefile.IsLineScopedPCRE(query) {
 					if _, re2Err := regexp.Compile(query); re2Err != nil {
-						res, pErr := file.SearchLinePCRE(ctx, query, options, largefile.MaxMatches)
-						reply.err = pErr
-						if pErr == nil && len(res.Matches) > 0 {
-							reply.hit, reply.found = pickDirectionalMatch(res.Matches, boundary, backward)
-						}
+						reply.hit, reply.found, reply.err = file.FindLinePCRE(ctx, query, options, boundary, backward)
 					} else {
 						reply.hit, reply.found, reply.err = file.Find(ctx, query, options, boundary, backward)
 					}
@@ -157,26 +153,6 @@ func searchLargeFast(ctx context.Context, file *largefile.File, query string, op
 		}
 	}
 	return out, nil
-}
-
-func pickDirectionalMatch(matches []largefile.Match, boundary int64, backward bool) (largefile.Match, bool) {
-	if len(matches) == 0 {
-		return largefile.Match{}, false
-	}
-	if backward {
-		for i := len(matches) - 1; i >= 0; i-- {
-			if matches[i].Offset < boundary {
-				return matches[i], true
-			}
-		}
-		return matches[len(matches)-1], true
-	}
-	for _, m := range matches {
-		if m.Offset >= boundary {
-			return m, true
-		}
-	}
-	return matches[0], true
 }
 
 func (state *model) consumeLargeSearch() {
@@ -221,6 +197,10 @@ func (state *model) consumeLargeSearch() {
 			}
 			return
 		}
+		revision := job.revision
+		if job.overlayMode {
+			revision = job.overlayVersion
+		}
 		result := searchfiles.Result{FilesSearched: 1, Truncated: reply.result.Truncated}
 		for _, match := range reply.result.Matches {
 			result.Matches = append(result.Matches, searchfiles.Match{
@@ -233,7 +213,7 @@ func (state *model) consumeLargeSearch() {
 				LargeMatch:    true,
 				LargeOffset:   match.Offset,
 				LargeEnd:      match.End,
-				LargeRevision: job.revision,
+				LargeRevision: revision,
 				LargeOverlay:  job.overlayMode,
 			})
 		}

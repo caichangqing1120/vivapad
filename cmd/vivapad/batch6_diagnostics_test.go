@@ -256,6 +256,7 @@ func TestLogFilterRelayToPipelineAndNDJSON(t *testing.T) {
 		t.Fatalf("log filter relay layout problems: %+v", problems)
 	}
 	clickID(t, driver, logFilterToPipelineID)
+	waitLogFilterDone(t, state, driver.Pump)
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
 	}
@@ -279,6 +280,7 @@ func TestLogFilterRelayToPipelineAndNDJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 	clickID(t, driver, logFilterToNDJSONID)
+	waitLogFilterDone(t, state, driver.Pump)
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
 	}
@@ -375,6 +377,7 @@ func TestLogFilterRelayToNDJSONSkipsNonJSONLines(t *testing.T) {
 		t.Fatalf("filter matches = %d, want 2", len(state.logFilter.result.Matches))
 	}
 	state.relayLogFilterToNDJSON()
+	waitLogFilterDone(t, state, driver.Pump)
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
 	}
@@ -403,6 +406,7 @@ func TestLogFilterRelayToNDJSONSkipsNonJSONLines(t *testing.T) {
 	state.runLogFilter()
 	waitLogFilterDone(t, state, driver.Pump)
 	state.relayLogFilterToNDJSON()
+	waitLogFilterDone(t, state, driver.Pump)
 	if err := driver.Pump(); err != nil {
 		t.Fatal(err)
 	}

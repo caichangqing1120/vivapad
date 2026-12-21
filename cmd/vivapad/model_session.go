@@ -119,7 +119,7 @@ func newStartupModelLayout(paths []string, layout sharepack.Paths, sessionPath s
 		if independent {
 			// A new window keeps its crash state in an isolated directory so it
 			// can never overwrite the main window's recovery records.
-			root, rootErr := newWindowRecoveryRoot(sessionPath)
+			root, lock, rootErr := newWindowRecoveryRoot(sessionPath)
 			if rootErr != nil {
 				state.notice = "Window recovery unavailable: " + rootErr.Error()
 				state.windowRecoveryRoot = ""
@@ -127,6 +127,7 @@ func newStartupModelLayout(paths []string, layout sharepack.Paths, sessionPath s
 				state.sessionDraftsPath = ""
 			} else {
 				state.windowRecoveryRoot = root
+				state.windowRecoveryLock = lock
 				state.recoveryPath = filepath.Join(root, "recovery.json")
 				state.sessionDraftsPath = filepath.Join(root, "session-drafts.json")
 				state.recoveryWriter = recovery.NewWriter(state.recoveryPath, state.invalidator.Invalidate)
@@ -310,7 +311,7 @@ func (state *model) buildSessionCloseState() (session.State, session.DraftState)
 		if liveDocs[doc] && doc.Dirty() && state.willStoreInSession(doc) {
 			draft, addedDraft = state.sessionDraftSnapshot(doc, persistedIndex)
 		}
-		hasPath := doc.Path != ""
+		hasPath := doc.DiskPath() != ""
 		if !addedDraft && !hasPath {
 			continue
 		}
@@ -396,13 +397,13 @@ func (state *model) buildSessionCloseState() (session.State, session.DraftState)
 	if state.closingSplit {
 		stored.View = session.ViewState{Split: true, Horizontal: state.closingSplitHorizontal, ActivePane: state.closingActivePane, Divider: state.closingDivider}
 		if doc := state.closingPaneDocs[0]; doc != nil {
-			stored.View.Left = doc.Path
+			stored.View.Left = doc.DiskPath()
 		}
 		if doc := state.closingPaneDocs[1]; doc != nil {
-			stored.View.Right = doc.Path
+			stored.View.Right = doc.DiskPath()
 		}
 		for _, doc := range state.closingDocs {
-			if doc.Path != "" && state.closingOwners[doc] == 1 {
+			if doc.DiskPath() != "" && state.closingOwners[doc] == 1 {
 				stored.View.RightPaths = append(stored.View.RightPaths, doc.Path)
 			}
 		}

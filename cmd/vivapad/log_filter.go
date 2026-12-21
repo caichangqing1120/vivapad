@@ -58,18 +58,28 @@ var logFilterPresets = [...]struct {
 	{"DEBUG", logfilter.LevelBitDebug, `\b(DEBUG|TRACE)\b|\[DBG\]`},
 }
 
+type logExportTarget uint8
+
+const (
+	logExportTab logExportTarget = iota
+	logExportPipeline
+	logExportNDJSON
+)
+
 type logFilterJob struct {
 	doc    *document.Document
 	source documentSnapshot
 	export bool
+	target logExportTarget
 	cancel context.CancelFunc
 	reply  chan logFilterReply
 }
 
 type logFilterReply struct {
-	result logfilter.Result
-	value  string
-	err    error
+	result  logfilter.Result
+	value   string
+	skipped int
+	err     error
 }
 
 // Captured before the worker starts so tests can hold a disk read deterministically.
@@ -269,6 +279,10 @@ func (state *model) consumeLogFilter() {
 			if reply.err != nil {
 				lf.errText = reply.err.Error()
 				state.notice = lf.errText
+			} else if job.target == logExportPipeline {
+				state.openFilteredPipeline(job.doc, reply.value)
+			} else if job.target == logExportNDJSON {
+				state.openFilteredNDJSON(reply.value, reply.skipped)
 			} else {
 				lf.errText = ""
 				created := state.space.NewDocument()
@@ -346,7 +360,9 @@ func (state *model) jumpToLogFilterMatch(index int) {
 	state.invalidator.Invalidate()
 }
 
-func (state *model) exportLogFilterToNewTab() {
+func (state *model) exportLogFilterToNewTab() { state.startLogExport(logExportTab) }
+
+func (state *model) startLogExport(target logExportTarget) {
 	lf := state.logFilter
 	if lf == nil || lf.running || len(lf.result.Matches) == 0 {
 		return
@@ -356,7 +372,7 @@ func (state *model) exportLogFilterToNewTab() {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	job := &logFilterJob{doc: lf.doc, source: lf.source, export: true, cancel: cancel, reply: make(chan logFilterReply, 1)}
+	job := &logFilterJob{doc: lf.doc, source: lf.source, export: true, target: target, cancel: cancel, reply: make(chan logFilterReply, 1)}
 	matches := append([]logfilter.Match(nil), lf.result.Matches...)
 	exportLines, wake := logFilterExportLines, state.invalidator.Invalidate
 	lf.job, lf.running, lf.errText = job, true, ""
@@ -368,6 +384,9 @@ func (state *model) exportLogFilterToNewTab() {
 			reply.err = errors.New(staleSearchResultNotice)
 		} else {
 			reply.value, reply.err = exportLines(ctx, job.source.reader(), matches)
+			if reply.err == nil && job.target == logExportNDJSON {
+				reply.value, reply.skipped, reply.err = filteredJSONObjects(ctx, reply.value)
+			}
 			if reply.err == nil {
 				reply.err = ctx.Err()
 			}

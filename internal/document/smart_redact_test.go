@@ -180,3 +180,12 @@ func TestSmartRedactQuotedCredentialFieldsAndEscapedQuotesFullOutput(t *testing.
 		})
 	}
 }
+
+func TestStabilityRedactionCandidateLimit(t *testing.T) {
+	for _, input := range []string{strings.Repeat("password=\"\"\n", MaxSmartRedactMatches+1) + "password=last", strings.Repeat("10:20:30 info\n", MaxSmartRedactMatches+1) + "2001:db8::2"} {
+		out, _, err := RedactString(input, RedactRules{CredentialAssignments: true, IP: true})
+		if !errors.Is(err, ErrRedactTooManyMatches) || out != "" {
+			t.Errorf("scan returned partial result, len=%d error=%v", len(out), err)
+		}
+	}
+}

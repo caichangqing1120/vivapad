@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"vivapad/internal/crashguard"
+	"vivapad/internal/document"
 	"vivapad/internal/logfilter"
 )
 
@@ -57,31 +58,13 @@ func (state *model) logFilterInspectLine(lf *logFilterState) string {
 	return strings.TrimSuffix(raw[lineStart:lineEnd], "\r")
 }
 
-func (state *model) logFilterMatchText() string {
-	lf := state.logFilter
-	if lf == nil || len(lf.result.Matches) == 0 {
-		return ""
-	}
-	lines := make([]string, 0, len(lf.result.Matches))
-	for _, match := range lf.result.Matches {
-		lines = append(lines, match.Text)
-	}
-	return strings.Join(lines, "\n")
-}
+func (state *model) relayLogFilterToPipeline() { state.startLogExport(logExportPipeline) }
+func (state *model) relayLogFilterToNDJSON()   { state.startLogExport(logExportNDJSON) }
 
-func (state *model) relayLogFilterToPipeline() {
-	body := state.logFilterMatchText()
-	if strings.TrimSpace(body) == "" {
-		state.notice = state.tr("Run the log filter first to relay results", "请先运行日志过滤再接力到管道")
-		state.invalidator.Invalidate()
-		return
-	}
-	lf := state.logFilter
+func (state *model) openFilteredPipeline(source *document.Document, body string) {
 	doc := state.newDocumentFromContent(body+"\n", "filtered.log")
-	if lf != nil && lf.doc != nil {
-		if lang := state.languageFor(lf.doc); lang != "" {
-			state.languages[doc] = lang
-		}
+	if lang := state.languageFor(source); lang != "" {
+		state.languages[doc] = lang
 	}
 	state.configureCode(doc)
 	ui := state.ensurePipelineUI()
@@ -95,30 +78,34 @@ func (state *model) relayLogFilterToPipeline() {
 	state.invalidator.Invalidate()
 }
 
-func (state *model) relayLogFilterToNDJSON() {
-	lf := state.logFilter
-	if lf == nil || len(lf.result.Matches) == 0 || strings.TrimSpace(state.logFilterMatchText()) == "" {
-		state.notice = state.tr("Run the log filter first to relay results", "请先运行日志过滤再接力到 NDJSON 表格")
-		state.invalidator.Invalidate()
-		return
-	}
-	objects := make([]string, 0, len(lf.result.Matches))
+// Extract only from complete exported records on the worker. Match.Text
+// is a bounded display preview and is unsuitable for further processing.
+func filteredJSONObjects(ctx context.Context, body string) (string, int, error) {
+	var out strings.Builder
 	skipped := 0
-	for _, match := range lf.result.Matches {
-		if obj, ok := logfilter.ExtractJSONObject(match.Text); ok {
-			objects = append(objects, obj)
-		} else {
-			skipped++
+	for line := range strings.SplitSeq(body, "\n") {
+		if err := ctx.Err(); err != nil {
+			return "", 0, err
 		}
+		obj, ok := logfilter.ExtractJSONObject(line)
+		if !ok {
+			skipped++
+			continue
+		}
+		out.WriteString(obj)
+		out.WriteByte('\n')
 	}
-	if len(objects) == 0 {
+	return out.String(), skipped, nil
+}
+
+func (state *model) openFilteredNDJSON(body string, skipped int) {
+	if body == "" {
 		state.notice = state.tr("No JSON objects found in filtered lines", "过滤结果中没有可转换的 JSON 对象")
 		state.showToastKind(state.notice, toastWarning)
 		state.invalidator.Invalidate()
 		return
 	}
-	body := strings.Join(objects, "\n")
-	doc := state.newDocumentFromContent(body+"\n", "filtered.ndjson")
+	doc := state.newDocumentFromContent(body, "filtered.ndjson")
 	state.languages[doc] = ".jsonl"
 	state.configureCode(doc)
 	st := state.ensureCSVTable(doc)

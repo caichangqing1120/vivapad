@@ -900,6 +900,19 @@ func (file *File) nearestCheckpointAtOrBefore(off int64) checkpoint {
 	return points[idx]
 }
 
+// LineNumberAtOffset resolves a selection boundary using the same sparse
+// index and CR/LF rules as search.
+func (file *File) LineNumberAtOffset(ctx context.Context, off int64) (int, error) {
+	if !file.begin() {
+		return 0, file.ctx.Err()
+	}
+	defer file.work.Done()
+	if off < 0 || off > file.Progress().Size {
+		return 0, io.ErrUnexpectedEOF
+	}
+	return file.lineNumberAtOffsetHeld(ctx, off)
+}
+
 func (file *File) lineNumberAtOffsetHeld(ctx context.Context, lineStart int64) (int, error) {
 	if lineStart <= 0 {
 		return 1, nil

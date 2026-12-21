@@ -14,6 +14,7 @@ import (
 	"github.com/vivaui/viva/text"
 	"vivapad/internal/crashguard"
 	"vivapad/internal/document"
+	"vivapad/internal/privatejson"
 	"vivapad/internal/recovery"
 	"vivapad/internal/session"
 )
@@ -37,6 +38,9 @@ type lightRecoveryEntry struct {
 	lastEdit               time.Time
 	lastCheckpoint         time.Time
 	lastError              string
+	submitted              bool
+	encoding               document.Encoding
+	lineEnding             document.LineEnding
 }
 
 // lightRecoveryJournal serializes checkpoint writes for one document. The UI
@@ -55,11 +59,13 @@ type lightRecoveryJournal struct {
 	mu      sync.Mutex
 	writer  *recovery.LightWriter
 	lastErr string
+	wake    func()
+	owned   bool
 }
 
-func newLightRecoveryJournal(path string, fingerprint recovery.LightFingerprint, name string, writer *recovery.LightWriter) *lightRecoveryJournal {
+func (state *model) newLightRecoveryJournal(path string, fingerprint recovery.LightFingerprint, name string, writer *recovery.LightWriter) *lightRecoveryJournal {
 	journal := &lightRecoveryJournal{
-		path: path, fingerprint: fingerprint, name: name, writer: writer,
+		path: path, fingerprint: fingerprint, name: name, writer: writer, owned: writer != nil, wake: state.invalidator.Invalidate,
 		updates: make(chan recovery.LightSnapshot, 1), quit: make(chan struct{}), done: make(chan struct{}),
 	}
 	crashguard.Go(journal.run)
@@ -105,6 +111,7 @@ func (journal *lightRecoveryJournal) submit(snapshot recovery.LightSnapshot) {
 }
 
 func (journal *lightRecoveryJournal) checkpoint(snapshot recovery.LightSnapshot) {
+	defer journal.wake()
 	journal.mu.Lock()
 	if journal.writer == nil {
 		writer, _, err := recovery.OpenLight(journal.path, journal.fingerprint, journal.name)
@@ -114,6 +121,7 @@ func (journal *lightRecoveryJournal) checkpoint(snapshot recovery.LightSnapshot)
 			return
 		}
 		journal.writer = writer
+		journal.owned = true
 	}
 	writer := journal.writer
 	journal.mu.Unlock()
@@ -151,7 +159,7 @@ func (journal *lightRecoveryJournal) stop(remove bool) {
 	if writer != nil {
 		_ = writer.Close()
 	}
-	if remove {
+	if remove && journal.owned {
 		_ = recovery.DiscardLight(journal.path)
 	}
 }
@@ -161,7 +169,7 @@ func (state *model) recoveryRoot() string {
 	if state.windowRecoveryRoot != "" {
 		return state.windowRecoveryRoot
 	}
-	if state.sessionPath == "" {
+	if state.independentWindow || state.sessionPath == "" {
 		return ""
 	}
 	return filepath.Dir(state.sessionPath)
@@ -195,22 +203,29 @@ func newWindowRecoveryID() string {
 
 // newWindowRecoveryRoot creates an isolated recovery directory for an
 // independent window so it can never overwrite the main window's records.
-func newWindowRecoveryRoot(sessionPath string) (string, error) {
+func newWindowRecoveryRoot(sessionPath string) (string, *privatejson.FileLock, error) {
 	base := filepath.Join(filepath.Dir(sessionPath), windowRecoveryDirectory)
 	if err := os.MkdirAll(base, 0700); err != nil {
-		return "", err
+		return "", nil, err
+	}
+	if info, err := os.Lstat(base); err != nil || !info.IsDir() {
+		return "", nil, errors.New("invalid window recovery directory")
 	}
 	if err := os.Chmod(base, 0700); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	root := filepath.Join(base, newWindowRecoveryID())
-	if err := os.MkdirAll(root, 0700); err != nil {
-		return "", err
+	// Acquire before publishing the directory. The lock lives outside it, so
+	// Windows can also remove a consumed directory while ownership is exclusive.
+	lock, err := privatejson.AcquireLock(root)
+	if err != nil {
+		return "", nil, err
 	}
-	if err := os.Chmod(root, 0700); err != nil {
-		return "", err
+	if err := os.Mkdir(root, 0700); err != nil {
+		_ = lock.Release()
+		return "", nil, err
 	}
-	return root, nil
+	return root, lock, nil
 }
 
 // clearWindowRecoveryRoot removes only a directory this process created under
@@ -224,6 +239,8 @@ func (state *model) clearWindowRecoveryRoot() {
 		return
 	}
 	_ = os.RemoveAll(root)
+	_ = state.windowRecoveryLock.Release()
+	state.windowRecoveryLock = nil
 }
 
 func (state *model) lightSnapshotFor(doc *document.Document) recovery.LightSnapshot {
@@ -273,7 +290,7 @@ func (state *model) checkpointLightRecovery() {
 	}
 	present := make(map[*document.Document]bool, len(state.lightRecovery)+len(state.space.Documents))
 	for _, doc := range state.space.Documents {
-		if !doc.Lightweight() || doc.Path == "" {
+		if !doc.Lightweight() || (doc.Path == "" && state.lightRecovery[doc] == nil) {
 			continue
 		}
 		present[doc] = true
@@ -292,10 +309,12 @@ func (state *model) checkpointLightRecovery() {
 		if entry == nil {
 			fingerprint, err := recovery.ComputeLightFingerprint(doc.Path)
 			if err != nil {
-				continue
+				// Still checkpoint a deleted or inaccessible source. A negative size
+				// cannot match a future disk file, so replay will detach the draft.
+				fingerprint = recovery.LightFingerprint{Path: doc.Path, Size: -1}
 			}
 			entry = &lightRecoveryEntry{
-				journal: newLightRecoveryJournal(recovery.LightJournalPath(dir, doc.Path), fingerprint, doc.Name, nil),
+				journal: state.newLightRecoveryJournal(recovery.LightJournalPath(dir, doc.Path), fingerprint, doc.Name, nil),
 				path:    doc.Path, lastRevision: revision, lastEdit: now, lastCheckpoint: now,
 			}
 			if state.lightRecovery == nil {
@@ -307,8 +326,15 @@ func (state *model) checkpointLightRecovery() {
 			entry.lastRevision = revision
 			entry.lastEdit = now
 		}
-		if entry.lastCheckpointRevision == revision && !entry.lastCheckpoint.IsZero() {
-			continue
+		if entry.submitted && entry.lastCheckpointRevision == revision && entry.encoding == doc.Encoding() && entry.lineEnding == doc.LineEnding() && !entry.lastCheckpoint.IsZero() {
+			if entry.journal.LastError() == "" {
+				continue
+			}
+			retry := entry.lastCheckpoint.Add(lightRecoveryMaxInterval)
+			if now.Before(retry) {
+				recordDeadline(retry)
+				continue
+			}
 		}
 		idle := now.Sub(entry.lastEdit) >= lightRecoveryDebounce
 		overdue := now.Sub(entry.lastCheckpoint) >= lightRecoveryMaxInterval
@@ -321,7 +347,12 @@ func (state *model) checkpointLightRecovery() {
 			}
 			continue
 		}
-		entry.journal.submit(state.lightSnapshotFor(doc))
+		snapshot := state.lightSnapshotFor(doc)
+		// A detached draft retains the journal identity but has no disk digest.
+		// It must never regain a writable path just because the file reappears.
+		snapshot.Path = entry.journal.fingerprint.Path
+		entry.journal.submit(snapshot)
+		entry.submitted, entry.encoding, entry.lineEnding = true, snapshot.Encoding, snapshot.LineEnding
 		entry.lastCheckpoint, entry.lastCheckpointRevision = now, revision
 	}
 	if !nextDeadline.IsZero() && (!now.Before(state.lightRecoveryWakeAt) || nextDeadline.Before(state.lightRecoveryWakeAt)) {
@@ -377,6 +408,10 @@ func (state *model) shutdownLightRecovery(remove bool) {
 	for doc := range state.lightRecovery {
 		state.removeLightRecovery(doc, remove)
 	}
+	if !remove {
+		_ = state.windowRecoveryLock.Release()
+		state.windowRecoveryLock = nil
+	}
 }
 
 // lightRecoveryRoots lists this window's own light journal directory and
@@ -403,20 +438,6 @@ func (state *model) lightRecoveryRoots() []string {
 		}
 	}
 	return roots
-}
-
-func (state *model) restoreLightRecovery() int {
-	if state.sessionPath == "" {
-		return 0
-	}
-	restored := 0
-	for _, root := range state.lightRecoveryRoots() {
-		restored += state.restoreLightRecoveryRoot(root)
-	}
-	if restored > 0 {
-		state.notice = fmt.Sprintf("Recovered %d unsaved large document(s)", restored)
-	}
-	return restored
 }
 
 func (state *model) restoreLightRecoveryRoot(root string) int {
@@ -451,11 +472,7 @@ func (state *model) restoreLightRecoveryRoot(root string) int {
 			continue
 		}
 		current, err := recovery.ComputeLightFingerprint(fingerprint.Path)
-		if err != nil || current != fingerprint {
-			state.notice = fmt.Sprintf("Cannot recover %s: original file changed or missing", filepath.Base(fingerprint.Path))
-			_ = recovery.RemoveLightLock(path)
-			continue
-		}
+		baseMatches := err == nil && current == fingerprint
 		writer, recovered, err := recovery.OpenLight(path, fingerprint, name)
 		if err != nil {
 			state.notice = "Light recovery unavailable: " + err.Error()
@@ -468,7 +485,7 @@ func (state *model) restoreLightRecoveryRoot(root string) int {
 			_ = recovery.DiscardLight(path)
 			continue
 		}
-		if err := state.restoreLightSnapshot(recovered.Snapshot, writer, path, fingerprint); err != nil {
+		if err := state.restoreLightSnapshot(recovered.Snapshot, writer, path, fingerprint, baseMatches); err != nil {
 			_ = writer.Close()
 			_ = recovery.RemoveLightLock(path)
 			state.notice = "Light recovery unavailable: " + err.Error()
@@ -479,32 +496,30 @@ func (state *model) restoreLightRecoveryRoot(root string) int {
 	return restored
 }
 
-func (state *model) restoreLightSnapshot(snapshot recovery.LightSnapshot, writer *recovery.LightWriter, journalPath string, fingerprint recovery.LightFingerprint) error {
+func (state *model) restoreLightSnapshot(snapshot recovery.LightSnapshot, writer *recovery.LightWriter, journalPath string, fingerprint recovery.LightFingerprint, baseMatches bool) error {
 	if snapshot.Path == "" || snapshot.Path != fingerprint.Path {
 		return errors.New("light recovery snapshot does not match its base")
 	}
 	var doc *document.Document
-	for _, existing := range state.space.Documents {
-		if existing.Path == fingerprint.Path {
-			if existing.Dirty() || existing.OverlayEditing() || state.monitors[existing] != nil {
-				return errors.New("close the existing tab before recovering this file")
-			}
-			doc = existing
-			break
-		}
-	}
-	if doc == nil {
+	if baseMatches && snapshot.DiskDigest != "" {
+		// The sampling fingerprint may have been taken after an external edit.
+		// Only the full digest and decoder captured at open identify the bytes
+		// this draft actually came from. Never replace an already dirty tab.
 		encoding := document.UTF8
 		if snapshot.DiskEncoding.IsLegacy() {
 			encoding = snapshot.DiskEncoding
 		}
-		if err := state.space.OpenRecorded(fingerprint.Path, encoding); err != nil {
-			return err
+		if err := state.space.OpenRecorded(fingerprint.Path, encoding); err == nil {
+			candidate := state.space.Current()
+			if candidate.Path == fingerprint.Path && candidate.Lightweight() && !candidate.Dirty() && state.monitors[candidate] == nil &&
+				candidate.DiskDigest() == snapshot.DiskDigest && candidate.SavedEncoding() == snapshot.DiskEncoding {
+				doc = candidate
+			}
 		}
-		doc = state.space.Current()
-		if doc.Path != fingerprint.Path {
-			return errors.New("the recovered file redirected to another path")
-		}
+	}
+	if doc == nil {
+		doc = document.NewLightDraft("Recovered " + filepath.Base(fingerprint.Path))
+		state.space.AddRecovered(doc)
 	}
 	doc.Editor.SetSelection(text.Range{Start: 0, End: doc.Editor.RuneCount()})
 	doc.Editor.Insert(snapshot.Content)
@@ -542,8 +557,8 @@ func (state *model) restoreLightSnapshot(snapshot recovery.LightSnapshot, writer
 		state.lightRecovery = make(map[*document.Document]*lightRecoveryEntry)
 	}
 	state.lightRecovery[doc] = &lightRecoveryEntry{
-		journal: newLightRecoveryJournal(journalPath, fingerprint, doc.Name, writer),
-		path:    fingerprint.Path, lastRevision: revision, lastCheckpointRevision: revision,
+		journal: state.newLightRecoveryJournal(journalPath, fingerprint, doc.Name, writer),
+		path:    doc.Path, lastRevision: revision, lastCheckpointRevision: revision, submitted: true, encoding: doc.Encoding(), lineEnding: doc.LineEnding(),
 		lastEdit: time.Now(), lastCheckpoint: time.Now(),
 	}
 	if !state.splitEnabled && state.documentIndex(state.paneDocs[0]) < 0 {
@@ -559,10 +574,10 @@ func (state *model) cleanupWindowRecoveryRoot(root string) {
 	if root == state.recoveryRoot() || filepath.Base(filepath.Dir(root)) != windowRecoveryDirectory || !validWindowRecoveryID(filepath.Base(root)) {
 		return
 	}
-	if _, err := os.Stat(filepath.Join(root, "recovery.json")); err == nil {
+	if _, err := os.Stat(filepath.Join(root, "recovery.json")); !errors.Is(err, os.ErrNotExist) {
 		return
 	}
-	if _, err := os.Stat(filepath.Join(root, "session-drafts.json")); err == nil {
+	if _, err := os.Stat(filepath.Join(root, "session-drafts.json")); !errors.Is(err, os.ErrNotExist) {
 		return
 	}
 	if entries, err := os.ReadDir(filepath.Join(root, lightRecoveryDirectory)); err == nil {
@@ -571,63 +586,76 @@ func (state *model) cleanupWindowRecoveryRoot(root string) {
 				return
 			}
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return
 	}
 	_ = os.RemoveAll(root)
 }
 
-// restoreCrashedWindowRecoveries restores ordinary (non-lightweight) drafts
-// recorded by independent windows that did not shut down cleanly. Both the main
-// window and a new independent window run this at startup; a window skips only
-// its own recovery root.
-func (state *model) restoreCrashedWindowRecoveries() int {
-	if state.sessionPath == "" {
-		return 0
+// restoreWindowDrafts runs while holding the abandoned window's lock. A
+// second crash must find a durable copy before the old record is consumed.
+func (state *model) restoreWindowDrafts(root string) (int, error) {
+	path := filepath.Join(root, "recovery.json")
+	stored, exists, err := recovery.LoadExisting(path)
+	if err != nil || !exists {
+		return 0, err
 	}
-	base := filepath.Join(filepath.Dir(state.sessionPath), windowRecoveryDirectory)
-	entries, err := os.ReadDir(base)
-	if errors.Is(err, os.ErrNotExist) {
-		return 0
+	if state.recoveryWriter == nil {
+		return 0, errors.New("no local recovery writer")
 	}
-	if err != nil {
-		state.notice = "Window recovery unavailable: " + err.Error()
-		return 0
-	}
-	restored := 0
-	for _, entry := range entries {
-		if !entry.IsDir() || !validWindowRecoveryID(entry.Name()) {
-			continue
-		}
-		root := filepath.Join(base, entry.Name())
-		if root == state.recoveryRoot() {
-			continue
-		}
-		path := filepath.Join(root, "recovery.json")
-		stored, exists, err := recovery.LoadExisting(path)
-		if !exists {
-			continue
-		}
-		if err != nil {
-			state.notice = "Window recovery unavailable: " + err.Error()
-			continue
-		}
-		restored += state.restoreDetachedRecovery(stored)
-		_ = recovery.Clear(path)
-		_ = session.ClearDrafts(filepath.Join(root, "session-drafts.json"))
-	}
+	restored := state.restoreDetachedRecovery(stored)
 	if restored > 0 {
-		state.notice = fmt.Sprintf("Recovered %d unsaved document(s) from another window", restored)
+		current := state.currentRecovery()
+		if err := recovery.Save(state.recoveryPath, current); err != nil {
+			return restored, err
+		}
+		state.lastRecovery = current
 	}
-	return restored
+	if err := recovery.Clear(path); err != nil {
+		return restored, err
+	}
+	return restored, session.ClearDrafts(filepath.Join(root, "session-drafts.json"))
 }
 
-// restoreStartupExtras runs after the ordinary session/recovery restore.
-// Every startup mode, including an independent window, scans the shared
-// window-recovery base for records left by crashed independent windows; each
-// window skips only its own root.
 func (state *model) restoreStartupExtras() {
-	if state.sessionPath == "" {
+	if state.sessionPath == "" || state.recoveryRoot() == "" {
 		return
 	}
-	state.restoreCrashedWindowRecoveries()
-	state.restoreLightRecovery()
+	own := state.recoveryRoot()
+	ordinary, large := 0, 0
+	var warning string
+	for _, root := range state.lightRecoveryRoots() {
+		if root == own {
+			large += state.restoreLightRecoveryRoot(root)
+			continue
+		}
+		// A busy or inaccessible directory belongs to someone else. Do not
+		// restore, prune, or even inspect its individual records.
+		lock, err := privatejson.AcquireLockTimeout(root, time.Nanosecond)
+		if err != nil {
+			continue
+		}
+		n, err := state.restoreWindowDrafts(root)
+		ordinary += n
+		if err != nil {
+			warning = "Window recovery unavailable: " + err.Error()
+		}
+		large += state.restoreLightRecoveryRoot(root)
+		_ = lock.Release()
+	}
+	if ordinary > 0 {
+		state.notice = fmt.Sprintf("Recovered %d unsaved document(s) from another window", ordinary)
+	}
+	if large > 0 {
+		state.notice = fmt.Sprintf("Recovered %d unsaved large document(s)", large)
+		for doc := range state.lightRecovery {
+			if doc.Path == "" {
+				state.notice += state.tr("; original file changed or missing, recovered as a separate draft", "；原文件已更改或丢失，已恢复为独立草稿")
+				break
+			}
+		}
+	}
+	if warning != "" {
+		state.notice = warning
+	}
 }

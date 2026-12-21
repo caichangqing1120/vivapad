@@ -363,3 +363,23 @@ func TestSearchReaderAtSuperLongCrossChunkUTF8LineAndColumnAccuracy(t *testing.T
 		}
 	}
 }
+
+func TestStabilityNonOverlappingLiteralBoundaries(t *testing.T) {
+	for _, needle := range []string{"aa", "aba", "中文中", "KK"} {
+		for _, matchCase := range []bool{true, false} {
+			for chunk := int64(1); chunk <= 11; chunk++ {
+				body := "x\r\n" + strings.Repeat(needle, 7) + "\r" + needle
+				var delivered []Match
+				got, err := SearchReaderAt(context.Background(), strings.NewReader(body), int64(len(body)), needle, Options{MatchCase: matchCase, ChunkBytes: chunk, Workers: 3}, func(m Match) { delivered = append(delivered, m) })
+				if err != nil || len(got.Matches) != 8 || !reflect.DeepEqual(delivered, got.Matches) {
+					t.Fatalf("needle=%s chunk=%d matchCase=%t count=%d err=%v", needle, chunk, matchCase, len(got.Matches), err)
+				}
+				for i, m := range got.Matches {
+					if i < 7 && (m.Offset != int64(3+i*len(needle)) || m.Line != 2) || i == 7 && (m.Line != 3 || m.Column != 1) {
+						t.Fatalf("chunk=%d m=%+v", chunk, m)
+					}
+				}
+			}
+		}
+	}
+}

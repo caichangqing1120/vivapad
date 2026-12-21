@@ -511,6 +511,8 @@ func (state *model) paintCloseDialog(canvas *gfx.Canvas, size gfx.Size) {
 	if doc.Path == "" && doc.Editor != nil {
 		rawLen := len(doc.Editor.String())
 		switch {
+		case state.draftTrashStore != nil && state.draftTrashStore.AtCapacity():
+			bodyText = state.tr("The draft trash is full. Discard may replace the oldest draft and keeps up to 256 KiB.", "草稿箱已满。放弃可能替换最早的草稿，当前草稿最多保留 256 KiB。")
 		case rawLen > drafttrash.MaxEntryBytes:
 			bodyText = state.tr("Exceeds 256 KiB trash limit: discarding only keeps the first 256 KiB. Save to keep everything.", "超过 256 KiB 草稿箱上限：放弃后仅保留前 256 KiB，完整保留请先保存。")
 		case state.draftTrashPath == "" && state.sessionPath == "":

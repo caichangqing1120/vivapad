@@ -1,0 +1,224 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-21T02:45:01Z",
+  "mode": "full",
+  "fixture_scale": "full (Quality Bar: 10 MB Go / 30 MB JSON / 10 MB CJK wrap EOF / 64 MB real multiline / 10 MB single-line JSON / 1M-line log / 256 MB forward search / 1 GB sparse; per-scenario isolated RSS)",
+  "platform": "darwin/arm64",
+  "go_version": "go1.26.11",
+  "cpus": 10,
+  "rounds": 5,
+  "warmup_rounds": 1,
+  "interleaved": true,
+  "metrics": {
+    "cold_start_ms": {
+      "unit": "ms",
+      "median": 25.19,
+      "p95": 39.83,
+      "p99": 39.83,
+      "target": 300,
+      "values": [
+        23.01,
+        24.1,
+        39.83,
+        25.85,
+        25.19
+      ]
+    },
+    "idle_rss_mb": {
+      "unit": "MB",
+      "median": 45.67,
+      "p95": 46.03,
+      "p99": 46.03,
+      "target": 120,
+      "values": [
+        45.64,
+        46.03,
+        44.97,
+        45.94,
+        45.67
+      ]
+    },
+    "key_10mb_p99_ms": {
+      "unit": "ms",
+      "median": 5.84,
+      "p95": 11.19,
+      "p99": 11.19,
+      "target": 16,
+      "values": [
+        4.53,
+        6.36,
+        11.19,
+        5.74,
+        5.84
+      ]
+    },
+    "key_30mb_p99_ms": {
+      "unit": "ms",
+      "median": 6.88,
+      "p95": 11.24,
+      "p99": 11.24,
+      "target": 33,
+      "values": [
+        5.89,
+        7.25,
+        11.24,
+        5.53,
+        6.88
+      ]
+    },
+    "key_eof_cjk_wrap_p99_ms": {
+      "unit": "ms",
+      "median": 3.41,
+      "p95": 5.15,
+      "p99": 5.15,
+      "target": 33,
+      "values": [
+        3.41,
+        2.46,
+        4.29,
+        2.59,
+        5.15
+      ]
+    },
+    "key_eof_cjk_wrap_rss_mb": {
+      "unit": "MB",
+      "median": 160.2,
+      "p95": 165.69,
+      "p99": 165.69,
+      "target": 300,
+      "values": [
+        154.61,
+        164.89,
+        165.69,
+        152.97,
+        160.2
+      ]
+    },
+    "open_1gb_sparse_ms": {
+      "unit": "ms",
+      "median": 31.45,
+      "p95": 40.69,
+      "p99": 40.69,
+      "target": 100,
+      "values": [
+        31.45,
+        30.95,
+        40.69,
+        30.2,
+        32.64
+      ]
+    },
+    "open_multiline_64mb_ms": {
+      "unit": "ms",
+      "median": 37,
+      "p95": 51.17,
+      "p99": 51.17,
+      "target": 1000,
+      "values": [
+        36.27,
+        35.71,
+        51.17,
+        50.3,
+        37
+      ]
+    },
+    "open_multiline_64mb_rss_mb": {
+      "unit": "MB",
+      "median": 47.05,
+      "p95": 47.19,
+      "p99": 47.19,
+      "target": 200,
+      "values": [
+        46.69,
+        47.19,
+        47.05,
+        46.34,
+        47.14
+      ]
+    },
+    "peak_rss_mb": {
+      "unit": "MB",
+      "median": 358.13,
+      "p95": 358.72,
+      "p99": 358.72,
+      "target": 512,
+      "values": [
+        358.13,
+        358.72,
+        358.28,
+        328,
+        357.81
+      ]
+    },
+    "recovery_flush_ms": {
+      "unit": "ms",
+      "median": 10.81,
+      "p95": 12.17,
+      "p99": 12.17,
+      "target": 1000,
+      "values": [
+        11.8,
+        10.81,
+        9.52,
+        12.17,
+        10.3
+      ]
+    },
+    "scroll_1m_p95_ms": {
+      "unit": "ms",
+      "median": 0.33,
+      "p95": 0.66,
+      "p99": 0.66,
+      "target": 8,
+      "values": [
+        0.22,
+        0.21,
+        0.66,
+        0.6,
+        0.33
+      ]
+    },
+    "search_literal_ms": {
+      "unit": "ms",
+      "median": 47.93,
+      "p95": 64.12,
+      "p99": 64.12,
+      "target": 1500,
+      "values": [
+        59.05,
+        45.78,
+        64.12,
+        47.93,
+        47.78
+      ]
+    },
+    "single_long_line_10mb_ms": {
+      "unit": "ms",
+      "median": 306.81,
+      "p95": 356.71,
+      "p99": 356.71,
+      "target": 1500,
+      "values": [
+        284.33,
+        291.48,
+        356.71,
+        313.77,
+        306.81
+      ]
+    },
+    "single_long_line_10mb_rss_mb": {
+      "unit": "MB",
+      "median": 77.77,
+      "p95": 77.98,
+      "p99": 77.98,
+      "target": 250,
+      "values": [
+        77.75,
+        77.47,
+        77.8,
+        77.77,
+        77.98
+      ]
+    }
+  }
+}

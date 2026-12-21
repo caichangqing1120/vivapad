@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 
 	"vivapad/internal/privatejson"
 )
@@ -105,12 +106,80 @@ func SaveLocal(path string, local LocalState) error {
 	if path == "" {
 		return nil
 	}
+	return privatejson.WithLock(path, func() error { return writeLocalLocked(path, local) })
+}
+
+func writeLocalLocked(path string, local LocalState) error {
 	if err := local.validate(); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(diskLocalState{Version: localVersion, LocalState: local}, "", "  ")
+	data, err := encodeBoundedJSON(diskLocalState{Version: localVersion, LocalState: local})
 	if err != nil {
 		return err
 	}
-	return privatejson.WriteAtomic(path, append(data, '\n'))
+	return privatejson.WriteAtomicLocked(path, data)
+}
+
+// SaveLocalMerged preserves layout and history changed by other windows
+// since this window's last successful save.
+func SaveLocalMerged(path string, base, current LocalState) error {
+	if path == "" {
+		return nil
+	}
+	if err := current.validate(); err != nil {
+		return err
+	}
+	return privatejson.WithLock(path, func() error {
+		latest, err := LoadLocal(path)
+		if err != nil {
+			return err
+		}
+		if base.PrefsWidth != current.PrefsWidth {
+			latest.PrefsWidth = current.PrefsWidth
+		}
+		if base.PrefsHeight != current.PrefsHeight {
+			latest.PrefsHeight = current.PrefsHeight
+		}
+		if base.LeftDockWidth != current.LeftDockWidth {
+			latest.LeftDockWidth = current.LeftDockWidth
+		}
+		if base.ResultPanelHeight != current.ResultPanelHeight {
+			latest.ResultPanelHeight = current.ResultPanelHeight
+		}
+		if base.OnboardingDismissed != current.OnboardingDismissed {
+			latest.OnboardingDismissed = current.OnboardingDismissed
+		}
+		latest.FindHistory = mergeHistory(base.FindHistory, current.FindHistory, latest.FindHistory)
+		latest.ReplaceHistory = mergeHistory(base.ReplaceHistory, current.ReplaceHistory, latest.ReplaceHistory)
+		return writeLocalLocked(path, latest)
+	})
+}
+
+// Replay just the new MRU prefix. Old suffix entries must not resurrect
+// previously cleared history or reorder a more recent search in another window.
+func mergeHistory(base, current, disk []string) []string {
+	if slices.Equal(base, current) {
+		return disk
+	}
+	if len(current) == 0 {
+		return nil
+	}
+	n := len(current)
+	for i := 1; i < len(current); i++ {
+		remainder := slices.DeleteFunc(slices.Clone(base), func(v string) bool { return slices.Contains(current[:i], v) })
+		if slices.Equal(current[i:], remainder[:min(len(remainder), 20-i)]) {
+			n = i
+			break
+		}
+	}
+	merged := slices.Clone(current[:n])
+	for _, v := range disk {
+		if len(merged) == 20 {
+			break
+		}
+		if !slices.Contains(merged, v) {
+			merged = append(merged, v)
+		}
+	}
+	return merged
 }

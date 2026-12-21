@@ -70,6 +70,7 @@ func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string
 	if query == "" || size <= 0 {
 		return Result{}, nil
 	}
+	r = LineReader(r, size)
 	chunkSize := opts.ChunkBytes
 	if chunkSize <= 0 {
 		chunkSize = DefaultChunkBytes
@@ -194,6 +195,45 @@ func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string
 		inMemCap = 16 << 20
 	}
 
+	readChunk := func(ch chunkSpec) ([]byte, int, error) {
+		needEnd := min(size, ch.end+overlap)
+		rawReadEnd := needEnd
+		if !opts.Regex && rawReadEnd < size {
+			rawReadEnd = min(size, needEnd+utf8.UTFMax)
+		}
+		buf := make([]byte, rawReadEnd-ch.start)
+		n, rerr := r.ReadAt(buf, ch.start)
+		if rerr != nil && !errors.Is(rerr, io.EOF) {
+			return nil, 0, rerr
+		}
+		buf = buf[:n]
+		logicalLen := int(min(int64(len(buf)), ch.end-ch.start))
+		if !opts.Regex && ch.start+int64(len(buf)) < size {
+			minKeep := int(min(int64(len(buf)), needEnd-ch.start))
+			buf = trimIncompleteTrailingUTF8(buf, max(logicalLen, minKeep))
+		}
+
+		return buf, logicalLen, nil
+	}
+	literalMatches := func(ch chunkSpec, buf []byte, logicalLen, startPos int) ([]rawMatch, bool) {
+		var (
+			prevRune rune
+			hasPrev  bool
+			nextRune rune
+			hasNext  bool
+		)
+		if opts.WholeWord {
+			prevRune, hasPrev = readEdgeRuneBefore(r, ch.start)
+			nextRune, hasNext = readEdgeRuneAfter(r, ch.start+int64(len(buf)), size)
+		}
+		atEOF := ch.start+int64(len(buf)) >= size
+		if !opts.MatchCase && (!asciiOnly || !isASCII(buf)) {
+			return scanFoldLiteralChunk(buf, logicalLen, startPos, ch.start, atEOF, foldRe, opts.WholeWord, prevRune, hasPrev, nextRune, hasNext, limit)
+		} else {
+			return scanLiteralChunk(buf, logicalLen, startPos, ch.start, atEOF, literalRaw, literalFold, opts.MatchCase, opts.WholeWord, prevRune, hasPrev, nextRune, hasNext, limit)
+		}
+	}
+
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
@@ -229,23 +269,11 @@ func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string
 					continue
 				}
 
-				needEnd := min(size, ch.end+overlap)
-				rawReadEnd := needEnd
-				if !opts.Regex && rawReadEnd < size {
-					rawReadEnd = min(size, needEnd+utf8.UTFMax)
-				}
-				buf := make([]byte, rawReadEnd-ch.start)
-				n, rerr := r.ReadAt(buf, ch.start)
-				if rerr != nil && !errors.Is(rerr, io.EOF) {
+				buf, logicalLen, rerr := readChunk(ch)
+				if rerr != nil {
 					outs[ch.idx].err = rerr
 					cancel()
 					return
-				}
-				buf = buf[:n]
-				logicalLen := int(min(int64(len(buf)), ch.end-ch.start))
-				if !opts.Regex && ch.start+int64(len(buf)) < size {
-					minKeep := int(min(int64(len(buf)), needEnd-ch.start))
-					buf = trimIncompleteTrailingUTF8(buf, max(logicalLen, minKeep))
 				}
 
 				outs[ch.idx].newlines = bytes.Count(buf[:logicalLen], []byte{'\n'})
@@ -274,22 +302,7 @@ func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string
 						return
 					}
 				} else {
-					var (
-						prevRune rune
-						hasPrev  bool
-						nextRune rune
-						hasNext  bool
-					)
-					if opts.WholeWord {
-						prevRune, hasPrev = readEdgeRuneBefore(r, ch.start)
-						nextRune, hasNext = readEdgeRuneAfter(r, ch.start+int64(len(buf)), size)
-					}
-					atEOF := ch.start+int64(len(buf)) >= size
-					if !opts.MatchCase && (!asciiOnly || !isASCII(buf)) {
-						hits, hitLimit = scanFoldLiteralChunk(buf, logicalLen, ch.start, atEOF, foldRe, opts.WholeWord, prevRune, hasPrev, nextRune, hasNext, limit)
-					} else {
-						hits, hitLimit = scanLiteralChunk(buf, logicalLen, ch.start, atEOF, literalRaw, literalFold, opts.MatchCase, opts.WholeWord, prevRune, hasPrev, nextRune, hasNext, limit)
-					}
+					hits, hitLimit = literalMatches(ch, buf, logicalLen, 0)
 				}
 				outs[ch.idx].matches = hits
 				outs[ch.idx].truncated = hitLimit
@@ -320,6 +333,22 @@ func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string
 			break
 		}
 		ch := chunks[i]
+		// A hit starting in the preceding chunk may consume the start of this
+		// one. Re-run only a colliding chunk from the first unconsumed byte:
+		// dropping the overlap alone misses the shifted next hit in "aaaaa".
+		if !opts.Regex && len(res.Matches) > 0 && len(o.matches) > 0 {
+			previousEnd := res.Matches[len(res.Matches)-1].End
+			if o.matches[0].match.Offset < previousEnd {
+				if err := ctx.Err(); err != nil {
+					return Result{}, err
+				}
+				buf, n, err := readChunk(ch)
+				if err != nil {
+					return Result{}, err
+				}
+				o.matches, o.truncated = literalMatches(ch, buf, n, int(previousEnd-ch.start))
+			}
+		}
 		for _, rm := range o.matches {
 			if len(res.Matches) >= limit {
 				res.Truncated = true
@@ -498,7 +527,7 @@ func buildLiteralRawMatch(buf []byte, baseOffset int64, atEOF bool, lineStart, s
 	}
 }
 
-func scanLiteralChunk(buf []byte, logicalLen int, baseOffset int64, atEOF bool, raw, fold []byte, matchCase, wholeWord bool, prevRune rune, hasPrev bool, nextRune rune, hasNext bool, limit int) ([]rawMatch, bool) {
+func scanLiteralChunk(buf []byte, logicalLen, pos int, baseOffset int64, atEOF bool, raw, fold []byte, matchCase, wholeWord bool, prevRune rune, hasPrev bool, nextRune rune, hasNext bool, limit int) ([]rawMatch, bool) {
 	haystack := buf
 	needle := raw
 	if !matchCase {
@@ -514,7 +543,6 @@ func scanLiteralChunk(buf []byte, logicalLen int, baseOffset int64, atEOF bool, 
 	lineStart := 0
 	colPos := 0
 	colVal := 1
-	pos := 0
 	truncated := false
 	for pos < logicalLen {
 		idx := bytes.Index(haystack[pos:], needle)
@@ -550,7 +578,7 @@ func scanLiteralChunk(buf []byte, logicalLen int, baseOffset int64, atEOF bool, 
 	return hits, truncated
 }
 
-func scanFoldLiteralChunk(buf []byte, logicalLen int, baseOffset int64, atEOF bool, foldRe *regexp.Regexp, wholeWord bool, prevRune rune, hasPrev bool, nextRune rune, hasNext bool, limit int) ([]rawMatch, bool) {
+func scanFoldLiteralChunk(buf []byte, logicalLen, pos int, baseOffset int64, atEOF bool, foldRe *regexp.Regexp, wholeWord bool, prevRune rune, hasPrev bool, nextRune rune, hasNext bool, limit int) ([]rawMatch, bool) {
 	var hits []rawMatch
 	relLine := 1
 	lastPos := 0
@@ -558,7 +586,7 @@ func scanFoldLiteralChunk(buf []byte, logicalLen int, baseOffset int64, atEOF bo
 	colPos := 0
 	colVal := 1
 	truncated := false
-	for pos := 0; pos < logicalLen; {
+	for pos < logicalLen {
 		loc := foldRe.FindIndex(buf[pos:])
 		if loc == nil {
 			break

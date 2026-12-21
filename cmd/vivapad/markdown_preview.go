@@ -50,6 +50,7 @@ type markdownPreviewState struct {
 	markdownSync           markdownPreviewSyncState
 	markdownHeadingAnchors map[string]float32
 	markdownPendingAnchor  string
+	markdownAnchorDoc      *document.Document
 }
 
 func (state *model) canShowMarkdownPreview(doc *document.Document) bool {
@@ -182,10 +183,17 @@ func markdownHeadingSlug(text string) string {
 	return strings.Trim(b.String(), "-")
 }
 
+func markdownFragmentSlug(fragment string) string {
+	if v, err := url.PathUnescape(fragment); err == nil {
+		fragment = v
+	}
+	return markdownHeadingSlug(fragment)
+}
+
 func (state *model) handleMarkdownLinkClick(doc *document.Document, rawURL string) {
 	trimmed := strings.TrimSpace(rawURL)
 	if strings.HasPrefix(trimmed, "#") {
-		slug := markdownHeadingSlug(strings.TrimPrefix(trimmed, "#"))
+		slug := markdownFragmentSlug(trimmed[1:])
 		if y, ok := state.markdownHeadingAnchors[slug]; ok {
 			state.markdownScrollY = min(max(0, y), state.markdownMaxScroll)
 			state.notice = state.tr("Jumped to heading: ", "已跳转到标题：") + strings.TrimPrefix(trimmed, "#")
@@ -194,6 +202,7 @@ func (state *model) handleMarkdownLinkClick(doc *document.Document, rawURL strin
 		}
 		// Forward links may point at headings painted later in the same frame.
 		state.markdownPendingAnchor = slug
+		state.markdownAnchorDoc = doc
 		state.invalidator.Invalidate()
 		return
 	}
@@ -223,6 +232,14 @@ func (state *model) handleMarkdownLinkClick(doc *document.Document, rawURL strin
 		resolved := filepath.Clean(filepath.Join(filepath.Dir(doc.Path), filepath.FromSlash(pathPart)))
 		if info, err := os.Stat(resolved); err == nil && info.Mode().IsRegular() {
 			if state.openDocumentPaths([]string{resolved}) {
+				linked := state.space.Current()
+				if hasFragment && fragment != "" && state.shouldShowMarkdownPreview(linked) {
+					// The old document may still be painting this click. Resolve only
+					// against the next layout of the document we just opened.
+					state.markdownPendingAnchor = markdownFragmentSlug(fragment)
+					state.markdownAnchorDoc = linked
+					state.invalidator.Invalidate()
+				}
 				state.notice = state.tr("Opened linked file: ", "已打开链接文件：") + pathPart
 			}
 			return
@@ -524,8 +541,9 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 	totalH += padY
 	state.markdownMaxScroll = max(0, totalH-body.Height)
 	anchorJumped := false
-	if pending := state.markdownPendingAnchor; pending != "" {
+	if pending := state.markdownPendingAnchor; pending != "" && state.markdownAnchorDoc == doc {
 		state.markdownPendingAnchor = ""
+		state.markdownAnchorDoc = nil
 		if y, ok := state.markdownHeadingAnchors[pending]; ok {
 			state.markdownScrollY = min(max(0, y), state.markdownMaxScroll)
 			state.notice = state.tr("Jumped to heading: ", "已跳转到标题：") + pending

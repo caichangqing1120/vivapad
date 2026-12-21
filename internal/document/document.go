@@ -37,6 +37,7 @@ type Document struct {
 	savedDisk        []byte
 	savedDiskLen     int64
 	savedDigest      string
+	pendingCreate    string // canonical destination reserved by a CLI tab, still absent on disk
 	savedNewline     string
 	savedEncoding    Encoding
 	savedEOL         string
@@ -255,6 +256,39 @@ func (doc *Document) Dirty() bool {
 func (doc *Document) MarkRecovered()  { doc.recovered = true }
 func (doc *Document) Recovered() bool { return doc.recovered }
 
+// DiskPath excludes planned CLI destinations from recovery, history and
+// operations that require an existing source with a known baseline.
+func (doc *Document) DiskPath() string {
+	if doc.pendingCreate != "" {
+		return ""
+	}
+	return doc.Path
+}
+
+// BindNewPath remembers the parent resolved at open time. Publishing the
+// first save still requires an atomic no-replace operation.
+func (doc *Document) BindNewPath(path string) error {
+	if doc.Path != "" || doc.Dirty() || doc.large != nil {
+		return errors.New("new path requires a blank document")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	dest, err := CanonicalSavePath(abs)
+	if err != nil {
+		return err
+	}
+	if _, err = os.Lstat(dest); !errors.Is(err, os.ErrNotExist) {
+		if err == nil {
+			return os.ErrExist
+		}
+		return err
+	}
+	doc.Name, doc.Path, doc.pendingCreate = filepath.Base(abs), abs, dest
+	return nil
+}
+
 func (doc *Document) DiskDigest() string {
 	return doc.savedDigest
 }
@@ -394,8 +428,18 @@ func (doc *Document) saveWithPermission(path string, write func(string, []byte) 
 	if err != nil {
 		return err
 	}
-	sameSource := doc.Path != "" && absolute == doc.Path
-	if doc.Path != "" && absolute != doc.Path {
+	creating := doc.pendingCreate != "" && absolute == doc.pendingCreate
+	if doc.pendingCreate != "" && !creating {
+		requested, err := filepath.Abs(path)
+		if err != nil {
+			return err
+		}
+		if requested == doc.Path {
+			return ErrDiskPathRedirected
+		}
+	}
+	sameSource := doc.DiskPath() != "" && absolute == doc.Path
+	if doc.DiskPath() != "" && absolute != doc.Path {
 		requested, err := filepath.Abs(path)
 		if err != nil {
 			return err
@@ -422,6 +466,9 @@ func (doc *Document) saveWithPermission(path string, write func(string, []byte) 
 		return err
 	}
 	commitWrite := func(target string, payload []byte) error {
+		if creating {
+			return writeAtomicWithCommit(target, payload, nil, publishNewFile)
+		}
 		if sameSource && write == nil {
 			return writeAtomicChecked(target, payload, func() error {
 				matches, checkErr := doc.diskMatchesSaved(target)
@@ -463,6 +510,7 @@ func (doc *Document) saveWithPermission(path string, write func(string, []byte) 
 		}
 	}
 	doc.Path, doc.Name = absolute, filepath.Base(absolute)
+	doc.pendingCreate = ""
 	doc.setSavedSnapshot(value, data, false)
 	doc.savedNewline, doc.savedEncoding = doc.newline, doc.encoding
 	doc.savedEOL = doc.EOLSequence()
@@ -476,6 +524,9 @@ var ErrDiskPathRedirected = errors.New("file path no longer resolves to its orig
 
 // CheckDiskPath verifies that the document still names a regular file at its bound path.
 func (doc *Document) CheckDiskPath() error {
+	if doc.pendingCreate != "" {
+		return os.ErrNotExist
+	}
 	return CheckRecordedPath(doc.Path)
 }
 
@@ -691,7 +742,11 @@ func writeAtomic(path string, data []byte) error {
 	return writeAtomicChecked(path, data, nil)
 }
 
-func writeAtomicChecked(path string, data []byte, preCommit func() error) (err error) {
+func writeAtomicChecked(path string, data []byte, preCommit func() error) error {
+	return writeAtomicWithCommit(path, data, preCommit, os.Rename)
+}
+
+func writeAtomicWithCommit(path string, data []byte, preCommit func() error, commit func(string, string) error) (err error) {
 	mode := os.FileMode(0644)
 	if info, statErr := os.Stat(path); statErr == nil {
 		mode = info.Mode().Perm()
@@ -726,7 +781,7 @@ func writeAtomicChecked(path string, data []byte, preCommit func() error) (err e
 			return err
 		}
 	}
-	return os.Rename(file.Name(), path)
+	return commit(file.Name(), path)
 }
 
 func (doc *Document) Find(query string, backward bool) bool {

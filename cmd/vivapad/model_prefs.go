@@ -219,13 +219,15 @@ func (state *model) savePreferences() error {
 		state.notice = "Settings not saved: " + err.Error()
 		return err
 	}
+	previousLocal := state.preferencesBase.Local()
 	state.preferencesBase = stored
 	localPath := state.localStatePath
 	if localPath == "" && state.preferencesPath != "" {
 		localPath = filepath.Join(filepath.Dir(state.preferencesPath), "local-state.json")
 	}
 	if localPath != "" {
-		if err := preferences.SaveLocal(localPath, stored.Local()); err != nil {
+		if err := preferences.SaveLocalMerged(localPath, previousLocal, stored.Local()); err != nil {
+			state.preferencesBase.SetLocal(previousLocal)
 			state.notice = "Local window state not saved: " + err.Error()
 			return err
 		}

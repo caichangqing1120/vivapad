@@ -260,3 +260,35 @@ func TestMultiProcessSettingFieldMerge(t *testing.T) {
 		t.Fatalf("disabled fields lost: %+v", merged)
 	}
 }
+
+func TestStabilitySettingsSizeAfterIndentation(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "settings.json")
+	raw, err := json.Marshal(diskState{Version: version, State: Default()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = append([]byte("{\"future\":\""+strings.Repeat("Q", maxSize-len(raw)-100)+"\","), raw[1:]...)
+	if e := os.WriteFile(p, raw, 0600); e != nil {
+		t.Fatal(e)
+	}
+	s, e := Load(p)
+	if e != nil {
+		t.Fatal(e)
+	}
+	base := s
+	s.Wrap = !s.Wrap
+	if e = SaveMerged(p, base, s); e != nil {
+		t.Fatal(e)
+	}
+	loaded, e := Load(p)
+	if e != nil || loaded.Wrap != s.Wrap || len(loaded.extra["future"]) == 0 {
+		t.Fatalf("settings unreadable: %v", e)
+	}
+	s.PipelineHistory = []string{strings.Repeat("X", 512)}
+	if err := Save(p, s); err == nil {
+		t.Fatal("oversized configuration accepted")
+	}
+	if _, err := Load(p); err != nil {
+		t.Fatal("old configuration lost", err)
+	}
+}

@@ -2,7 +2,9 @@ package recovery
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"strings"
@@ -364,4 +366,81 @@ func TestLightJournalRemovesLockFileOnRemoveDiscardAndFailure(t *testing.T) {
 		assertGone(t, path)
 		assertGone(t, lockPath(path))
 	})
+}
+
+func TestStabilityLightIncrementalResumeRotate(t *testing.T) {
+	base, fp := lightFixture(t)
+	path := LightJournalPath(t.TempDir(), base)
+	initial := strings.Repeat("中文&😀\n", 10000)
+	var size int64
+	for i, word := range []string{"abc", "abcd", "abce", "ab中", "ab串", "zz", ""} {
+		w, _, err := OpenLight(path, fp, "sample")
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap := lightSnapshot(initial + word + initial)
+		snap.LineEndings = strings.Repeat("L", 20000)
+		if err := w.Checkpoint(snap); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReplayLight(path)
+		if err != nil || !got.Found || got.Truncated || got.Snapshot.Content != snap.Content || got.Snapshot.LineEndings != snap.LineEndings || got.Snapshot.Sequence != uint64(i+1) {
+			t.Fatalf("frame %d: failed to replay: %v", i, err)
+		}
+		if i > 0 && got.ValidBytes-size > 4096 {
+			t.Errorf("small edit appended %d bytes", got.ValidBytes-size)
+		}
+		size = got.ValidBytes
+	}
+}
+
+func TestStabilityLightVersionOneMigration(t *testing.T) {
+	base, fp := lightFixture(t)
+	path := LightJournalPath(t.TempDir(), base)
+	header, err := encodeLightHeader(lightHeader{Version: 1, Fingerprint: fp, Name: "big.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := []byte(`{"sequence":3,"content":"old","name":"big.txt","dirty":true}`)
+	frame := make([]byte, 12+len(legacy))
+	lightOrder.PutUint64(frame, uint64(len(legacy)))
+	copy(frame[12:], legacy)
+	h := crc32.New(lightCRC)
+	h.Write(frame[:8])
+	h.Write(legacy)
+	lightOrder.PutUint32(frame[8:], h.Sum32())
+	if err := os.WriteFile(path, append(header, frame...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w, restored, err := OpenLight(path, fp, "big.txt")
+	if err != nil || !restored.Found || restored.Snapshot.Content != "old" {
+		t.Fatal("old journal unreadable", err)
+	}
+	defer w.Close()
+	if err := w.Checkpoint(lightSnapshot("new")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReplayLight(path)
+	if err != nil || !got.Found || got.Snapshot.Content != "new" || got.Snapshot.Sequence != 4 || got.Entries != 1 {
+		t.Fatalf("legacy upgrade: %+v %v", got, err)
+	}
+}
+
+func TestStabilityLightDeltaBoundaries(t *testing.T) {
+	before := lightSnapshot("unchanged")
+	for _, edit := range []lightEdit{{Prefix: 99}, {Suffix: -1}, {Prefix: 4, Suffix: 6}, {EOLPrefix: 1}, {InsertBytes: -2}} {
+		raw, err := json.Marshal(edit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := make([]byte, 4+len(raw))
+		lightOrder.PutUint32(payload, uint32(len(raw)))
+		copy(payload[4:], raw)
+		if _, ok := decodeLightEdit(payload, before); ok {
+			t.Errorf("accepted invalid edit %+v", edit)
+		}
+	}
 }

@@ -64,12 +64,14 @@ jobs:
           WARMUP=1
           if [[ "$MODE" == "full" ]]; then ROUNDS=5; fi
           mkdir -p perf-out
+          baseline=tools/perfbench/baseline.json
+          if [[ "$MODE" == "full" ]]; then baseline=tools/perfbench/baseline-full.json; fi
           status=0
           if [[ -f base/cmd/vivapad/perfbench_test.go ]]; then
             (cd head && GOWORK=off go run ./tools/perfbench -"$MODE" -ab-base ../base -warmup "$WARMUP" -rounds "$ROUNDS" -base-out ../perf-out/base.json -out ../perf-out/head.json -threshold 0.15 -markdown) | tee perf-out/summary.md || status=$?
           else
             (cd head && GOWORK=off go run ./tools/perfbench -"$MODE" -warmup "$WARMUP" -rounds "$ROUNDS" -out ../perf-out/head.json)
-            (cd head && GOWORK=off go run ./tools/perfbench -compare tools/perfbench/baseline.json -head ../perf-out/head.json -threshold 0.15 -markdown) | tee perf-out/summary.md || status=$?
+            (cd head && GOWORK=off go run ./tools/perfbench -compare "$baseline" -head ../perf-out/head.json -threshold 0.15 -markdown) | tee perf-out/summary.md || status=$?
           fi
           if [[ -s perf-out/summary.md ]]; then
             {

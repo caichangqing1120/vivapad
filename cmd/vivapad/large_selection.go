@@ -74,18 +74,18 @@ func (state *model) clearLargeSelection(doc *document.Document) {
 	}
 }
 
-func (state *model) copyLargeByteSpan(doc *document.Document, startOff, endOff int64) {
-	if endOff <= startOff {
-		return
+func (state *model) largeByteSpan(doc *document.Document, startOff, endOff int64) (string, bool) {
+	if startOff < 0 || endOff <= startOff || endOff > doc.LargeContentLen() {
+		return "", false
 	}
 	spanLen := endOff - startOff
 	if spanLen > largeCopyLimit {
 		state.notice = state.tr("Selection too large to copy (limit 128 MiB)", "选中范围过大，无法复制（上限 128 MiB）")
-		return
+		return "", false
 	}
 	if doc.OverlaySaving() || state.largeSave != nil {
 		state.notice = state.tr("Saving large file; copy is unavailable", "正在保存大文件，暂时无法复制")
-		return
+		return "", false
 	}
 	var source io.ReaderAt = doc.LargeFile()
 	if doc.Overlay() != nil {
@@ -95,9 +95,21 @@ func (state *model) copyLargeByteSpan(doc *document.Document, startOff, endOff i
 	n, err := source.ReadAt(buf, startOff)
 	if err != nil && !errors.Is(err, io.EOF) {
 		state.notice = err.Error()
+		return "", false
+	}
+	if n != len(buf) {
+		state.notice = io.ErrUnexpectedEOF.Error()
+		return "", false
+	}
+	return strings.ToValidUTF8(string(buf), "\uFFFD"), true
+}
+
+func (state *model) copyLargeByteSpan(doc *document.Document, startOff, endOff int64) {
+	sanitized, ok := state.largeByteSpan(doc, startOff, endOff)
+	if !ok {
 		return
 	}
-	sanitized := strings.ToValidUTF8(string(buf[:n]), "\uFFFD")
+	n := endOff - startOff
 	if err := largeClipboardWrite(sanitized); err != nil {
 		state.notice = err.Error()
 		return

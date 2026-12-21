@@ -2,7 +2,7 @@
 // (16-64 MiB). Those documents stay in memory and are deliberately excluded
 // from the JSON recovery/session-draft records, whose 32 MiB limit and full
 // re-encoding cost do not fit them. A lightweight journal is an append-only
-// sequence of CRC-framed, self-contained snapshots with a bounded base
+// sequence of CRC-framed snapshots and edits with a bounded base
 // identity header. Replay returns the last complete snapshot and drops only a
 // torn or damaged suffix, so a crash during a checkpoint never destroys the
 // previously durable draft.
@@ -26,7 +26,7 @@ import (
 
 const (
 	lightMagic    = "VPLGHT01"
-	lightVersion  = 1
+	lightVersion  = 2
 	lightMaxPathB = 32 << 10
 
 	// LightMaxBytes bounds a journal so replay cannot be turned into an
@@ -46,7 +46,7 @@ var (
 
 // Tunable only for tests; production always uses the constants.
 var (
-	lightEntriesBeforeRotate = 4
+	lightEntriesBeforeRotate = 32
 	lightMaxBytes            = LightMaxBytes
 )
 
@@ -90,6 +90,7 @@ type LightSnapshot struct {
 
 // LightRecovered is the result of replaying a journal.
 type LightRecovered struct {
+	format      int
 	Fingerprint LightFingerprint
 	Name        string
 	Snapshot    LightSnapshot
@@ -262,28 +263,91 @@ func readLightHeader(reader io.Reader) (lightHeader, int64, error) {
 	if err := json.Unmarshal(payload, &header); err != nil {
 		return lightHeader{}, 0, ErrLightInvalid
 	}
-	if header.Version != lightVersion {
+	if header.Version != 1 && header.Version != lightVersion {
 		return lightHeader{}, 0, ErrLightVersion
 	}
 	return header, int64(12 + len(payload) + 4), nil
 }
 
-func encodeLightFrame(snapshot LightSnapshot) ([]byte, error) {
-	payload, err := json.Marshal(snapshot)
+// Version 2 keeps a prefix and suffix of the previous durable checkpoint.
+// The metadata is JSON, followed by raw UTF-8 text and EOL bytes. Keeping
+// the splice byte-oriented also handles changes inside multibyte runes.
+type lightEdit struct {
+	LightSnapshot
+	Prefix, Suffix, EOLPrefix, EOLSuffix, InsertBytes int
+}
+
+func lightSplice(old, next string) (prefix, suffix int, insert string) {
+	n := min(len(old), len(next))
+	const block = 4096
+	for prefix+block <= n && old[prefix:prefix+block] == next[prefix:prefix+block] {
+		prefix += block
+	}
+	for prefix < n && old[prefix] == next[prefix] {
+		prefix++
+	}
+	for suffix+block <= n-prefix && old[len(old)-suffix-block:len(old)-suffix] == next[len(next)-suffix-block:len(next)-suffix] {
+		suffix += block
+	}
+	for suffix < n-prefix && old[len(old)-1-suffix] == next[len(next)-1-suffix] {
+		suffix++
+	}
+	return prefix, suffix, next[prefix : len(next)-suffix]
+}
+
+func encodeLightFrame(prev, snapshot LightSnapshot) ([]byte, error) {
+	if len(snapshot.Content)+len(snapshot.LineEndings) > lightMaxFrame {
+		return nil, ErrLightTooLarge
+	}
+	edit := lightEdit{LightSnapshot: snapshot}
+	var text, eols string
+	edit.Prefix, edit.Suffix, text = lightSplice(prev.Content, snapshot.Content)
+	edit.EOLPrefix, edit.EOLSuffix, eols = lightSplice(prev.LineEndings, snapshot.LineEndings)
+	edit.Content, edit.LineEndings = "", ""
+	edit.InsertBytes = len(text)
+	meta, err := json.Marshal(edit)
 	if err != nil {
 		return nil, err
 	}
-	if len(payload) > lightMaxFrame {
+	size := 4 + len(meta) + len(text) + len(eols)
+	if size > lightMaxFrame {
 		return nil, ErrLightTooLarge
 	}
-	out := make([]byte, 12+len(payload))
-	lightOrder.PutUint64(out[:8], uint64(len(payload)))
+	out := make([]byte, 12+size)
+	payload := out[12:]
+	lightOrder.PutUint32(payload, uint32(len(meta)))
+	copy(payload[4:], meta)
+	copy(payload[4+len(meta):], text)
+	copy(payload[4+len(meta)+len(text):], eols)
+	lightOrder.PutUint64(out[:8], uint64(size))
 	hash := crc32.New(lightCRC)
 	hash.Write(out[:8])
 	hash.Write(payload)
 	lightOrder.PutUint32(out[8:], hash.Sum32())
-	copy(out[12:], payload)
 	return out, nil
+}
+
+// Bounds are checked before allocation. A damaged edit leaves the previous
+// snapshot usable, just like a torn full frame.
+func decodeLightEdit(payload []byte, prev LightSnapshot) (LightSnapshot, bool) {
+	var edit lightEdit
+	if len(payload) < 4 {
+		return LightSnapshot{}, false
+	}
+	n := int(lightOrder.Uint32(payload))
+	if n < 0 || n > len(payload)-4 || json.Unmarshal(payload[4:4+n], &edit) != nil {
+		return LightSnapshot{}, false
+	}
+	data := payload[4+n:]
+	if edit.InsertBytes < 0 || edit.InsertBytes > len(data) ||
+		edit.Prefix < 0 || edit.Prefix > len(prev.Content) || edit.Suffix < 0 || edit.Suffix > len(prev.Content)-edit.Prefix ||
+		edit.EOLPrefix < 0 || edit.EOLPrefix > len(prev.LineEndings) || edit.EOLSuffix < 0 || edit.EOLSuffix > len(prev.LineEndings)-edit.EOLPrefix ||
+		edit.Prefix+edit.Suffix+edit.EOLPrefix+edit.EOLSuffix+len(data) > lightMaxFrame {
+		return LightSnapshot{}, false
+	}
+	edit.Content = prev.Content[:edit.Prefix] + string(data[:edit.InsertBytes]) + prev.Content[len(prev.Content)-edit.Suffix:]
+	edit.LineEndings = prev.LineEndings[:edit.EOLPrefix] + string(data[edit.InsertBytes:]) + prev.LineEndings[len(prev.LineEndings)-edit.EOLSuffix:]
+	return edit.LightSnapshot, true
 }
 
 // ReplayLight returns the last complete snapshot and the end offset of the
@@ -309,7 +373,7 @@ func ReplayLight(path string) (LightRecovered, error) {
 	if err != nil {
 		return LightRecovered{}, err
 	}
-	result := LightRecovered{Fingerprint: header.Fingerprint, Name: header.Name, ValidBytes: offset}
+	result := LightRecovered{format: header.Version, Fingerprint: header.Fingerprint, Name: header.Name, ValidBytes: offset}
 	remaining := info.Size() - offset
 	var lastSequence uint64
 	for remaining > 0 {
@@ -337,7 +401,13 @@ func ReplayLight(path string) (LightRecovered, error) {
 			return result, nil
 		}
 		var snapshot LightSnapshot
-		if err := json.Unmarshal(payload, &snapshot); err != nil || snapshot.Sequence <= lastSequence {
+		var valid bool
+		if header.Version == 1 {
+			valid = json.Unmarshal(payload, &snapshot) == nil
+		} else {
+			snapshot, valid = decodeLightEdit(payload, result.Snapshot)
+		}
+		if !valid || snapshot.Sequence <= lastSequence {
 			result.Truncated = true
 			return result, nil
 		}
@@ -364,6 +434,8 @@ type LightWriter struct {
 	entries  int
 	sequence uint64
 	failed   bool
+	previous LightSnapshot
+	legacy   bool
 }
 
 // OpenLight opens or resumes a journal. A header mismatch is reported instead
@@ -429,7 +501,7 @@ func OpenLight(path string, fingerprint LightFingerprint, name string) (*LightWr
 		}
 		writer := &LightWriter{path: path, header: header, headerB: headerB, file: file, lock: lock,
 			buffer: bufio.NewWriterSize(file, 64<<10), size: existing.ValidBytes,
-			entries: existing.Entries, sequence: existing.Snapshot.Sequence}
+			entries: existing.Entries, sequence: existing.Snapshot.Sequence, previous: existing.Snapshot, legacy: existing.format == 1}
 		return writer, existing, nil
 	case !errors.Is(replayErr, os.ErrNotExist):
 		info, statErr := os.Stat(path)
@@ -501,7 +573,7 @@ func (writer *LightWriter) retire(err error) error {
 	return err
 }
 
-// Checkpoint appends one complete snapshot and fsyncs it. On failure the
+// Checkpoint appends an edit relative to the last fsynced state. On failure the
 // writer is retired; the caller keeps the in-memory edits and can retry with a
 // freshly opened journal, whose torn suffix is trimmed by OpenLight.
 func (writer *LightWriter) Checkpoint(snapshot LightSnapshot) error {
@@ -512,28 +584,49 @@ func (writer *LightWriter) Checkpoint(snapshot LightSnapshot) error {
 		return writer.retire(os.ErrClosed)
 	}
 	snapshot.Sequence = writer.sequence + 1
-	frame, err := encodeLightFrame(snapshot)
+	rotate := writer.legacy || writer.entries >= lightEntriesBeforeRotate
+	if !rotate {
+		frame, err := encodeLightFrame(writer.previous, snapshot)
+		if err != nil {
+			return err
+		}
+		if int64(len(frame)) <= lightMaxBytes-writer.size {
+			if err := writer.appendFrame(frame); err != nil {
+				return writer.retire(err)
+			}
+			writer.previous = snapshot
+			writer.sequence = snapshot.Sequence
+			return nil
+		}
+	}
+	// Rotation and migration from v1 always start with a full, independent frame.
+	frame, err := encodeLightFrame(LightSnapshot{}, snapshot)
 	if err != nil {
 		return err
 	}
-	if writer.entries >= lightEntriesBeforeRotate || int64(len(frame)) > lightMaxBytes-writer.size {
-		if err := writer.rotate(frame, snapshot.Sequence); err != nil {
-			return writer.retire(err)
-		}
-		return nil
+	if int64(len(writer.headerB)+len(frame)) > lightMaxBytes {
+		return ErrLightTooLarge
 	}
-	if _, err := writer.buffer.Write(frame); err != nil {
+	if err := writer.rotate(frame, snapshot.Sequence); err != nil {
 		return writer.retire(err)
+	}
+	writer.previous = snapshot
+	writer.legacy = false
+	return nil
+}
+
+func (writer *LightWriter) appendFrame(frame []byte) error {
+	if _, err := writer.buffer.Write(frame); err != nil {
+		return err
 	}
 	if err := writer.buffer.Flush(); err != nil {
-		return writer.retire(err)
+		return err
 	}
 	if err := writer.file.Sync(); err != nil {
-		return writer.retire(err)
+		return err
 	}
 	writer.size += int64(len(frame))
 	writer.entries++
-	writer.sequence = snapshot.Sequence
 	return nil
 }
 

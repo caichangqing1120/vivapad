@@ -79,6 +79,15 @@ func openLarge(path string, selected *Encoding) (*Document, error) {
 	}, nil
 }
 
+// NewLightDraft keeps a recovered large buffer on the lightweight journal
+// path without granting it a disk binding to the externally changed source.
+func NewLightDraft(name string) *Document {
+	doc := newDocument(name, text.NewEditor(""))
+	doc.lightweight = true
+	doc.Editor.TrackHistory()
+	return doc
+}
+
 func (doc *Document) Lightweight() bool { return doc.lightweight }
 
 func (doc *Document) LargeFile() *largefile.File { return doc.large }

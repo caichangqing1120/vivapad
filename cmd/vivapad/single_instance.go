@@ -130,6 +130,16 @@ func (state *model) postLaunchRequest(req singleinstance.LaunchRequest) bool {
 	return state.postToWindow(func() { state.applyIncomingLaunchRequest(req) })
 }
 
+// Folder-only and no-operand invocations may wait for the window itself.
+func (plan launchPlan) hasFileOperand() bool {
+	for _, target := range plan.targets {
+		if info, err := os.Stat(target.path); err != nil || !info.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
 func (state *model) postLaunchRequestWait(req singleinstance.LaunchRequest) (bool, <-chan struct{}) {
 	if !req.Wait {
 		return state.postLaunchRequest(req), nil
@@ -137,10 +147,15 @@ func (state *model) postLaunchRequestWait(req singleinstance.LaunchRequest) (boo
 	done := make(chan struct{})
 	accepted := state.postToWindow(func() {
 		if state.closingAccepted {
+			close(done)
 			return
 		}
 		targets := state.applyIncomingLaunchRequestTargets(req)
 		plan := parseLaunchPlanInDir(req.Args, req.Cwd)
+		if len(targets) == 0 && (plan.hasFileOperand() || req.HasStdin) {
+			close(done)
+			return
+		}
 		state.registerLaunchWaiter(done, targets, plan.diff)
 	})
 	if !accepted {
@@ -312,6 +327,8 @@ func (state *model) applyIncomingLaunchRequestTargets(req singleinstance.LaunchR
 			if _, err := os.Stat(target.path); errors.Is(err, os.ErrNotExist) {
 				if doc := state.openBoundNewDocument(target.path); doc != nil {
 					targets = append(targets, doc)
+				} else {
+					state.notice = "Cannot open " + target.path
 				}
 				continue
 			}
