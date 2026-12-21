@@ -73,8 +73,6 @@ jobs:
           WARMUP=1
           if [[ "$MODE" == "full" ]]; then ROUNDS=5; fi
           mkdir -p perf-out
-          baseline=tools/perfbench/baseline.json
-          if [[ "$MODE" == "full" ]]; then baseline=tools/perfbench/baseline-full.json; fi
           status=0
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" && -f base/cmd/vivapad/perfbench_test.go ]]; then
             # Pull requests have a same-workflow base checkout, so compare on
