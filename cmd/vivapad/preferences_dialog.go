@@ -260,11 +260,11 @@ func preferencesCategories() []preferencesCategory {
 		{preferencesEditingID, preferencesEditingPage, codeIcon, 0, "Editing", "Tabs, indentation, and brackets", "制表符、缩进和括号", "editing tab width indent spaces tabs auto bracket detect editorconfig rainbow csv 编辑 制表符 缩进 空格 括号 自动检测"},
 		{preferencesViewID, preferencesViewPage, eyeIcon, 0, "View", "Appearance and editor display", "主题和编辑器显示", "view theme light dark monokai font wrap line numbers whitespace eol indent guide zoom header layout compact tabs minimal menu toolbar style token colors keyword string comment number function palette 视图 外观 主题 深色 浅色 字体 换行 行号 空白 行尾 缩进 缩放 顶栏 布局 紧凑标签 极简菜单 汉堡 样式 配色 颜色 关键字 字符串 注释 数字 函数"},
 		{preferencesSymbolsID, preferencesSymbolsPage, hashIcon, 0, "Symbols", "Non-printing characters", "不可打印字符", "symbols non-printing npc control unicode eol identity abbreviation codepoint 符号 不可打印 控制字符 码位 缩写"},
-		{preferencesRedactionID, preferencesRedactionPage, lockIcon, 0, "Privacy", "Local smart redaction (off by default)", "本地智能脱敏（默认关闭）", "redaction redact privacy sensitive secret mask bearer jwt token credential password api key ip email phone local smart 脱敏 隐私 敏感 机密 掩码 令牌 凭据 密码 邮箱 电话 智能"},
-		{preferencesStylesID, preferencesStylesPage, paletteBrushIcon, 0, "Styles", "Token color overrides", "Token 颜色覆写", "style styles colors token overrides keyword string comment number function background foreground palette 样式 配色 颜色 覆写 关键字 字符串 注释 数字 函数 背景 前景"},
+		{preferencesRedactionID, preferencesRedactionPage, lockIcon, 0, "Privacy", "Local smart redaction (off by default)", "本地智能脱敏（默认关闭）", "redaction redact privacy sensitive secret mask bearer jwt token credential password api key ip email phone local smart 脱敏 隐私 敏感 机密 掩码 令牌 凭据 密码 密钥 邮箱 电话 智能"},
+		{preferencesStylesID, preferencesStylesPage, paletteBrushIcon, 0, "Styles", "Token color overrides", "自定义语法高亮颜色", "style styles colors token overrides keyword string comment number function background foreground palette 样式 配色 颜色 覆写 关键字 字符串 注释 数字 函数 背景 前景"},
 		{preferencesPrintID, preferencesPrintPage, printIcon, 1, "Print", "Margins & print fonts", "边距与打印字体", "print wysiwyg invert margin mm line numbers form feed header footer left middle right variable path date time font size bold italic typography 打印 颜色 页边距 行号 换页 页眉 页脚 变量 路径 日期 时间 打印字体 字号 粗体 斜体"},
 		{preferencesShortcutsID, preferencesShortcutsPage, keyboardIcon, 2, "Shortcuts", "Search and customize keybindings", "搜索、录制与自定义全部快捷键", "shortcuts keybindings hotkey keyboard map bind reset 快捷键 按键 绑定 映射 冲突"},
-		{preferencesSyncID, preferencesSyncPage, refreshIcon, 2, "Sync", "Serverless config sync folder", "无服务配置同步目录", "sync config folder directory share pack icloud onedrive git 同步 配置 目录 分享 云盘"},
+		{preferencesSyncID, preferencesSyncPage, refreshIcon, 2, "Sync", "Serverless config sync folder", "通过共享文件夹同步设置", "sync config folder directory share pack icloud onedrive git 同步 配置 目录 分享 云盘"},
 		{preferencesAboutID, preferencesAboutPage, infoIcon, 2, "About & Updates", "VivaPad build and software updates", "VivaPad 构建信息和软件更新", "about version build commit platform update channel beta auto check download install links github issues 关于 版本 平台 构建 更新 渠道 下载 安装 反馈"},
 	}
 }
@@ -297,7 +297,7 @@ func (state *model) paintPreferencesDialog(canvas *gfx.Canvas, size gfx.Size) {
 	canvas.PushLayer(3)
 	viewport := gfx.Rect{Width: size.Width, Height: size.Height}
 	canvas.Fill(viewport, gfx.RGBA(10, 12, 18, 0.36))
-	canvas.HitWithOptions(dialogBackdropID, viewport, "Preferences dialog", gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
+	canvas.HitWithOptions(dialogBackdropID, viewport, state.tr("Preferences dialog", "偏好设置对话框"), gfx.HitOptions{Role: gfx.RoleButton, SkipFocus: true})
 	canvas.PushLayer(4)
 
 	width, height := state.preferencesDialogSize(size)

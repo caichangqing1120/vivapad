@@ -168,3 +168,64 @@ func TestPreferencesP3PagesEditAndPersistRedactionStylesSync(t *testing.T) {
 	}
 	checkPreferencesLayout(t, driver, state.preferencesPage)
 }
+
+func TestPreferencesCategoryTranslations(t *testing.T) {
+	zh, en := &model{chineseUI: true}, &model{}
+	for _, category := range preferencesCategories() {
+		if got := zh.preferenceText(category.title); !containsHan(got) {
+			t.Errorf("missing Chinese preferences title for %q", category.title)
+		}
+		if got := en.preferenceText(category.title); got != category.title {
+			t.Errorf("English preferences title %q changed to %q", category.title, got)
+		}
+	}
+}
+
+func TestPreferencesLocalizedPageHeadings(t *testing.T) {
+	for _, lang := range []string{"zh-CN", "system", "en"} {
+		t.Run(lang, func(t *testing.T) {
+			state, driver := startDriver(t)
+			state.language = lang
+			state.systemLanguages = func() []string { return []string{"zh-Hans-CN"} }
+			state.resolveInterfaceLanguage()
+			state.command("Preferences...")
+			if err := driver.Resize(1280, 800); err != nil {
+				t.Fatal(err)
+			}
+			for _, tc := range []struct {
+				id                                   gfx.ID
+				english, chinese, detailEN, detailZH string
+			}{
+				{preferencesRedactionID, "Privacy", "隐私", "Local smart redaction (off by default)", "本地智能脱敏（默认关闭）"},
+				{preferencesStylesID, "Styles", "样式", "Token color overrides", "自定义语法高亮颜色"},
+				{preferencesSyncID, "Sync", "同步", "Serverless config sync folder", "通过共享文件夹同步设置"},
+			} {
+				clickID(t, driver, tc.id)
+				want, detail := tc.chinese, tc.detailZH
+				if lang == "en" {
+					want, detail = tc.english, tc.detailEN
+				}
+				hit, ok := hitByID(driver, tc.id)
+				if !ok || hit.Label != want || !hit.Selected {
+					t.Errorf("category %s: selected label %q, want %q", tc.english, hit.Label, want)
+				}
+				titles := 0
+				foundDetail := false
+				for _, txt := range driver.Snapshot().Texts {
+					if txt.Layer < 4 {
+						continue
+					}
+					if txt.Value == want {
+						titles++
+					}
+					if txt.Value == detail {
+						foundDetail = true
+					}
+				}
+				if titles < 2 || !foundDetail {
+					t.Errorf("%s: want title %q in sidebar and header, found %d, subtitle %q present=%v", tc.english, want, titles, detail, foundDetail)
+				}
+			}
+		})
+	}
+}

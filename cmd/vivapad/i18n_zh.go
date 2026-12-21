@@ -180,6 +180,7 @@ var preferenceChinese = map[string]string{
 	commandLineHelpCommand: "命令行参数", checkUpdatesCommand: "检查更新…",
 
 	// Preferences & dock panels
+	"Privacy": "隐私", "Styles": "样式", "Sync": "同步",
 	"General": "通用", "Session": "会话", "Editing": "编辑", "Print": "打印", "Header/Footer": "页眉和页脚", "Print Fonts": "打印字体", "Symbols": "符号", "About & Updates": "关于与更新",
 	"Tab width": "制表符宽度", "Indent using": "缩进方式", "Tabs": "制表符", "Spaces": "空格",
 	"Classic Light": "经典浅色", "Modern Dark": "现代深色", "Follow System": "跟随系统",

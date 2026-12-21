@@ -126,8 +126,8 @@ func (state *model) paintRedactionPreferences(canvas *gfx.Canvas, body gfx.Rect,
 		label string
 		value *bool
 	}{
-		{state.tr("Bearer tokens & JWT", "Bearer 令牌与 JWT"), &state.redaction.Rules.BearerJWT},
-		{state.tr("Credential assignments", "凭据赋值"), &state.redaction.Rules.CredentialAssignments},
+		{state.tr("Bearer tokens & JWT", "持有者令牌与 JWT"), &state.redaction.Rules.BearerJWT},
+		{state.tr("Credential assignments", "密码、密钥等凭据"), &state.redaction.Rules.CredentialAssignments},
 		{state.tr("IP addresses", "IP 地址"), &state.redaction.Rules.IP},
 		{state.tr("Email addresses", "邮箱地址"), &state.redaction.Rules.Email},
 		{state.tr("Phone numbers", "电话号码"), &state.redaction.Rules.Phone},
