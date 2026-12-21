@@ -10,6 +10,15 @@ on:
       - '.github/workflows/perf.yml'
       - 'go.mod'
       - 'go.sum'
+  push:
+    branches: [main]
+    paths:
+      - 'cmd/**'
+      - 'internal/**'
+      - 'tools/perfbench/**'
+      - '.github/workflows/perf.yml'
+      - 'go.mod'
+      - 'go.sum'
   workflow_dispatch:
     inputs:
       mode:
@@ -67,11 +76,15 @@ jobs:
           baseline=tools/perfbench/baseline.json
           if [[ "$MODE" == "full" ]]; then baseline=tools/perfbench/baseline-full.json; fi
           status=0
-          if [[ -f base/cmd/vivapad/perfbench_test.go ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" && -f base/cmd/vivapad/perfbench_test.go ]]; then
+            # Pull requests have a same-workflow base checkout, so compare on
+            # the same runner and operating system.
             (cd head && GOWORK=off go run ./tools/perfbench -"$MODE" -ab-base ../base -warmup "$WARMUP" -rounds "$ROUNDS" -base-out ../perf-out/base.json -out ../perf-out/head.json -threshold 0.15 -markdown) | tee perf-out/summary.md || status=$?
           else
-            (cd head && GOWORK=off go run ./tools/perfbench -"$MODE" -warmup "$WARMUP" -rounds "$ROUNDS" -out ../perf-out/head.json)
-            (cd head && GOWORK=off go run ./tools/perfbench -compare "$baseline" -head ../perf-out/head.json -threshold 0.15 -markdown) | tee perf-out/summary.md || status=$?
+            # Pushes and manual runs have no same-runner base checkout. Never
+            # compare Windows or Linux to the repository's macOS baseline.
+            # Run once, save the report and check absolute budgets on this runner.
+            (cd head && GOWORK=off go run ./tools/perfbench -"$MODE" -warmup "$WARMUP" -rounds "$ROUNDS" -out ../perf-out/head.json -budget-only -budget-slack 0.15 -markdown) | tee perf-out/summary.md || status=$?
           fi
           if [[ -s perf-out/summary.md ]]; then
             {
