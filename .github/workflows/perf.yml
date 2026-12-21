@@ -24,13 +24,19 @@ on:
       mode:
         description: 'Benchmark mode (quick or full)'
         required: false
+        type: choice
+        options: [quick, full]
         default: 'quick'
+      base_sha:
+        description: 'Optional full commit SHA to compare against (defaults to the first parent)'
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: perf-${{ github.workflow }}-${{ github.ref }}
+  group: perf-${{ github.workflow }}-${{ github.ref }}-${{ inputs.mode || 'quick' }}
   cancel-in-progress: true
 
 jobs:
@@ -47,14 +53,28 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           path: head
+          fetch-depth: 0
           persist-credentials: false
-      - name: Checkout base
-        if: github.event_name == 'pull_request'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.base_ref }}
-          path: base
-          persist-credentials: false
+      - name: Prepare same-runner baseline
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || inputs.base_sha }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$BASE_SHA" ]]; then
+            BASE_SHA=$(git -C head rev-parse HEAD^)
+          fi
+          [[ "$BASE_SHA" =~ ^[0-9a-fA-F]{40}$ ]] || { echo "Expected a full base commit SHA"; exit 1; }
+          git -C head worktree add --detach ../base "$BASE_SHA"
+          mkdir -p perf-out
+          git -C head rev-parse HEAD > perf-out/head.sha
+          git -C base rev-parse HEAD > perf-out/base.sha
+          if cmp -s perf-out/head.sha perf-out/base.sha; then
+            echo "Base and head must be distinct commits"
+            exit 1
+          fi
+          # Use identical fixtures and measurement code on both revisions.
+          cp head/cmd/vivapad/perfbench_test.go base/cmd/vivapad/perfbench_test.go
       - name: Setup Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
@@ -68,25 +88,19 @@ jobs:
           RUNNER_LABEL: ${{ matrix.os }}
         run: |
           set -euo pipefail
-          MODE="$BENCH_MODE"
-          ROUNDS=3
-          WARMUP=1
-          if [[ "$MODE" == "full" ]]; then ROUNDS=5; fi
-          mkdir -p perf-out
+          case "$BENCH_MODE" in
+            quick) rounds=7 ;;
+            full) rounds=11 ;;
+            *) echo "Unknown benchmark mode"; exit 1 ;;
+          esac
           status=0
-          if [[ "$GITHUB_EVENT_NAME" == "pull_request" && -f base/cmd/vivapad/perfbench_test.go ]]; then
-            # Pull requests have a same-workflow base checkout, so compare on
-            # the same runner and operating system.
-            (cd head && GOWORK=off go run ./tools/perfbench -"$MODE" -ab-base ../base -warmup "$WARMUP" -rounds "$ROUNDS" -base-out ../perf-out/base.json -out ../perf-out/head.json -threshold 0.15 -markdown) | tee perf-out/summary.md || status=$?
-          else
-            # Pushes and manual runs have no same-runner base checkout. Never
-            # compare Windows or Linux to the repository's macOS baseline.
-            # Run once, save the report and check absolute budgets on this runner.
-            (cd head && GOWORK=off go run ./tools/perfbench -"$MODE" -warmup "$WARMUP" -rounds "$ROUNDS" -out ../perf-out/head.json -budget-only -budget-slack 0.15 -markdown) | tee perf-out/summary.md || status=$?
-          fi
+          (cd head && GOWORK=off go run ./tools/perfbench -"$BENCH_MODE" -ab-base ../base \
+            -warmup 1 -rounds "$rounds" -threshold 0.15 -markdown \
+            -base-out ../perf-out/base.json -out ../perf-out/head.json) | tee perf-out/summary.md || status=$?
           if [[ -s perf-out/summary.md ]]; then
             {
               echo "## Performance Gate ($RUNNER_LABEL)"
+              echo "Comparing $(cat perf-out/base.sha) to $(cat perf-out/head.sha)"
               cat perf-out/summary.md
             } >> "$GITHUB_STEP_SUMMARY"
           fi

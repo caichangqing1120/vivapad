@@ -36,8 +36,8 @@ node tools/github/check-public-files.cjs
 ```sh
 # 串行隔离 TMPDIR 运行性能基准（避免与宿主机其他 go test 进程争抢锁）
 GOWORK=off go run ./tools/perfbench -quick -markdown
-GOWORK=off go run ./tools/perfbench -full -rounds 5 -out /tmp/perf-head.json
-GOWORK=off go run ./tools/perfbench -compare tools/perfbench/baseline.json -head /tmp/perf-head.json -threshold 0.15
+# 在同一台机器上交错测量两个检出，确保两边使用相同的 perfbench_test.go
+GOWORK=off go run ./tools/perfbench -full -ab-base ../base -warmup 1 -rounds 11 -threshold 0.15 -markdown
 
 # 生成 ≤10 行中文群公告（稳定版需在 release-notes/<version>.md 包含 >=3 天的 Beta soak 行）
 node tools/github/release-notes.cjs --require-soak v1.2.0

@@ -395,32 +395,23 @@ func TestBundledBaselinesContainEveryRequiredMetric(t *testing.T) {
 	}
 }
 
-func TestFormatBudgetReportUsesCurrentRunnerOnly(t *testing.T) {
-	report := buildReport("full", 3, 1, false, makeFullCollected(nil))
-	report.Platform = "windows/amd64"
-	report.Metrics["cold_start_ms"] = Metric{Unit: "ms", Median: 320, Target: 300}
-	table, failed := formatBudgetReport(report, 0.15)
-	if failed {
-		t.Fatalf("runner slack should absorb a small hosted-runner drift:\n%s", table)
-	}
-	if !strings.Contains(table, "current runner only") || !strings.Contains(table, "windows/amd64") || !strings.Contains(table, "PASS (runner slack)") {
-		t.Fatalf("budget report omitted current-runner context:\n%s", table)
-	}
-}
-
-func TestFormatBudgetReportFailsLargeAbsoluteRegression(t *testing.T) {
-	report := buildReport("quick", 3, 1, false, makeFullCollected(nil))
-	report.Metrics["search_literal_ms"] = Metric{Unit: "ms", Median: 1800, Target: 1500}
-	table, failed := formatBudgetReport(report, 0.15)
-	if !failed || !strings.Contains(table, "FAIL (budget)") {
-		t.Fatalf("large absolute budget breach did not fail:\n%s", table)
-	}
-}
-
-func TestFormatBudgetReportFailsMissingMetric(t *testing.T) {
-	report := Report{Mode: "quick", Platform: "linux/amd64", Metrics: map[string]Metric{}}
-	table, failed := formatBudgetReport(report, 0.15)
-	if !failed || !strings.Contains(table, "FAIL (missing)") {
-		t.Fatalf("missing metric did not fail budget report:\n%s", table)
+func TestComparisonRejectsIncompatibleMeasurements(t *testing.T) {
+	base := buildReport("quick", 3, 1, true, makeFullCollected(nil))
+	for _, tc := range []struct {
+		name   string
+		change func(*Report)
+	}{
+		{"platform", func(r *Report) { r.Platform = "different/arch" }},
+		{"mode", func(r *Report) { r.Mode = "full" }},
+		{"fixture", func(r *Report) { r.FixtureScale = "other fixture" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			head := base
+			tc.change(&head)
+			table, failed := formatComparison(base, head, 0.15)
+			if !failed || !strings.Contains(table, "incompatible") {
+				t.Fatalf("expected incompatible measurements to fail: %s", table)
+			}
+		})
 	}
 }

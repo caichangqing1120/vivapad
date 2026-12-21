@@ -229,8 +229,6 @@ func main() {
 	comparePath := flag.String("compare", "", "Compare current report against baseline JSON")
 	headPath := flag.String("head", "", "Compare two existing JSON files (-compare base.json -head head.json)")
 	threshold := flag.Float64("threshold", 0.15, "Maximum allowed median regression fraction (e.g. 0.15 = 15%)")
-	budgetOnly := flag.Bool("budget-only", false, "Check current-platform Quality Bar budgets without a baseline comparison")
-	budgetSlack := flag.Float64("budget-slack", 0.15, "Allowed runner slack above a Quality Bar budget in budget-only mode")
 	markdown := flag.Bool("markdown", false, "Print Markdown table summary")
 	flag.Parse()
 
@@ -406,10 +404,6 @@ func main() {
 		runCompareAndExit(base, report, *threshold)
 		return
 	}
-	if *budgetOnly {
-		runBudgetAndExit(report, *budgetSlack)
-		return
-	}
 
 	if *markdown {
 		fmt.Print(formatReportTable(report))
@@ -434,56 +428,6 @@ func runCompareAndExit(base, head Report, threshold float64) {
 		}
 		os.Exit(1)
 	}
-}
-
-// runBudgetAndExit checks a report against the absolute Quality Bar on the
-// current runner. It intentionally avoids comparing measurements from a
-// different operating system or machine. budgetSlack absorbs normal hosted
-// runner variance while preserving a hard upper bound for large regressions.
-func runBudgetAndExit(report Report, budgetSlack float64) {
-	table, failed := formatBudgetReport(report, budgetSlack)
-	fmt.Print(table)
-	if failed {
-		os.Exit(1)
-	}
-}
-
-func formatBudgetReport(report Report, budgetSlack float64) (string, bool) {
-	if budgetSlack < 0 {
-		budgetSlack = 0
-	}
-	mode := report.Mode
-	if mode == "" {
-		mode = "quick"
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "### VivaPad Performance Budget (mode: %s · current runner only)\n\n", mode)
-	fmt.Fprintf(&b, "> Runner: %s · allowed budget slack: +%.0f%%\n\n", report.Platform, budgetSlack*100)
-	b.WriteString("| Metric | Median | Budget | Status |\n")
-	b.WriteString("| :--- | ---: | ---: | :--- |\n")
-	failed := false
-	for _, spec := range metricOrder {
-		metric, ok := report.Metrics[spec.key]
-		if !isValidMetric(metric, ok) {
-			failed = true
-			fmt.Fprintf(&b, "| %s | MISSING | %.2f %s | FAIL (missing) |\n", spec.labelForMode(mode), spec.target, spec.unit)
-			continue
-		}
-		target := spec.target
-		if metric.Target > 0 {
-			target = metric.Target
-		}
-		limit := target * (1 + budgetSlack)
-		status := "PASS"
-		if metric.Median > limit {
-			status = "FAIL (budget)"
-			failed = true
-		} else if metric.Median > target {
-			status = "PASS (runner slack)"
-		}
-		fmt.Fprintf(&b, "| %s | %.2f %s | < %.2f %s | %s |\n", spec.labelForMode(mode), metric.Median, metric.Unit, limit, metric.Unit, status)
-	}
-	return b.String(), failed
 }
 
 func testBinaryPath(tmpRoot, name string) string {
@@ -849,6 +793,16 @@ func findMissingMetrics(base, head Report) []string {
 }
 
 func formatComparison(base, head Report, threshold float64) (string, bool) {
+	// Cross-platform data and differently scaled fixtures cannot establish a regression.
+	for _, field := range []struct{ name, left, right string }{
+		{"platform", base.Platform, head.Platform},
+		{"mode", base.Mode, head.Mode},
+		{"fixture scale", base.FixtureScale, head.FixtureScale},
+	} {
+		if field.left != "" && field.right != "" && field.left != field.right {
+			return fmt.Sprintf("Performance comparison failed due to incompatible %s (%q vs %q)\n", field.name, field.left, field.right), true
+		}
+	}
 	regressed := false
 	mode := head.Mode
 	if mode == "" {
@@ -871,9 +825,6 @@ func formatComparison(base, head Report, threshold float64) (string, bool) {
 			sampling = "interleaved A/B"
 		}
 		fmt.Fprintf(&b, "> Sampling: %s, %d measured round(s), %d warmup round(s) discarded\n", sampling, head.Rounds, head.WarmupRounds)
-	}
-	if base.Mode != "" && head.Mode != "" && base.Mode != head.Mode {
-		fmt.Fprintf(&b, "> Warning: mode mismatch between base (%s) and head (%s)\n", base.Mode, head.Mode)
 	}
 	b.WriteString("\n| Metric | Base | Head | Delta | Abs Drift | Target | Status |\n")
 	b.WriteString("| :--- | ---: | ---: | ---: | ---: | ---: | :--- |\n")
