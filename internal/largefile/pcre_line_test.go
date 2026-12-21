@@ -3,10 +3,13 @@ package largefile
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestIsLineScopedPCRE(t *testing.T) {
@@ -68,5 +71,49 @@ func TestSearchLinePCRELookaroundAndBackrefAcrossChunks(t *testing.T) {
 	cancel()
 	if _, err := lf.SearchLinePCRE(cctx, `(?<=user=)\w+`, SearchOptions{Regex: true}, 10); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+// Hold chunk zero until a later worker signals the failure. An internal
+// cancellation must not replace the original read error in the result.
+type failingPCREReader struct {
+	*strings.Reader
+	failed chan struct{}
+	cause  error
+}
+
+func (r *failingPCREReader) ReadAt(p []byte, off int64) (int, error) {
+	if off == 0 {
+		select {
+		case <-r.failed:
+			time.Sleep(10 * time.Millisecond)
+		case <-time.After(3 * time.Second):
+			return 0, errors.New("second worker did not run")
+		}
+	} else if len(p) > 4096 {
+		close(r.failed)
+		return 0, r.cause
+	}
+	return r.Reader.ReadAt(p, off)
+}
+
+func TestPCREParallelScanPreservesFirstFailure(t *testing.T) {
+	if runtime.NumCPU() < 2 {
+		t.Skip("requires two reader workers")
+	}
+	data := strings.Repeat("abc\n", 400000)
+	cause := errors.New("snapshot read failed")
+	reader := &failingPCREReader{strings.NewReader(data), make(chan struct{}), cause}
+	_, err := SearchLinePCREReaderAt(context.Background(), reader, int64(len(data)), "a(?=b)", SearchOptions{Regex: true}, 5)
+	if !errors.Is(err, cause) {
+		t.Fatalf("got %v, want original error %v", err, cause)
+	}
+}
+
+func TestPCRERejectsTruncatedSnapshot(t *testing.T) {
+	const body = "line 1\nline 2\n"
+	got, err := SearchLinePCREReaderAt(context.Background(), strings.NewReader(body), int64(len(body)+1), "line(?= )", SearchOptions{Regex: true}, 10)
+	if !errors.Is(err, io.ErrUnexpectedEOF) || len(got.Matches) != 0 {
+		t.Fatalf("partial snapshot returned %v, %v", got, err)
 	}
 }

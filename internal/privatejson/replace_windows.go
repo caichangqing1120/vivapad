@@ -3,7 +3,7 @@ package privatejson
 import (
 	"errors"
 	"os"
-	"strings"
+	"path/filepath"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -21,48 +21,31 @@ func retrySharingViolation(op func() error) error {
 	}
 }
 
-// Share delete as well as read/write so a reader keeps its snapshot while
-// a second window replaces the name. The caller still validates file identity.
+// Go's directory-relative open shares delete access on Windows, so each
+// reader can finish reading its snapshot after a concurrent replacement.
 func openConfig(path string) (*os.File, error) {
-	full, err := windows.FullPath(path)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
-	}
-	if len(full) >= 248 && !strings.HasPrefix(full, `\\?\`) && !strings.HasPrefix(full, `\\.\`) {
-		if strings.HasPrefix(full, `\\`) {
-			full = `\\?\UNC\` + full[2:]
-		} else {
-			full = `\\?\` + full
-		}
-	}
-	name, err := windows.UTF16PtrFromString(full)
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
-	}
-	var h windows.Handle
-	err = retrySharingViolation(func() error {
-		var openErr error
-		h, openErr = windows.CreateFile(name, windows.GENERIC_READ,
-			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
-			nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
-		return openErr
+	var file *os.File
+	err := retrySharingViolation(func() error {
+		var err error
+		file, err = os.OpenInRoot(filepath.Dir(path), filepath.Base(path))
+		return err
 	})
-	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: path, Err: err}
-	}
-	return os.NewFile(uintptr(h), path), nil
+	return file, err
 }
 
 func Replace(source, target string) error {
-	from, err := windows.UTF16PtrFromString(source)
-	if err != nil {
-		return err
+	// All atomic writes use sibling temporaries. Root.Rename requests POSIX
+	// replacement on Windows and falls back on filesystems without it.
+	dir := filepath.Dir(target)
+	if filepath.Dir(source) == dir {
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			return err
+		}
+		defer root.Close()
+		return retrySharingViolation(func() error {
+			return root.Rename(filepath.Base(source), filepath.Base(target))
+		})
 	}
-	to, err := windows.UTF16PtrFromString(target)
-	if err != nil {
-		return err
-	}
-	return retrySharingViolation(func() error {
-		return windows.MoveFileEx(from, to, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
-	})
+	return retrySharingViolation(func() error { return os.Rename(source, target) })
 }

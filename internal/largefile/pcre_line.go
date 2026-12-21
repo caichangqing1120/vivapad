@@ -163,12 +163,12 @@ func searchLinePCRE(ctx context.Context, reader io.ReaderAt, size int64, query s
 	if !options.MatchCase {
 		flags |= regexp2.IgnoreCase
 	}
-	// Validate compilation before fanning out workers.
-	probe, err := regexp2.Compile(pattern, flags)
+	// Configure the expression once, then share it read-only across workers.
+	re, err := regexp2.Compile(pattern, flags)
 	if err != nil {
 		return SearchResult{}, errors.New("invalid PCRE pattern")
 	}
-	_ = probe
+	re.MatchTimeout = pcrePerLineTimeout
 
 	if size <= 0 {
 		return SearchResult{}, nil
@@ -205,37 +205,35 @@ func searchLinePCRE(ctx context.Context, reader io.ReaderAt, size int64, query s
 		err       error
 	}
 	results := make([]chunkOut, len(chunks))
-	parentCtx := ctx
-	workCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	// The first failing worker cancels its peers. Preserve that cause even
+	// when a peer scans an earlier chunk and observes cancellation first.
+	workCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			re, compErr := regexp2.Compile(pattern, flags)
-			if compErr != nil {
-				return
-			}
-			re.MatchTimeout = pcrePerLineTimeout
 			for ch := range jobs {
 				if workCtx.Err() != nil {
-					results[ch.index] = chunkOut{index: ch.index, err: workCtx.Err()}
 					return
 				}
 				buf := make([]byte, ch.end-ch.start)
 				n, rerr := reader.ReadAt(buf, ch.start)
 				if rerr != nil && !errors.Is(rerr, io.EOF) {
-					results[ch.index] = chunkOut{index: ch.index, err: rerr}
-					cancel()
+					cancel(rerr)
 					return
 				}
-				buf = buf[:n]
+				if n != len(buf) {
+					cancel(io.ErrUnexpectedEOF)
+					return
+				}
 				out := scanPCREChunk(workCtx, re, ch.start, buf, limit, direction)
 				out.index = ch.index
 				if out.err != nil {
-					cancel()
+					cancel(out.err)
+					return
 				}
 				results[ch.index] = out
 			}
@@ -243,16 +241,16 @@ func searchLinePCRE(ctx context.Context, reader io.ReaderAt, size int64, query s
 	}
 	wg.Wait()
 
-	if err := parentCtx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
+		return SearchResult{}, err
+	}
+	if err := context.Cause(workCtx); err != nil {
 		return SearchResult{}, err
 	}
 
 	var final SearchResult
 	baseLine := 1
 	for _, r := range results {
-		if r.err != nil {
-			return SearchResult{}, r.err
-		}
 		for _, m := range r.matches {
 			if len(final.Matches) >= limit {
 				final.Truncated = true
