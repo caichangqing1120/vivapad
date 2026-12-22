@@ -14,9 +14,9 @@ require (
 	github.com/rivo/uniseg v0.4.7
 	github.com/tc-hib/winres v0.3.1
 	github.com/vivaui/viva v0.7.1
-	golang.org/x/image v0.48.0
+	golang.org/x/image v0.49.0
 	golang.org/x/sys v0.51.0
-	golang.org/x/text v0.44.0
+	golang.org/x/text v0.45.0
 )
 
 require (
