@@ -168,11 +168,17 @@ func (state *model) advanceSmoothWheel(canvas *gfx.Canvas, pane int) {
 	}
 	delta, active := state.wheelSmooth[pane].Step(now)
 	if delta != 0 {
-		_ = state.codeEditorForPane(pane).Scroll(gfx.ScrollEvent{DeltaY: delta, Precise: true})
+		_ = state.codeEditorForPane(pane).Scroll(gfx.ScrollEvent{
+			DeltaY:    delta,
+			Precise:   true,
+			Modifiers: state.wheelSmoothModifiers[pane],
+		})
 		state.syncScrollFrom(pane)
 	}
 	if active {
 		canvas.RequestFrame()
+	} else {
+		state.wheelSmoothModifiers[pane] = 0
 	}
 }
 

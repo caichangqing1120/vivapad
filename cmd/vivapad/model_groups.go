@@ -661,6 +661,7 @@ type modelEditorAuxState struct {
 	smoothWheel             bool
 	forceSmoothWheel        bool
 	wheelSmooth             [2]wheelsmooth.Smoother
+	wheelSmoothModifiers    [2]gfx.Modifiers
 	postIt                  postItMode
 	characterVisible        bool
 	characterHTML           bool

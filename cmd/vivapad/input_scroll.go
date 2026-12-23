@@ -372,6 +372,7 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 		linePx := max(float32(16), float32(state.paneFontSize(pane))*1.45)
 		// StepY already returns pixels, including the system's wheel-line setting.
 		if targetPx := event.StepY(linePx); targetPx != 0 {
+			state.wheelSmoothModifiers[pane] = event.Modifiers
 			event.DeltaY = state.wheelSmooth[pane].Push(targetPx)
 			event.Precise = true
 		}
