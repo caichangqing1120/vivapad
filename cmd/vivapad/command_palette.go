@@ -86,6 +86,7 @@ var paletteCommands = [...]struct{ command, english, chinese string }{
 	{checkUpdatesCommand, "Check for Updates", "检查更新"},
 	{"Save", "Save", "保存"},
 	{"New", "New Document", "新建文档"},
+	{quickNotesCommand, "File: Quick Notes", "文件：便签"},
 	{newFromClipboardCommand, "New from Clipboard (Auto-Parse)", "从剪贴板新建并自动解析"},
 	{"Open...", "Open File", "打开文件"},
 	{"Find...", "Find in Document", "在文档中查找"},
@@ -212,6 +213,7 @@ var paletteCommands = [...]struct{ command, english, chinese string }{
 const maxPaletteMRU = 12
 
 type paletteEntry struct {
+	newNote                                 bool
 	command, label, alternate, detail, path string
 	doc                                     *document.Document
 	recentEntry                             *recent.Entry
@@ -261,6 +263,14 @@ func (state *model) openCommandPalette(mode string, returnFocus gfx.ID) {
 		}
 	}
 	state.commandPalette = palette
+	if mode == quickNotesCommand {
+		if err := state.loadQuickNotes(palette); err != nil {
+			state.closeCommandPalette()
+			state.notice = state.tr("Cannot open notes: ", "无法打开便签：") + err.Error()
+		}
+		state.invalidator.Invalidate()
+		return
+	}
 	for _, command := range paletteCommands {
 		if command.command == markdownPreviewOnlyCommand && !state.canShowMarkdownPreview(palette.activeDoc) {
 			continue
@@ -609,6 +619,9 @@ func (palette *commandPalette) refresh(tr func(english, chinese string) string) 
 		unifiedQuick = true
 	}
 	for index, entry := range sourceEntries {
+		if entry.command == notesTrayCommand && rawInput != "" {
+			continue
+		}
 		entry.position = index
 		entry.score = max(paletteMatch(matchNeedle, entry.label), paletteMatch(matchNeedle, entry.alternate))
 		if len(matchNeedle) > 0 && entry.detail != "" {
@@ -702,6 +715,9 @@ func (palette *commandPalette) refresh(tr func(english, chinese string) string) 
 			return first.position - second.position
 		})
 	}
+	if palette.mode == quickNotesCommand {
+		palette.addNewNoteChoice(tr)
+	}
 	palette.selected = 0
 	if selectedPosition >= 0 {
 		for index, entry := range palette.matches {
@@ -770,6 +786,10 @@ func (state *model) executePaletteEntry(entry paletteEntry) gfx.ID {
 	}
 	state.closeCommandPalette()
 	switch {
+	case entry.newNote:
+		state.createQuickNote(entry.label)
+	case entry.command == notesTrayCommand:
+		state.hideNotesToTray()
 	case entry.line != 0 || entry.goToRaw != "":
 		raw := entry.goToRaw
 		if raw == "" {
@@ -858,6 +878,9 @@ func (state *model) paintCommandPalette(canvas *gfx.Canvas, size gfx.Size) {
 		palette.offset = palette.selected - palette.visible + 1
 	}
 	palette.offset = min(palette.offset, max(0, len(palette.matches)-palette.visible))
+	if palette.mode == quickNotesCommand {
+		palette.visible = min(palette.visible, max(1, len(palette.matches)))
+	}
 	height := float32(82+rowHeight*palette.visible) + footerHeight
 	x, y := (size.Width-width)/2, min(float32(96), max(topMinY, (size.Height-height)/3))
 	viewport := gfx.Rect{Width: size.Width, Height: size.Height}
@@ -866,6 +889,10 @@ func (state *model) paintCommandPalette(canvas *gfx.Canvas, size gfx.Size) {
 	if palette.mode == shortcuts.QuickSwitcher {
 		title = state.tr("Command Center", "快速跳转与命令")
 		placeholder = state.tr("Search files or commands, :line:col, @symbol, >cmd…", "搜索文件或命令，或输入 :行:列 / @符号 / >命令…")
+	}
+	if palette.mode == quickNotesCommand {
+		title = state.tr("Quick Notes · Auto-saved locally", "便签 · 自动保存到本机")
+		placeholder = state.tr("Type a name to create a note or find one…", "输入名称新建或查找便签…")
 	}
 	canvas.PushFocusScope(palettePanelID)
 	canvas.TrapFocus(palettePanelID)
@@ -929,6 +956,9 @@ func (state *model) paintCommandPalette(canvas *gfx.Canvas, size gfx.Size) {
 	}
 	if len(palette.matches) == 0 {
 		message := state.tr("No matches", "没有匹配项")
+		if palette.mode == quickNotesCommand {
+			message = state.tr("Use a valid note name without path separators", "请输入有效的便签名称，不能包含路径分隔符")
+		}
 		if palette.index != nil {
 			message = state.tr("Scanning workspace…", "正在扫描工作区…")
 		}
@@ -939,6 +969,10 @@ func (state *model) paintCommandPalette(canvas *gfx.Canvas, size gfx.Size) {
 		canvas.Fill(gfx.Rect{X: x + 12, Y: footer.Y, Width: width - 24, Height: 1}, colors.chromeLine)
 		hint := state.tr("↑↓ Navigate  ·  ↵ Run  ·  Esc Close", "↑↓ 选择  ·  ↵ 执行  ·  Esc 关闭")
 		countText := fmt.Sprintf(state.tr("%d items", "%d 项"), len(palette.matches))
+		if palette.mode == quickNotesCommand {
+			hint = state.tr("Type a name to create or find a note  ·  ↵ Open", "输入名称新建或查找便签  ·  ↵ 打开")
+			countText = state.tr("Esc Close", "Esc 关闭")
+		}
 		countWidth := canvas.TextWidth(countText, state.interfaceSize(11)) + 4
 		smallLabel(canvas, hint, gfx.Rect{X: x + 14, Y: footer.Y + 1, Width: max(0, width-28-countWidth-8), Height: footerHeight - 1}, colors.muted, state.interfaceSize(11))
 		smallLabel(canvas, countText, gfx.Rect{X: x + width - 14 - countWidth, Y: footer.Y + 1, Width: countWidth, Height: footerHeight - 1}, colors.muted, state.interfaceSize(11))

@@ -185,7 +185,7 @@ func menuCommandIcon(command string) (gfx.Icon, bool) {
 		return refreshIcon, true
 	case localHistoryCommand, closedDraftsCommand, timeSliceCommand:
 		return historyIcon, true
-	case "Rename...":
+	case "Rename...", quickNotesCommand:
 		return fileIcon, true
 	case "Open Folder as Workspace...", "Open Containing Folder", "Folder as Workspace", projectPanelCommand:
 		return folderIcon, true

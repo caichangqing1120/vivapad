@@ -11,6 +11,18 @@ const winAppSideBySideMinWidth float32 = 860
 
 var settingsOrder = [...]int{0, 14, 15, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16}
 
+// Keep existing command IDs stable while placing Quick Notes beside Open.
+func fileVisualIndex(pos int) int {
+	notes := slices.Index(menuCommands[menuIndexFile], quickNotesCommand)
+	if pos == 2 && notes >= 0 {
+		return notes
+	}
+	if pos > 2 && pos <= notes {
+		return pos - 1
+	}
+	return pos
+}
+
 func settingsVisualIndex(pos int) int {
 	if pos >= 0 && pos < len(settingsOrder) {
 		return settingsOrder[pos]
@@ -140,7 +152,9 @@ func (state *model) menuFocusableEntries(menu int) []menuFocusEntry {
 	entries := make([]menuFocusEntry, 0, count)
 	for pos := 0; pos < count; pos++ {
 		idx := pos
-		if menu == menuIndexSettings {
+		if menu == menuIndexFile {
+			idx = fileVisualIndex(pos)
+		} else if menu == menuIndexSettings {
 			idx = settingsVisualIndex(pos)
 		}
 		if idx < 0 || idx >= len(cmds) {

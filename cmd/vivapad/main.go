@@ -119,6 +119,7 @@ func main() {
 			}
 			state.closeWindow = func() { config.OnCloseRequest(window.Close) }
 			state.bindWindowModeControls(window)
+			state.noteWindow, state.noteIcon = window, config.Icon
 			state.postBrowserResult = func(fn func()) {
 				if !state.postToWindow(fn) {
 					log.Print("could not queue browser result")

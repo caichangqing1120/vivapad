@@ -456,9 +456,13 @@ func (state *model) ensureWorkbench() *workbench.Registry {
 	return reg
 }
 
-// activateScratchpadFromHotkey brings the window forward and focuses an existing
-// empty scratch tab or opens a fresh one when the global hotkey fires.
+// Resume the active quick note, otherwise reuse an empty scratch tab or open one.
 func (state *model) activateScratchpadFromHotkey() {
+	if state.isQuickNote(state.space.Current()) {
+		state.requestEditorCommandFocus()
+		state.invalidator.Invalidate()
+		return
+	}
 	for i, doc := range state.space.Documents {
 		if doc.Path == "" && doc.LargeFile() == nil && doc.Editor.RuneCount() == 0 {
 			state.space.Select(i)

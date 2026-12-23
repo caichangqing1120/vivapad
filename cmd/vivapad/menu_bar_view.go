@@ -1290,7 +1290,7 @@ func (state *model) paintOpenMenu(canvas *gfx.Canvas, size gfx.Size) {
 	for row := 0; row < visible; row++ {
 		index := row
 		if state.menuOpen == 0 {
-			index += state.fileMenuOffset
+			index = fileVisualIndex(row + state.fileMenuOffset)
 		} else if state.menuOpen == 1 {
 			index += state.editMenuOffset
 		} else if state.menuOpen == 2 {

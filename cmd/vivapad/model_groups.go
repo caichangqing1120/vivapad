@@ -663,6 +663,10 @@ type modelEditorAuxState struct {
 	wheelSmooth             [2]wheelsmooth.Smoother
 	wheelSmoothModifiers    [2]gfx.Modifiers
 	postIt                  postItMode
+	notesDir                string
+	noteWindow              *app.Window
+	noteIcon                app.WindowIcon
+	noteTray                *app.StatusItem
 	characterVisible        bool
 	characterHTML           bool
 	characterOffset         int

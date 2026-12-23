@@ -108,6 +108,7 @@ func (state *model) continueBatchClose() {
 			state.batchClosed++
 			continue
 		}
+		state.flushQuickNote(target.doc)
 		if target.doc.Dirty() {
 			if state.autoArchiveDraftClose(index) {
 				state.batchClosed++
