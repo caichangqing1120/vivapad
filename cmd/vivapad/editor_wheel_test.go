@@ -102,3 +102,122 @@ func TestEditorWheelPreservesPixelDistance(t *testing.T) {
 		}
 	}
 }
+
+func TestEditorShiftWheelSmoothScrollPreservesHorizontalDirection(t *testing.T) {
+	state := newModel()
+	state.preferencesPath = filepath.Join(t.TempDir(), "preferences.json")
+	state.forceSmoothWheel = true
+	doc := state.space.Current()
+	doc.Editor.Insert(strings.Repeat(strings.Repeat("long horizontal content ", 20)+"\n", 200))
+	doc.Editor.MoveTo(0, false)
+
+	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	state.clock = func() time.Time {
+		now = now.Add(16 * time.Millisecond)
+		return now
+	}
+	session, err := headless.Open(newConfig(state), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	driver := session.Driver()
+	if err := driver.Resize(1000, 700); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+
+	ed := state.codeEditorForPane(0)
+	ed.SetScrollX(0)
+	ed.SetScrollY(300)
+	beforeX, beforeY := ed.ScrollX(), ed.ScrollY()
+	res := newConfig(state).OnScroll(gfx.ScrollEvent{
+		Target:    editorID,
+		DeltaY:    120,
+		Modifiers: gfx.ModifierShift,
+	})
+	if !res.Handled || !res.Repaint || !state.wheelSmooth[0].Active() {
+		t.Fatalf("expected shifted discrete wheel to arm smoother: res=%+v active=%v", res, state.wheelSmooth[0].Active())
+	}
+	if ed.ScrollY() != beforeY || ed.ScrollX() <= beforeX {
+		t.Fatalf("initial shifted wheel moved x=%v y=%v, want x>%v and y=%v", ed.ScrollX(), ed.ScrollY(), beforeX, beforeY)
+	}
+
+	for frame := 0; state.wheelSmooth[0].Active() && frame < 60; frame++ {
+		state.invalidator.Invalidate()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if state.wheelSmooth[0].Active() {
+		t.Fatal("smooth shifted wheel did not settle")
+	}
+	if ed.ScrollY() != beforeY {
+		t.Fatalf("smooth shifted wheel moved vertically from %v to %v", beforeY, ed.ScrollY())
+	}
+	if got := ed.ScrollX() - beforeX; math.Abs(float64(got-120)) > 0.1 {
+		t.Fatalf("smooth shifted wheel moved horizontally %v pixels, want 120", got)
+	}
+}
+
+func TestEditorSmoothWheelDoesNotRedirectPendingMomentumAcrossModifiers(t *testing.T) {
+	state := newModel()
+	state.preferencesPath = filepath.Join(t.TempDir(), "preferences.json")
+	state.forceSmoothWheel = true
+	doc := state.space.Current()
+	doc.Editor.Insert(strings.Repeat(strings.Repeat("long horizontal content ", 20)+"\n", 200))
+	doc.Editor.MoveTo(0, false)
+
+	now := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	state.clock = func() time.Time {
+		now = now.Add(16 * time.Millisecond)
+		return now
+	}
+	session, err := headless.Open(newConfig(state), nil, headless.Options{Scale: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	driver := session.Driver()
+	if err := driver.Resize(1000, 700); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+
+	ed := state.codeEditorForPane(0)
+	ed.SetScrollX(0)
+	ed.SetScrollY(300)
+	beforeX, beforeY := ed.ScrollX(), ed.ScrollY()
+	plain := newConfig(state).OnScroll(gfx.ScrollEvent{Target: editorID, DeltaY: 120})
+	if !plain.Handled || !state.wheelSmooth[0].Active() {
+		t.Fatalf("expected plain wheel to arm smoother: res=%+v active=%v", plain, state.wheelSmooth[0].Active())
+	}
+	afterPlainY := ed.ScrollY()
+	shifted := newConfig(state).OnScroll(gfx.ScrollEvent{Target: editorID, DeltaY: 120, Modifiers: gfx.ModifierShift})
+	if !shifted.Handled || !shifted.Repaint || !state.wheelSmooth[0].Active() {
+		t.Fatalf("expected shifted wheel to replace smoother: res=%+v active=%v", shifted, state.wheelSmooth[0].Active())
+	}
+	if ed.ScrollY() != afterPlainY || ed.ScrollX() <= beforeX {
+		t.Fatalf("shifted wheel redirected pending momentum: x=%v y=%v, want x>%v y=%v", ed.ScrollX(), ed.ScrollY(), beforeX, afterPlainY)
+	}
+
+	for frame := 0; state.wheelSmooth[0].Active() && frame < 60; frame++ {
+		state.invalidator.Invalidate()
+		if err := driver.Pump(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if state.wheelSmooth[0].Active() {
+		t.Fatal("mixed-modifier smooth wheel did not settle")
+	}
+	if ed.ScrollY() != afterPlainY || math.Abs(float64(ed.ScrollX()-beforeX-120)) > 0.1 {
+		t.Fatalf("mixed-modifier wheel settled on wrong axes: x=%v y=%v, want x=%v y=%v", ed.ScrollX(), ed.ScrollY(), beforeX+120, afterPlainY)
+	}
+	if afterPlainY == beforeY {
+		t.Fatal("plain wheel did not move vertically before modifier change")
+	}
+}
