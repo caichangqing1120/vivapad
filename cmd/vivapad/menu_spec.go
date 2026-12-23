@@ -167,6 +167,9 @@ func defaultMenuCommands(goos string) [16][]string {
 		fileCmds = append(fileCmds[:exitIdx], append([]string{administratorWindowCommand}, fileCmds[exitIdx:]...)...)
 	}
 
+	// Append so existing IDs stay stable. fileVisualIndex places it beside Open.
+	fileCmds = append(fileCmds, quickNotesCommand)
+
 	// Edit menu is trimmed of Selection/Multi-Select/Column duplicates; pasteSpecialCommand
 	// sits at index 15 so indices 16..21 and trailing characterPanelCommand stay stable.
 	editCmds := []string{
@@ -505,6 +508,7 @@ func (state *model) buildUnifiedMenuSpec(target menuTarget) menuBarSpec {
 	fileItems := []menuSpecItem{
 		prefItem("New"),
 		prefItem("Open..."),
+		prefItem(quickNotesCommand),
 		prefItem("Open Folder as Workspace..."),
 		sub(recentFilesCommand, state.preferenceText(recentFilesCommand), recentItems),
 		sep(),

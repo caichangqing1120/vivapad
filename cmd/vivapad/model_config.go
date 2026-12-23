@@ -60,6 +60,7 @@ func newConfig(state *model) app.Config {
 		state.leaveLargeDocument(state.paneDocument(state.activePane))
 		state.endPaintFrame(canvas)
 	}
+	config.OnShow = state.removeNoteTray
 	config.OnActivate = func() {
 		state.gitStatus.invalidate()
 		state.refreshHexView()
@@ -182,6 +183,7 @@ func (state *model) handleWake() {
 }
 
 func (state *model) handleClosed() {
+	state.removeNoteTray()
 	state.fireAllLaunchWaiters()
 	if state.launchServer != nil {
 		_ = state.launchServer.Close()

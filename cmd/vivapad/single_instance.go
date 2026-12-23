@@ -307,6 +307,7 @@ func (state *model) applyIncomingLaunchRequestTargets(req singleinstance.LaunchR
 	if state.closingAccepted {
 		return nil
 	}
+	state.showNotesWindow()
 	if state.handleIncomingStreamRequest(req) {
 		return nil
 	}

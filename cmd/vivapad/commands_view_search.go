@@ -253,7 +253,7 @@ func (state *model) handleViewAndSearchCommand(doc *document.Document, command s
 	case "Replace in Files...":
 		state.openFilesDialog()
 		state.filesReplaceMode = true
-	case shortcuts.CommandPalette, shortcuts.QuickSwitcher:
+	case shortcuts.CommandPalette, shortcuts.QuickSwitcher, quickNotesCommand:
 		state.openCommandPalette(command, state.commandEditorFocusID())
 	case "Go to Line...":
 		state.closeIncrementalSearch()

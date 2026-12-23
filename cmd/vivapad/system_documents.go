@@ -4,6 +4,7 @@ func (state *model) queueSystemDocument(path string) {
 	if path == "" || state.closingAccepted {
 		return
 	}
+	state.showNotesWindow()
 	state.pendingSystemDocuments = append(state.pendingSystemDocuments, path)
 	state.invalidator.Invalidate()
 }

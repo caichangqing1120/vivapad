@@ -36,6 +36,7 @@ func newStartupModelLayout(paths []string, layout sharepack.Paths, sessionPath s
 	state := newModel()
 	state.storage = layout
 	state.sessionPath = sessionPath
+	state.resolveNotesDir()
 	state.overlaySessionRequired = true
 	defer state.initCrashGuard()
 	defer state.scanLargeRecovery()

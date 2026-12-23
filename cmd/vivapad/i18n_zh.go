@@ -130,6 +130,7 @@ var preferenceChinese = map[string]string{
 	"Fold Current Level": "折叠当前层级", "Unfold Current Level": "展开当前层级",
 	"Fold Level": "按层级折叠", "Unfold Level": "按层级展开", "Document Map": "文档缩略图",
 	logTimelineCommand: "日志时间轴", copyMarkdownSnippetCommand: "复制为 Markdown 代码片段",
+	quickNotesCommand:       "便签…",
 	newFromClipboardCommand: "从剪贴板新建并自动解析",
 	"Function List":         "函数列表", "Document List": "文档列表",
 	outlinePanelCommand: "结构大纲面板", structureOutlineCommand: "结构大纲", smartRedactCommand: "一键脱敏", copyRedactedCommand: "复制脱敏文本", archiveExplorerCommand: "归档包浏览器", markdownPreviewCommand: "Markdown 实时预览",

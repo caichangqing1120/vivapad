@@ -74,13 +74,17 @@ func (state *model) tryAutoSaveDocument(doc *document.Document) bool {
 	return true
 }
 
-func (state *model) autoSaveOnDeactivate() {
-	if state.autoSave.normalizedMode() != "onFocusChange" {
-		return
+func (state *model) flushQuickNote(doc *document.Document) {
+	if state.isQuickNote(doc) && doc.Dirty() {
+		state.tryAutoSaveDocument(doc)
 	}
+}
+
+func (state *model) autoSaveOnDeactivate() {
+	all := state.autoSave.normalizedMode() == "onFocusChange"
 	savedAny := false
 	for _, doc := range state.space.Documents {
-		if state.tryAutoSaveDocument(doc) {
+		if (all || state.isQuickNote(doc)) && state.tryAutoSaveDocument(doc) {
 			savedAny = true
 		}
 	}
@@ -90,11 +94,12 @@ func (state *model) autoSaveOnDeactivate() {
 }
 
 func (state *model) tickAutoSave() {
-	if state.autoSave.normalizedMode() != "afterDelay" {
+	all := state.autoSave.normalizedMode() == "afterDelay"
+	if !all && state.notesDir == "" {
 		return
 	}
 	now := time.Now()
-	delay := state.autoSave.delayDuration()
+	defaultDelay := state.autoSave.delayDuration()
 	if state.autoSave.revisions == nil {
 		state.autoSave.revisions = make(map[*document.Document]uint64)
 		state.autoSave.lastEditAt = make(map[*document.Document]time.Time)
@@ -106,10 +111,15 @@ func (state *model) tickAutoSave() {
 		}
 	}
 	for _, doc := range state.space.Documents {
-		if !state.autoSaveEligible(doc) {
+		note := state.isQuickNote(doc)
+		if (!all && !note) || !state.autoSaveEligible(doc) {
 			delete(state.autoSave.revisions, doc)
 			delete(state.autoSave.lastEditAt, doc)
 			continue
+		}
+		delay := defaultDelay
+		if note {
+			delay = 500 * time.Millisecond
 		}
 		rev := uint64(0)
 		if doc.Editor != nil {

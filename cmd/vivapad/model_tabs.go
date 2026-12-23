@@ -21,6 +21,7 @@ func (state *model) closeTab(index int) {
 	if state.space.IsSoleBlankUntitled() && !state.isPinned(closed) {
 		return
 	}
+	state.flushQuickNote(closed)
 	forceClose := state.isLiveStreamDoc(closed) && state.isReadOnly(closed)
 	if err := state.space.Close(index, forceClose); errors.Is(err, workspace.ErrDirty) {
 		if !state.autoArchiveDraftClose(index) {
@@ -307,7 +308,11 @@ func (state *model) clearCloseSnapshot() {
 
 func (state *model) continueWindowClose(allow func()) {
 	for index, doc := range state.space.Documents {
-		if doc.Dirty() && !state.updates.approved[doc] && !state.willStoreInSession(doc) {
+		if state.updates.approved[doc] {
+			continue
+		}
+		state.flushQuickNote(doc)
+		if doc.Dirty() && (state.isQuickNote(doc) || !state.willStoreInSession(doc)) {
 			state.pendingClose, state.allowClose = index, allow
 			state.invalidator.Invalidate()
 			return
