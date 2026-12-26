@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -13,8 +14,9 @@ func TestGB18030ExplicitOpenEditAndRoundTrip(t *testing.T) {
 	if err := os.WriteFile(path, original, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(path); err == nil {
-		t.Fatal("implicit UTF-8 open guessed a legacy encoding")
+	implicit, err := Open(path)
+	if err != nil || implicit.Editor.String() != "中文\n" || implicit.Encoding() != GB18030 || implicit.Dirty() {
+		t.Fatalf("implicit open: doc=%+v err=%v", implicit, err)
 	}
 	doc, err := OpenWithEncoding(path, GB18030)
 	if err != nil || doc.Editor.String() != "中文\n" || doc.EncodingLabel() != "GB18030" || doc.Dirty() {
@@ -34,6 +36,28 @@ func TestGB18030ExplicitOpenEditAndRoundTrip(t *testing.T) {
 	want := append(append([]byte{}, original...), 0xb1, 0xbe)
 	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("edited round trip = %x, %v; want %x", got, err, want)
+	}
+}
+
+func TestImplicitGB18030JSONOpenPreservesOriginalBytes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "loginsettings.json")
+	value := "{\"LoginParam\":{\"用户名\":\"测试\",\"PwdMaxLifeTime\":\"90\"}}\r\n"
+	original, err := encodeText(value, GB18030)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := Open(path)
+	if err != nil || doc.Encoding() != GB18030 || doc.Editor.String() != strings.ReplaceAll(value, "\r\n", "\n") || doc.Dirty() {
+		t.Fatalf("implicit JSON open = %+v, %v", doc, err)
+	}
+	if err := doc.Save(""); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, original) {
+		t.Fatalf("implicit JSON round trip = %x, %v; want %x", got, err, original)
 	}
 }
 

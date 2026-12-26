@@ -64,7 +64,7 @@ func TestOpenSavePreservesCRLFAndBOM(t *testing.T) {
 
 func TestOpenRejectsBinaryAndInvalidUTF8(t *testing.T) {
 	for name, data := range map[string][]byte{
-		"binary": {'a', 0, 'b'}, "invalid": {0xff},
+		"binary": {'a', 0, 'b'}, "invalid": {0xff}, "control": {0x01, 0x81, 0x40},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), name)
