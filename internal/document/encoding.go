@@ -170,12 +170,39 @@ func decodeText(data []byte) (string, Encoding, error) {
 }
 
 func DetectTextEncoding(data []byte) (string, Encoding, error) {
-	value, format, err := decodeText(data)
+	return detectTextEncoding(data, false)
+}
+
+func detectTextEncoding(data []byte, nfo bool) (string, Encoding, error) {
+	value, format, err := decodeTextWithNFOFallback(data, nfo)
 	if err == nil || bytes.HasPrefix(data, []byte{0xef, 0xbb, 0xbf}) ||
 		bytes.HasPrefix(data, []byte{0xff, 0xfe}) || bytes.HasPrefix(data, []byte{0xfe, 0xff}) {
 		return value, format, err
 	}
-	return decodeLegacy(data, GB18030)
+	if bytes.IndexByte(data, 0) >= 0 {
+		return "", 0, err
+	}
+	value, format, err = decodeLegacy(data, GB18030)
+	if err != nil {
+		return "", 0, err
+	}
+	if containsBinaryControl(value) {
+		return "", 0, errors.New("not a text file")
+	}
+	return value, format, nil
+}
+
+func containsBinaryControl(value string) bool {
+	for _, character := range value {
+		switch character {
+		case '\t', '\n', '\r', '\f':
+			continue
+		}
+		if character < 0x20 || character == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func EncodeText(value string, format Encoding) ([]byte, error) {

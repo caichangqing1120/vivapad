@@ -199,8 +199,8 @@ func TestFindLegacyFileWithExplicitEncoding(t *testing.T) {
 	root := t.TempDir()
 	writeTestFile(t, filepath.Join(root, "chinese.txt"), []byte{0xd6, 0xd0, 0xce, 0xc4, ' ', 0xd6, 0xd0})
 	plain, err := Find(context.Background(), root, "中", document.SearchOptions{}, Options{Pattern: "*.txt"})
-	if err != nil || len(plain.Matches) != 0 || plain.FilesSkipped != 1 {
-		t.Fatalf("default strict scan = %+v, %v", plain, err)
+	if err != nil || len(plain.Matches) != 2 || plain.FilesSkipped != 0 || plain.Matches[0].Encoding != document.GB18030 {
+		t.Fatalf("default encoding detection = %+v, %v", plain, err)
 	}
 	result, err := Find(context.Background(), root, "中", document.SearchOptions{}, Options{Pattern: "*.txt", Encoding: document.GB18030})
 	if err != nil || len(result.Matches) != 2 || result.FilesSkipped != 0 || result.Matches[1].Column != 4 || result.Matches[0].Encoding != document.GB18030 {
