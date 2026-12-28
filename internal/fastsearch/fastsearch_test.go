@@ -420,3 +420,34 @@ func TestStabilityLiteralWorkerReusesReadBuffer(t *testing.T) {
 		t.Fatalf("short literal read %d bytes at once", r.maxRead)
 	}
 }
+
+func TestLiteralPageCountsAcrossChunksWithoutKeepingEarlierHits(t *testing.T) {
+	for _, tc := range []struct {
+		value, query string
+		skip         int
+		exact        bool
+	}{
+		{strings.Repeat("a", int(literalChunkBytes)+19), "aaa", int(literalChunkBytes)/3 + 1, true},
+		{strings.Repeat("猫K\n", 180000), "k\n猫", 160000, false},
+		{strings.Repeat("a\r\n", 360000), "a", 350000, true},
+	} {
+		page, total, err := LiteralPage(t.Context(), strings.NewReader(tc.value), int64(len(tc.value)), tc.query, tc.exact, false, tc.skip, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch tc.query {
+		case "aaa":
+			if total != len(tc.value)/3 || len(page) != 2 || page[0].Offset != int64(tc.skip*3) || page[1].Column != (tc.skip+1)*3+1 {
+				t.Fatalf("overlap total %d page %+v", total, page)
+			}
+		case "a":
+			if total != 360000 || len(page) != 2 || page[0].Line != tc.skip+1 || page[1].Column != 1 {
+				t.Fatalf("CRLF total %d page %+v", total, page)
+			}
+		default:
+			if total != 179999 || len(page) != 2 || page[0].Line != tc.skip+1 || page[1].Column != 2 {
+				t.Fatalf("folded total %d page %+v", total, page)
+			}
+		}
+	}
+}

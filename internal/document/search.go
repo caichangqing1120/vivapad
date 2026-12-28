@@ -524,6 +524,26 @@ func (doc *Document) MatchesWithLimitContext(ctx context.Context, query string, 
 // MatchesInTextWithLimit searches one text snapshot so callers can build previews
 // and byte offsets from the same value.
 func MatchesInTextWithLimit(ctx context.Context, value, query string, options SearchOptions, limit int) ([]text.Span, bool, error) {
+	return matchesInText(ctx, value, query, options, limit, nil)
+}
+
+// MatchesInTextPage counts all matches but only keeps the requested window.
+// Skipped hits still participate in non-overlap and word-boundary decisions.
+func MatchesInTextPage(ctx context.Context, value, query string, options SearchOptions, skip, limit int) ([]text.Span, int, error) {
+	total := 0
+	keep := func() bool {
+		index := total
+		total++
+		return index >= skip && index-skip < limit
+	}
+	spans, _, err := matchesInText(ctx, value, query, options, limit, keep)
+	if err != nil {
+		return nil, 0, err
+	}
+	return spans, total, nil
+}
+
+func matchesInText(ctx context.Context, value, query string, options SearchOptions, limit int, keep func() bool) ([]text.Span, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, false, searchError(err)
 	}
@@ -550,6 +570,9 @@ func MatchesInTextWithLimit(ctx context.Context, value, query string, options Se
 			}
 			if options.WholeWord && !searchWholeWord(value, match.Start, match.End) {
 				return literalReject
+			}
+			if keep != nil && !keep() {
+				return literalAccept
 			}
 			if len(spans) == limit {
 				return literalStop
@@ -587,7 +610,7 @@ func MatchesInTextWithLimit(ctx context.Context, value, query string, options Se
 			if start == end {
 				return false
 			}
-			return !options.WholeWord || searchWholeWord(value, start, end)
+			return (!options.WholeWord || searchWholeWord(value, start, end)) && (keep == nil || keep())
 		})
 		if err != nil {
 			return nil, false, searchError(err)
@@ -602,7 +625,7 @@ func MatchesInTextWithLimit(ctx context.Context, value, query string, options Se
 	}
 	var resumed *regexp.Regexp
 	if options.Regex {
-		if !options.WholeWord && regexAlwaysConsumes(expression.Regexp) {
+		if keep == nil && !options.WholeWord && regexAlwaysConsumes(expression.Regexp) {
 			matches := expression.FindAllStringIndex(value, limit+1)
 			if err := ctx.Err(); err != nil {
 				return nil, false, searchError(err)
@@ -628,6 +651,15 @@ func MatchesInTextWithLimit(ctx context.Context, value, query string, options Se
 				if canceled := ctx.Err(); canceled != nil {
 					return nil, false, searchError(canceled)
 				}
+				if keep != nil {
+					page := spans[:0]
+					for _, span := range spans {
+						if keep() {
+							page = append(page, span)
+						}
+					}
+					return page, false, nil
+				}
 				return spans[:min(len(spans), limit)], len(spans) > limit, nil
 			}
 		}
@@ -646,6 +678,9 @@ func MatchesInTextWithLimit(ctx context.Context, value, query string, options Se
 		}
 		if options.WholeWord && !searchWholeWord(value, start, end) {
 			return literalReject, nil
+		}
+		if keep != nil && !keep() {
+			return literalAccept, nil
 		}
 		if len(spans) == limit {
 			return literalStop, nil

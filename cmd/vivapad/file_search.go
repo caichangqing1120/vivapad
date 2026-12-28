@@ -70,6 +70,10 @@ func (state *model) resultRowID(index int) gfx.ID {
 }
 
 func (state *model) replaceFileResults(result searchfiles.Result) {
+	if state.openResults != nil {
+		state.resultGroupByFile = false
+		state.openResults = nil
+	}
 	// Give the new snapshot fresh IDs so it cannot consume a held press.
 	state.resultRowIDs = state.resultRowIDs[:0]
 	for range result.Matches {
@@ -92,6 +96,9 @@ func (state *model) discardFileResults() {
 }
 
 func (state *model) dismissFileResults(focused gfx.ID) gfx.ID {
+	if state.openResults != nil {
+		state.cancelOpenSearch()
+	}
 	state.discardFileResults()
 	if focused == resultsCloseID || focused == resultsPaneID || focused == resultsFilterID ||
 		focused.Scope() == resultScope || focused.Scope() == resultsGroupHeaderScope {
@@ -385,6 +392,22 @@ func (state *model) navigateFileResult(previous bool) bool {
 		return false
 	}
 	pos := slices.Index(indices, state.resultSelected)
+	if page := state.openResults; page != nil && page.total > openPageSize && (state.resultFilter == nil || strings.TrimSpace(state.resultFilter.String()) == "") {
+		if previous && pos <= 0 {
+			offset := page.offset - openPageSize
+			if offset < 0 {
+				offset = (page.total - 1) / openPageSize * openPageSize
+			}
+			return state.changeOpenPage(offset, -1)
+		}
+		if !previous && pos == len(indices)-1 {
+			offset := page.offset + openPageSize
+			if offset >= page.total {
+				offset = 0
+			}
+			return state.changeOpenPage(offset, 1)
+		}
+	}
 	if previous {
 		if pos <= 0 {
 			pos = len(indices) - 1

@@ -121,3 +121,19 @@ func TestFindStreamsLargeDiskFileLineScopedPCREAndSkipsMultilinePCRE(t *testing.
 		t.Fatalf("expected skipped=true and 0 matches for multiline PCRE, got skipped=%t matches=%+v", multiSkipped, multiMatches)
 	}
 }
+
+func TestFindSourcePageCountsFilteredMatchesAndPreservesPositions(t *testing.T) {
+	src := document.SearchSource{Text: strings.Repeat("猫 cat cats cat\n", 2500)}
+	for _, query := range []string{"cat", "c[a]t", "cat(?= |\\n)"} {
+		opts := document.SearchOptions{WholeWord: true, Regex: query != "cat"}
+		for _, skip := range []int{0, 4096, 5000} {
+			hits, total, err := FindSourcePage(t.Context(), src, query, opts, skip, 2)
+			if err != nil || total != 5000 || len(hits) != min(2, 5000-skip) {
+				t.Fatalf("%q skip=%d count=%d rows=%d err=%v", query, skip, total, len(hits), err)
+			}
+			if skip < 5000 && (hits[0].Line != skip/2+1 || hits[1].Column != 12 || hits[0].Text != "cat") {
+				t.Fatalf("wrong offsets for %q skip=%d", query, skip)
+			}
+		}
+	}
+}

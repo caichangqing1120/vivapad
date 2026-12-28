@@ -600,6 +600,8 @@ func (state *model) buildUnifiedMenuSpec(target menuTarget) menuBarSpec {
 	// Search menu
 	searchItems := []menuSpecItem{
 		prefItem("Find..."),
+		prefItem("Find All in Current Document"),
+		prefItem("Find All in Open Documents"),
 		prefItem("Replace..."),
 		prefItem("Find in Files..."),
 		prefItem("Replace in Files..."),

@@ -65,6 +65,34 @@ type rawMatch struct {
 // If onMatch is non-nil, hits are delivered in ascending byte-offset order with exact
 // 1-based global line and column numbers after accumulating preceding chunk line counts.
 func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string, opts Options, onMatch func(Match)) (Result, error) {
+	return searchReaderAt(ctx, r, size, query, opts, onMatch, nil)
+}
+
+// LiteralPage counts dense matches in file order. Only build previews for
+// the requested page, while carrying non-overlap across chunk boundaries.
+func LiteralPage(ctx context.Context, r io.ReaderAt, size int64, query string, matchCase, wholeWord bool, skip, limit int) ([]Match, int, error) {
+	page := literalWindow{skip: skip, limit: limit}
+	opts := Options{MatchCase: matchCase, WholeWord: wholeWord, MaxMatches: limit + 1}
+	res, err := searchReaderAt(ctx, r, size, query, opts, nil, &page)
+	return res.Matches, page.total, err
+}
+
+type literalWindow struct {
+	skip, limit, total int
+	consumed           int64
+}
+
+func (p *literalWindow) keep(end int64) bool {
+	if p == nil {
+		return true
+	}
+	p.consumed = end
+	i := p.total
+	p.total++
+	return i >= p.skip && i-p.skip < p.limit
+}
+
+func searchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string, opts Options, onMatch func(Match), page *literalWindow) (Result, error) {
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
@@ -174,6 +202,9 @@ func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string
 		pos = end
 	}
 	workers = min(workers, len(chunks))
+	if page != nil {
+		workers = 0
+	}
 
 	type chunkOut struct {
 		newlines  int
@@ -238,9 +269,9 @@ func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string
 		}
 		atEOF := ch.start+int64(len(buf)) >= size
 		if !opts.MatchCase && (!asciiOnly || !isASCII(buf)) {
-			return scanFoldLiteralChunk(buf, logicalLen, startPos, ch.start, atEOF, foldRe, opts.WholeWord, prevRune, hasPrev, nextRune, hasNext, limit)
+			return scanFoldLiteralChunk(buf, logicalLen, startPos, ch.start, atEOF, foldRe, opts.WholeWord, prevRune, hasPrev, nextRune, hasNext, limit, page)
 		} else {
-			return scanLiteralChunk(buf, logicalLen, startPos, ch.start, atEOF, literalRaw, literalFold, opts.MatchCase, opts.WholeWord, prevRune, hasPrev, nextRune, hasNext, limit)
+			return scanLiteralChunk(buf, logicalLen, startPos, ch.start, atEOF, literalRaw, literalFold, opts.MatchCase, opts.WholeWord, prevRune, hasPrev, nextRune, hasNext, limit, page)
 		}
 	}
 
@@ -348,10 +379,29 @@ func SearchReaderAt(ctx context.Context, r io.ReaderAt, size int64, query string
 			break
 		}
 		ch := chunks[i]
+		if page != nil {
+			if err := ctx.Err(); err != nil {
+				return Result{}, err
+			}
+			buf, n, err := readChunk(ch, overlapScratch)
+			if err != nil {
+				return Result{}, err
+			}
+			if int64(n) != ch.end-ch.start {
+				return Result{}, io.ErrUnexpectedEOF
+			}
+			overlapScratch = buf
+			o.newlines = bytes.Count(buf[:n], []byte{'\n'})
+			o.lastNLOff = -1
+			if nl := bytes.LastIndexByte(buf[:n], '\n'); nl >= 0 {
+				o.lastNLOff = ch.start + int64(nl)
+			}
+			o.matches, _ = literalMatches(ch, buf, n, int(max(0, page.consumed-ch.start)))
+		}
 		// A hit starting in the preceding chunk may consume the start of this
 		// one. Re-run only a colliding chunk from the first unconsumed byte:
 		// dropping the overlap alone misses the shifted next hit in "aaaaa".
-		if !opts.Regex && len(res.Matches) > 0 && len(o.matches) > 0 {
+		if page == nil && !opts.Regex && len(res.Matches) > 0 && len(o.matches) > 0 {
 			previousEnd := res.Matches[len(res.Matches)-1].End
 			if o.matches[0].match.Offset < previousEnd {
 				if err := ctx.Err(); err != nil {
@@ -543,7 +593,7 @@ func buildLiteralRawMatch(buf []byte, baseOffset int64, atEOF bool, lineStart, s
 	}
 }
 
-func scanLiteralChunk(buf []byte, logicalLen, pos int, baseOffset int64, atEOF bool, raw, fold []byte, matchCase, wholeWord bool, prevRune rune, hasPrev bool, nextRune rune, hasNext bool, limit int) ([]rawMatch, bool) {
+func scanLiteralChunk(buf []byte, logicalLen, pos int, baseOffset int64, atEOF bool, raw, fold []byte, matchCase, wholeWord bool, prevRune rune, hasPrev bool, nextRune rune, hasNext bool, limit int, page *literalWindow) ([]rawMatch, bool) {
 	haystack := buf
 	needle := raw
 	if !matchCase {
@@ -579,6 +629,10 @@ func scanLiteralChunk(buf []byte, logicalLen, pos int, baseOffset int64, atEOF b
 			truncated = true
 			break
 		}
+		if !page.keep(baseOffset + int64(endInBuf)) {
+			pos = endInBuf
+			continue
+		}
 		if nls := bytes.Count(buf[lastLinePos:absInBuf], []byte{'\n'}); nls > 0 {
 			relLine += nls
 			lineStart = bytes.LastIndexByte(buf[:absInBuf], '\n') + 1
@@ -594,7 +648,7 @@ func scanLiteralChunk(buf []byte, logicalLen, pos int, baseOffset int64, atEOF b
 	return hits, truncated
 }
 
-func scanFoldLiteralChunk(buf []byte, logicalLen, pos int, baseOffset int64, atEOF bool, foldRe *regexp.Regexp, wholeWord bool, prevRune rune, hasPrev bool, nextRune rune, hasNext bool, limit int) ([]rawMatch, bool) {
+func scanFoldLiteralChunk(buf []byte, logicalLen, pos int, baseOffset int64, atEOF bool, foldRe *regexp.Regexp, wholeWord bool, prevRune rune, hasPrev bool, nextRune rune, hasNext bool, limit int, page *literalWindow) ([]rawMatch, bool) {
 	var hits []rawMatch
 	relLine := 1
 	lastPos := 0
@@ -624,6 +678,10 @@ func scanFoldLiteralChunk(buf []byte, logicalLen, pos int, baseOffset int64, atE
 		if len(hits) >= limit {
 			truncated = true
 			break
+		}
+		if !page.keep(baseOffset + int64(e)) {
+			pos = e
+			continue
 		}
 		if nls := bytes.Count(buf[lastPos:s], []byte{'\n'}); nls > 0 {
 			relLine += nls

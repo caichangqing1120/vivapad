@@ -156,6 +156,29 @@ func findInScan(query string, options SearchOptions, boundary int64, backward bo
 	return
 }
 
+// RegexPage uses the streaming scanner when a bounded parallel search overflows.
+// The caller supplies the same revision-checked reader for files and overlays.
+func RegexPage(ctx context.Context, reader io.ReaderAt, size int64, query string, options SearchOptions, skip, limit int) ([]Match, int, error) {
+	var matches []Match
+	total := 0
+	visit := func(m Match) {
+		if m.Offset == m.End {
+			return
+		}
+		if total >= skip && len(matches) < limit {
+			matches = append(matches, m)
+		}
+		total++
+	}
+	var err error
+	if regexengine.RequiresPCRE(query) {
+		_, err = searchLinePCRE(ctx, reader, size, query, options, MaxMatches, nil, visit)
+	} else {
+		err = scanMatchesWithGroupsSource(ctx.Err, fastsearch.LineReader(reader, size), size, query, options, true, func(m Match, _ []int, _ int64) bool { visit(m); return true })
+	}
+	return matches, total, err
+}
+
 func (file *File) scanMatches(ctx context.Context, query string, options SearchOptions, visit func(Match) bool) error {
 	return file.scanMatchesWithGroups(ctx, query, options, true, func(hit Match, _ []int, _ int64) bool {
 		if hit.Offset == hit.End {

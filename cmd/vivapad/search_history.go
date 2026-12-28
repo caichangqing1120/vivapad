@@ -345,6 +345,9 @@ func (state *model) paintResultsExportButton(canvas *gfx.Canvas, width, y float3
 	surface := state.settingsColors()
 	palette := state.palette()
 	label := state.tr("Export to Tab", "导出到新标签")
+	if state.openResults != nil && state.openResults.total > openPageSize {
+		label = state.tr("Export Page", "导出本页")
+	}
 	btnW := max(76, canvas.TextWidthWeight(label, 11, gfx.WeightMedium)+18)
 	btnRect := gfx.Rect{X: max(10, width-34-btnW), Y: y + 4, Width: btnW, Height: 21}
 	bg := surface.btnBg

@@ -179,6 +179,40 @@ func FindLargeSource(ctx context.Context, path string, encoding document.Encodin
 	}, nil
 }
 
+// FindLargePage keeps the fast parallel path for sparse files, falling back
+// to an ordered scan only when a source itself exceeds its match budget.
+func FindLargePage(ctx context.Context, reader io.ReaderAt, path string, enc document.Encoding, file *largefile.File, overlay *largefile.ObservedOverlay, size int64, rev uint64, query string, search document.SearchOptions, skip, limit int) ([]Match, int, error) {
+	pcre := search.Regex && regexengine.RequiresPCRE(query)
+	if pcre && !largefile.IsLineScopedPCRE(query) {
+		return nil, 0, regexengine.ErrRE2OnlySearch
+	}
+	if skip == 0 && limit > 0 && !pcre {
+		part, err := FindLargeSource(ctx, path, enc, file, overlay, size, rev, query, search, limit)
+		if err != nil {
+			return nil, 0, err
+		}
+		if !part.Truncated {
+			return part.Matches, len(part.Matches), nil
+		}
+	}
+	var hits []largefile.Match
+	var total int
+	var err error
+	if search.Regex {
+		hits, total, err = largefile.RegexPage(ctx, reader, size, query, largefile.SearchOptions(search), skip, limit)
+	} else {
+		var page []fastsearch.Match
+		page, total, err = fastsearch.LiteralPage(ctx, reader, size, query, search.MatchCase, search.WholeWord, skip, limit)
+		for _, m := range page {
+			hits = append(hits, largefile.Match{Line: m.Line, Column: m.Column, Offset: m.Offset, End: m.End, Preview: m.Preview})
+		}
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	return convertLargeSearchResult(path, enc, largefile.SearchResult{Matches: hits}, size, rev, overlay != nil).Matches, total, nil
+}
+
 func convertLargeSearchResult(path string, enc document.Encoding, lres largefile.SearchResult, size int64, rev uint64, overlayMode bool) Result {
 	matches := make([]Match, len(lres.Matches))
 	for i, m := range lres.Matches {
