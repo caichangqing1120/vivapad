@@ -70,7 +70,8 @@ func (state *model) resultRowID(index int) gfx.ID {
 }
 
 func (state *model) replaceFileResults(result searchfiles.Result) {
-	// Give the new snapshot fresh IDs so it cannot consume a held press.
+	// A held scrollbar drag or row press belongs to the old snapshot.
+	state.resultBarDragging = false
 	state.resultRowIDs = state.resultRowIDs[:0]
 	for range result.Matches {
 		state.resultRowIDs = append(state.resultRowIDs, resultScope.At(state.resultNextRowID))
