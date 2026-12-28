@@ -66,7 +66,7 @@ func (state *model) paintSearch(canvas *gfx.Canvas, width, y float32) {
 		} else {
 			allW, openW = 82, 104
 			if width < 700 {
-				allW, openW = 66, 86
+				allW, openW = 58, 80
 			}
 		}
 		repW, repAllW, repOpenW = 28, 28, 28

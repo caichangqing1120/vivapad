@@ -261,7 +261,7 @@ func (state *model) releaseDocument(doc *document.Document) {
 				query := state.resultQuery
 				state.discardFileResults()
 				if len(sources) > 0 && query == state.query.String() && page.options == state.searchOptions {
-					state.startOpenSearch(&openSearchJob{query: query, options: page.options, sources: sources})
+					state.startOpenSearch(&openSearchJob{query: query, options: page.options, sources: sources, page: page})
 				}
 				state.fireLaunchWaitersForDoc(doc)
 				return

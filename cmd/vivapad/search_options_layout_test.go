@@ -3,6 +3,7 @@ package main
 import (
 	"testing"
 
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/headless"
 )
 
@@ -39,4 +40,32 @@ func TestSearchRegexOptionContainsItsLinuxWidth(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCompactFindBarFitsLinuxRegexWithBothScopes(t *testing.T) {
+	state := newModel()
+	state.command("Replace...")
+	state.searchOptions.Regex = true
+	const pattern = `\b\d{1,3}(?:\.\d{1,3}){3}\b`
+	state.query.Insert(pattern)
+	session, driver := openHeadlessState(t, state, 640, 400)
+	clickID(t, driver, replacementID)
+	for _, id := range []gfx.ID{findAllCurrentID, findAllOpenID} {
+		if _, ok := hitByID(driver, id); !ok {
+			t.Fatalf("missing search scope %v", id)
+		}
+	}
+	snapshot := session.Snapshot()
+	snapshot.TextWidths = append([]float32(nil), snapshot.TextWidths...)
+	for i, label := range snapshot.Texts {
+		if label.Value == pattern {
+			// Ubuntu measures the IPv4 expression at 165.88 logical pixels.
+			snapshot.TextWidths[i] = max(snapshot.TextWidths[i], 166)
+			if problems := headless.CheckLayout(snapshot); len(problems) != 0 {
+				t.Fatalf("compact query clipped: %+v", problems)
+			}
+			return
+		}
+	}
+	t.Fatal("missing IPv4 expression")
 }

@@ -168,7 +168,7 @@ func TestOpenSearchLargePages(t *testing.T) {
 	if err := os.WriteFile(path, []byte(strings.Repeat("猫 hello\n", count)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, pattern := range []string{"hello", "he[l]+o", "hello(?=$)"} {
+	for _, pattern := range []string{"hello", "he[l]+o", "hello(?=$)", "^猫 hello$"} {
 		t.Run(pattern, func(t *testing.T) {
 			doc, err := document.OpenLarge(path)
 			if err != nil {
@@ -192,6 +192,9 @@ func TestOpenSearchLargePages(t *testing.T) {
 			if state.openResults == nil || state.openResults.total != count || len(state.fileResults.Matches) != openPageSize {
 				t.Fatalf("first page: %s", state.notice)
 			}
+			if pattern == "^猫 hello$" && state.fileResults.Matches[0].Line != 1 {
+				t.Fatal("line anchors missed the first line")
+			}
 			state.changeOpenPage(2*openPageSize, 0)
 			waitOpenSearch(t, state)
 			rows := state.fileResults.Matches
@@ -199,7 +202,11 @@ func TestOpenSearchLargePages(t *testing.T) {
 			if doc.OverlayEditing() {
 				shift = 1
 			}
-			if len(rows) != count-2*openPageSize || rows[0].Line != 2*openPageSize+1+shift || rows[len(rows)-1].Line != count+shift || rows[0].Column != 3 || !rows[0].LargeMatch || rows[0].LargeOverlay != doc.OverlayEditing() {
+			column := 3
+			if pattern == "^猫 hello$" {
+				column = 1
+			}
+			if len(rows) != count-2*openPageSize || rows[0].Line != 2*openPageSize+1+shift || rows[len(rows)-1].Line != count+shift || rows[0].Column != column || !rows[0].LargeMatch || rows[0].LargeOverlay != doc.OverlayEditing() {
 				t.Fatalf("last page: %s, len=%d", state.notice, len(rows))
 			}
 		})
@@ -225,6 +232,7 @@ func TestOpenSearchCloseAcrossPages(t *testing.T) {
 	state, driver := startDriver(t)
 	first := state.space.Current()
 	first.Editor.Insert(strings.Repeat("hit\n", openPageSize))
+	state.space.NewDocument().Editor.Insert("unrelated")
 	last := state.space.NewDocument()
 	last.Editor.Insert("hit")
 	state.showInActivePane(last)
@@ -238,6 +246,9 @@ func TestOpenSearchCloseAcrossPages(t *testing.T) {
 	clickID(t, driver, discardID)
 	if !state.resultsOpen || state.openResults == nil || state.openResults.total != 1 || state.openResults.offset != 0 || len(state.resultDocuments) != 1 || state.resultDocuments[0] != last {
 		t.Fatal("closing a full page left stale matches or an empty last page")
+	}
+	if state.fileResults.FilesSearched != 3 {
+		t.Fatalf("original search covered three files, got %d after paging", state.fileResults.FilesSearched)
 	}
 	clickID(t, driver, state.resultRowID(0))
 	if state.space.Current() != last {

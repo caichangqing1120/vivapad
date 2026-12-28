@@ -186,6 +186,12 @@ func FindLargePage(ctx context.Context, reader io.ReaderAt, path string, enc doc
 	if pcre && !largefile.IsLineScopedPCRE(query) {
 		return nil, 0, regexengine.ErrRE2OnlySearch
 	}
+	// The parallel scanner enables line anchors by default. Preserve those
+	// semantics in the serial overflow and small edited-overlay paths too.
+	// Explicit file anchors and inline (?-m) still take precedence.
+	if search.Regex && !pcre {
+		query = "(?m)" + query
+	}
 	if skip == 0 && limit > 0 && !pcre {
 		part, err := FindLargeSource(ctx, path, enc, file, overlay, size, rev, query, search, limit)
 		if err != nil {

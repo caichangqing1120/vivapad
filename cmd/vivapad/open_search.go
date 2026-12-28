@@ -21,10 +21,11 @@ type openSearchSource struct {
 const openPageSize = 4096
 
 type openSearchSummary struct {
-	total, offset int
-	counts        map[*document.Document]int
-	sources       []openSearchSource
-	options       document.SearchOptions
+	total, offset     int
+	searched, skipped int
+	counts            map[*document.Document]int
+	sources           []openSearchSource
+	options           document.SearchOptions
 }
 
 type openSearchJob struct {
@@ -152,6 +153,13 @@ func runOpenSearch(ctx context.Context, job *openSearchJob) openSearchReply {
 			reply.sources = append(reply.sources, s.doc)
 		}
 	}
+	// Refreshing a page only visits sources with hits. Keep the original
+	// scan statistics, including documents with no hits and skipped files.
+	if job.page != nil {
+		reply.result.FilesSearched = job.page.searched
+		reply.result.FilesSkipped = job.page.skipped
+	}
+	page.searched, page.skipped = reply.result.FilesSearched, reply.result.FilesSkipped
 	return reply
 }
 
@@ -180,10 +188,8 @@ func (state *model) consumeOpenSearch() {
 			return
 		}
 		group := true
-		if job.page != nil {
+		if job.page != nil && state.openResults != nil {
 			group = state.resultGroupByFile
-			reply.result.FilesSearched = state.fileResults.FilesSearched
-			reply.result.FilesSkipped = state.fileResults.FilesSkipped
 		}
 		state.replaceFileResults(reply.result)
 		state.openResults = &reply.summary

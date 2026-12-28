@@ -137,3 +137,29 @@ func TestFindSourcePageCountsFilteredMatchesAndPreservesPositions(t *testing.T) 
 		}
 	}
 }
+
+func TestFindLargePageAnchorParity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "anchors.log")
+	const body = "hit\r\nhit\r\nhit"
+	writeTestFile(t, path, []byte(body))
+	doc, err := document.OpenLarge(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer doc.Close()
+	for _, pattern := range []string{"^hit$", "hit$", "^hit", "(?-m)^hit", `\Ahit`, `hit\z`} {
+		opts := document.SearchOptions{Regex: true}
+		file := doc.LargeFile()
+		p := file.Progress()
+		all, err := FindLargeSource(t.Context(), path, doc.Encoding(), file, nil, p.Size, p.Revision, pattern, opts, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for skip := 0; skip <= len(all.Matches); skip++ {
+			page, total, err := FindLargePage(t.Context(), file, path, doc.Encoding(), file, nil, p.Size, p.Revision, pattern, opts, skip, 1)
+			if err != nil || total != len(all.Matches) || len(page) != min(1, total-skip) || (len(page) > 0 && page[0].LargeOffset != all.Matches[skip].LargeOffset) {
+				t.Fatalf("pattern=%q skip=%d total=%d want=%d page=%v err=%v", pattern, skip, total, len(all.Matches), page, err)
+			}
+		}
+	}
+}
