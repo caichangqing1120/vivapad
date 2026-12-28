@@ -339,10 +339,9 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 	}
-	if event.Target == resultsPaneID || event.Target.Scope() == resultScope || event.Target.Scope() == resultsGroupHeaderScope {
+	if event.Target == resultsPaneID || event.Target == resultsScrollbarID || event.Target.Scope() == resultScope || event.Target.Scope() == resultsGroupHeaderScope {
 		before := state.resultOffset
-		visible := max(1, int((state.activeResultPaneHeight(event.Viewport.Height)-30)/22))
-		res := scrollBoundedOffset(&state.resultOffset, state.resultDisplayRowCount(), visible, 1, 22, event)
+		res := scrollBoundedOffset(&state.resultOffset, state.resultDisplayRowCount(), max(1, state.resultVisible), 1, resultRowHeight, event)
 		if state.resultOffset != before {
 			state.resultScrolled = true
 		}
