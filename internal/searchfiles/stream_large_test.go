@@ -121,3 +121,45 @@ func TestFindStreamsLargeDiskFileLineScopedPCREAndSkipsMultilinePCRE(t *testing.
 		t.Fatalf("expected skipped=true and 0 matches for multiline PCRE, got skipped=%t matches=%+v", multiSkipped, multiMatches)
 	}
 }
+
+func TestFindSourcePageCountsFilteredMatchesAndPreservesPositions(t *testing.T) {
+	src := document.SearchSource{Text: strings.Repeat("猫 cat cats cat\n", 2500)}
+	for _, query := range []string{"cat", "c[a]t", "cat(?= |\\n)"} {
+		opts := document.SearchOptions{WholeWord: true, Regex: query != "cat"}
+		for _, skip := range []int{0, 4096, 5000} {
+			hits, total, err := FindSourcePage(t.Context(), src, query, opts, skip, 2)
+			if err != nil || total != 5000 || len(hits) != min(2, 5000-skip) {
+				t.Fatalf("%q skip=%d count=%d rows=%d err=%v", query, skip, total, len(hits), err)
+			}
+			if skip < 5000 && (hits[0].Line != skip/2+1 || hits[1].Column != 12 || hits[0].Text != "cat") {
+				t.Fatalf("wrong offsets for %q skip=%d", query, skip)
+			}
+		}
+	}
+}
+
+func TestFindLargePageAnchorParity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "anchors.log")
+	const body = "hit\r\nhit\r\nhit"
+	writeTestFile(t, path, []byte(body))
+	doc, err := document.OpenLarge(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer doc.Close()
+	for _, pattern := range []string{"^hit$", "hit$", "^hit", "(?-m)^hit", `\Ahit`, `hit\z`} {
+		opts := document.SearchOptions{Regex: true}
+		file := doc.LargeFile()
+		p := file.Progress()
+		all, err := FindLargeSource(t.Context(), path, doc.Encoding(), file, nil, p.Size, p.Revision, pattern, opts, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for skip := 0; skip <= len(all.Matches); skip++ {
+			page, total, err := FindLargePage(t.Context(), file, path, doc.Encoding(), file, nil, p.Size, p.Revision, pattern, opts, skip, 1)
+			if err != nil || total != len(all.Matches) || len(page) != min(1, total-skip) || (len(page) > 0 && page[0].LargeOffset != all.Matches[skip].LargeOffset) {
+				t.Fatalf("pattern=%q skip=%d total=%d want=%d page=%v err=%v", pattern, skip, total, len(all.Matches), page, err)
+			}
+		}
+	}
+}

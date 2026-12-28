@@ -14,6 +14,8 @@ import (
 )
 
 var (
+	resultsPrevPageID       = tree.ID(page, "results-prev-page")
+	resultsNextPageID       = tree.ID(page, "results-next-page")
 	resultsScrollbarID      = tree.ID(page, "results-scrollbar")
 	resultsFilterID         = tree.ID(page, "results-filter-input")
 	resultsGroupToggleID    = tree.ID(page, "results-group-toggle")
@@ -64,9 +66,9 @@ func (state *model) resultMatchGroupKey(index int, match searchfiles.Match) (key
 		doc := state.resultDocuments[index]
 		name := state.localizedUntitledName(doc)
 		if doc.Path != "" {
-			return doc.Path, name
+			return doc.Path, doc.Path
 		}
-		return "doc:" + doc.Name, name
+		return fmt.Sprintf("doc:%p", doc), name
 	}
 	return match.Path, filepath.Base(match.Path)
 }
@@ -112,7 +114,19 @@ func (state *model) buildResultDisplayRows() []resultDisplayRow {
 	}
 	var groups []fileGroup
 	groupPos := make(map[string]int)
+	var previous *document.Document
+	previousPos := 0
 	for _, mIdx := range indices {
+		// Open search emits contiguous hits per document. Resolve its label once.
+		if state.resultOpenDocuments && mIdx < len(state.resultDocuments) {
+			doc := state.resultDocuments[mIdx]
+			if doc != nil && doc == previous {
+				last := &groups[previousPos]
+				last.matches = append(last.matches, mIdx)
+				continue
+			}
+			previous = doc
+		}
 		k, lbl := state.resultMatchGroupKey(mIdx, state.fileResults.Matches[mIdx])
 		pos, exists := groupPos[k]
 		if !exists {
@@ -120,17 +134,22 @@ func (state *model) buildResultDisplayRows() []resultDisplayRow {
 			groupPos[k] = pos
 			groups = append(groups, fileGroup{key: k, label: lbl})
 		}
+		previousPos = pos
 		groups[pos].matches = append(groups[pos].matches, mIdx)
 	}
 	rows := make([]resultDisplayRow, 0, len(groups)+len(indices))
 	for gIdx, g := range groups {
 		collapsed := state.resultCollapsedGroups != nil && state.resultCollapsedGroups[g.key]
+		count := len(g.matches)
+		if page := state.openResults; page != nil && page.total > openPageSize && (state.resultFilter == nil || strings.TrimSpace(state.resultFilter.String()) == "") {
+			count = page.counts[state.resultDocuments[g.matches[0]]]
+		}
 		rows = append(rows, resultDisplayRow{
 			isHeader:   true,
 			groupIdx:   gIdx,
 			groupKey:   g.key,
 			groupLabel: g.label,
-			groupCount: len(g.matches),
+			groupCount: count,
 			collapsed:  collapsed,
 		})
 		if !collapsed {
@@ -206,7 +225,7 @@ func (state *model) copyFilteredResultPaths() {
 }
 
 func (state *model) paintResultsToolbarExtras(canvas *gfx.Canvas, width, y, exportReserved float32) float32 {
-	if len(state.fileResults.Matches) == 0 || width < 780 {
+	if len(state.fileResults.Matches) == 0 {
 		return exportReserved
 	}
 	surface := state.settingsColors()
@@ -218,34 +237,71 @@ func (state *model) paintResultsToolbarExtras(canvas *gfx.Canvas, width, y, expo
 		r := gfx.Rect{X: rightX - w, Y: y + 4, Width: w, Height: 21}
 		rightX = r.X - 6
 		bg, fg, border := surface.btnBg, palette.text, surface.btnBorder
-		if active {
+		disabled := false
+		if page := state.openResults; page != nil {
+			switch id {
+			case resultsPrevPageID:
+				disabled = page.offset == 0 || state.openSearch != nil
+			case resultsNextPageID:
+				disabled = page.offset+openPageSize >= page.total || state.openSearch != nil
+			}
+		}
+		if disabled {
+			fg = palette.muted
+		} else if active {
 			bg, fg, border = surface.accentSoft, surface.accent, surface.accentBorder
 		} else if canvas.Hovered() == id {
 			bg = surface.btnHoverBg
 		}
 		canvas.RoundedBorder(r, 5, 1, border, bg)
 		canvas.LabelCenter(label, r, gfx.TextStyle{Size: 10.5, Weight: gfx.WeightMedium, Color: fg})
-		return r, hitButton(canvas, id, r, label)
+		return r, !disabled && hitButton(canvas, id, r, label)
 	}
 
-	if _, clicked := drawPill(resultsCopyPathsID, state.tr("Paths", "复制路径"), false); clicked {
-		state.copyFilteredResultPaths()
+	paged := state.openResults != nil && state.openResults.total > openPageSize
+	if paged {
+		page := state.openResults
+		number, pages := page.offset/openPageSize+1, (page.total-1)/openPageSize+1
+		if _, clicked := drawPill(resultsNextPageID, state.tr("Next ›", "下一页"), false); clicked {
+			state.changeOpenPage(page.offset+openPageSize, 0)
+		}
+		label := fmt.Sprintf("%d / %d", number, pages)
+		w := canvas.TextWidth(label, 11) + 10
+		canvas.LabelCenter(label, gfx.Rect{X: rightX - w, Y: y + 4, Width: w, Height: 21}, gfx.TextStyle{Size: 11, Color: palette.text})
+		rightX -= w + 6
+		if _, clicked := drawPill(resultsPrevPageID, state.tr("‹ Prev", "上一页"), false); clicked {
+			state.changeOpenPage(page.offset-openPageSize, 0)
+		}
 	}
-	if _, clicked := drawPill(resultsCopyLinesID, state.tr("Copy Lines", "复制命中行"), false); clicked {
-		state.copyFilteredResultLines()
+	if width >= 780 && (!paged || width >= 980) {
+		paths, lines := state.tr("Paths", "复制路径"), state.tr("Copy Lines", "复制命中行")
+		if paged {
+			paths, lines = state.tr("Page Paths", "复制本页路径"), state.tr("Page Lines", "复制本页命中行")
+		}
+		if _, clicked := drawPill(resultsCopyPathsID, paths, false); clicked {
+			state.copyFilteredResultPaths()
+		}
+		if _, clicked := drawPill(resultsCopyLinesID, lines, false); clicked {
+			state.copyFilteredResultLines()
+		}
 	}
-	if _, clicked := drawPill(resultsGroupToggleID, state.tr("Group", "按文件分组"), state.resultGroupByFile); clicked {
-		state.resultGroupByFile = !state.resultGroupByFile
-		state.resultOffset = 0
-		state.invalidator.Invalidate()
+	if width >= 780 || (state.openResults != nil && width >= 540 && !paged) {
+		if _, clicked := drawPill(resultsGroupToggleID, state.tr("Group", "按文件分组"), state.resultGroupByFile); clicked {
+			state.resultGroupByFile = !state.resultGroupByFile
+			state.resultOffset = 0
+			state.invalidator.Invalidate()
+		}
 	}
-
-	if width >= 920 {
+	if width >= 920 && (!paged || width >= 1160) {
 		filterEd := state.ensureResultsFilter()
 		curFilter := filterEd.String()
 		if curFilter != state.resultLastFilter {
 			state.resultLastFilter = curFilter
 			state.resultOffset = 0
+		}
+		placeholder := state.tr("Filter results...", "筛选结果...")
+		if paged {
+			placeholder = state.tr("Filter this page...", "筛选本页...")
 		}
 		filterW := float32(138)
 		filterRect := gfx.Rect{X: rightX - filterW, Y: y + 4, Width: filterW, Height: 21}
@@ -256,7 +312,7 @@ func (state *model) paintResultsToolbarExtras(canvas *gfx.Canvas, width, y, expo
 		components.PaintInput(canvas, theme, filterRect, components.InputSnapshot{
 			ID:              resultsFilterID,
 			Label:           state.tr("Filter results", "筛选结果"),
-			Placeholder:     state.tr("Filter results...", "筛选结果..."),
+			Placeholder:     placeholder,
 			Value:           curFilter,
 			PlatformEditing: canvas.Focused() == resultsFilterID,
 		})
@@ -318,6 +374,12 @@ func (state *model) paintFileResults(canvas *gfx.Canvas, width, y, height float3
 	if state.resultDocument != nil {
 		docName := state.localizedUntitledName(state.resultDocument)
 		heading = fmt.Sprintf(state.tr("Find result: %s  (%s in %s)", "查找结果：%s（%s，%s）"), query, count, docName)
+	} else if page := state.openResults; page != nil {
+		stats := fmt.Sprintf(state.tr("%d matches in %d of %d files", "%d 条匹配，命中 %d 个文件，已搜索 %d 个"), page.total, len(page.counts), state.fileResults.FilesSearched)
+		if state.fileResults.FilesSkipped > 0 {
+			stats += fmt.Sprintf(state.tr(", %d large files skipped", "，跳过 %d 个大文件"), state.fileResults.FilesSkipped)
+		}
+		heading = stats + "  ·  " + state.resultQuery
 	} else if state.resultOpenDocuments {
 		heading = fmt.Sprintf(state.tr("Find result: %s  (%s in open documents)", "查找结果：%s（%s，已打开文档）"), query, count)
 		if state.fileResults.FilesSkipped != 0 {
@@ -348,6 +410,15 @@ func (state *model) paintFileResults(canvas *gfx.Canvas, width, y, height float3
 	if state.resultGroupByFile || (state.resultFilter != nil && strings.TrimSpace(state.resultFilter.String()) != "") {
 		displayRows = state.buildResultDisplayRows()
 		total = len(displayRows)
+		if visible < state.resultVisible && state.resultSelected >= 0 {
+			end := min(len(displayRows), state.resultOffset+state.resultVisible)
+			for i := state.resultOffset + visible; i < end; i++ {
+				if !displayRows[i].isHeader && displayRows[i].matchIdx == state.resultSelected {
+					state.resultOffset = i - visible + 1
+					break
+				}
+			}
+		}
 	} else if visible < state.resultVisible && state.resultSelected >= state.resultOffset+visible &&
 		state.resultSelected < state.resultOffset+state.resultVisible {
 		state.resultOffset = state.resultSelected - visible + 1

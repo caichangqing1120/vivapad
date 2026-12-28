@@ -26,6 +26,8 @@ func TestFindResultReleaseDoesNotActivateReplacement(t *testing.T) {
 			state.space.Select(1)
 			state.query = text.NewEditor("cat")
 			state.findAllOpenDocuments()
+			// Keep the pressed row at the same coordinates when switching to single-document results.
+			state.resultGroupByFile = false
 			driver, err := app.NewDriver(newConfig(state), nil)
 			if err != nil {
 				t.Fatal(err)

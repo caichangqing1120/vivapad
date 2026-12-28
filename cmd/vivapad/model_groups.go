@@ -175,6 +175,7 @@ type modelSearchReplaceState struct {
 	resultDocument                *document.Document
 	resultDocuments               []*document.Document
 	resultOpenDocuments           bool
+	openResults                   *openSearchSummary
 	resultQuery                   string
 	resultOffset                  int
 	resultVisible                 int

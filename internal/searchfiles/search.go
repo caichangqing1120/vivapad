@@ -577,6 +577,20 @@ func FindSource(ctx context.Context, source document.SearchSource, query string,
 	return result, nil
 }
 
+// FindSourcePage builds previews only for the visible batch, including when
+// earlier hits are skipped in the middle of a line.
+func FindSourcePage(ctx context.Context, source document.SearchSource, query string, search document.SearchOptions, skip, limit int) ([]Match, int, error) {
+	spans, total, err := document.MatchesInTextPage(ctx, source.Text, query, search, skip, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	var result Result
+	if err := appendMatches(ctx, &result, source, spans, limit, documentSnapshot); err != nil {
+		return nil, 0, err
+	}
+	return result.Matches, total, nil
+}
+
 func appendMatches(ctx context.Context, result *Result, source document.SearchSource, spans []text.Span, maxMatches int, snapshot matchSnapshot) error {
 	value := source.Text
 	var fingerprint *fileSnapshot

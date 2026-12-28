@@ -102,7 +102,14 @@ func TestNextWaveAllTiersHeadlessE2E(t *testing.T) {
 			t.Fatalf("expected 3 matches across untitled + LargeFile with 0 skipped, got matches=%d skipped=%d", len(st.fileResults.Matches), st.fileResults.FilesSkipped)
 		}
 
-		// Enable collapsible file-grouped tree mode in Search Results 2.0.
+		// Open documents start grouped. The user can switch to flat rows and back.
+		if !st.resultGroupByFile {
+			t.Fatal("open document results should start grouped")
+		}
+		clickID(t, drv, resultsGroupToggleID)
+		if st.resultGroupByFile {
+			t.Fatal("could not switch to flat rows")
+		}
 		clickID(t, drv, resultsGroupToggleID)
 		if !st.resultGroupByFile {
 			t.Fatal("expected resultGroupByFile enabled after clicking group toggle")

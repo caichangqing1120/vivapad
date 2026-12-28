@@ -130,7 +130,7 @@ func (file *File) FindLinePCRE(ctx context.Context, query string, options Search
 }
 
 func findLinePCRE(ctx context.Context, reader io.ReaderAt, size int64, query string, options SearchOptions, boundary int64, backward bool) (Match, bool, error) {
-	res, err := searchLinePCRE(ctx, reader, size, query, options, MaxMatches, &pcreDirection{boundary, backward})
+	res, err := searchLinePCRE(ctx, reader, size, query, options, MaxMatches, &pcreDirection{boundary, backward}, nil)
 	if err != nil || len(res.Matches) == 0 {
 		return Match{}, false, err
 	}
@@ -140,10 +140,10 @@ func findLinePCRE(ctx context.Context, reader io.ReaderAt, size int64, query str
 // SearchLinePCREReaderAt evaluates a single-line PCRE (regexp2) query across any io.ReaderAt
 // in parallel 1 MiB line-aligned chunks, enforcing a strict per-line timeout.
 func SearchLinePCREReaderAt(ctx context.Context, reader io.ReaderAt, size int64, query string, options SearchOptions, limit int) (SearchResult, error) {
-	return searchLinePCRE(ctx, reader, size, query, options, limit, nil)
+	return searchLinePCRE(ctx, reader, size, query, options, limit, nil, nil)
 }
 
-func searchLinePCRE(ctx context.Context, reader io.ReaderAt, size int64, query string, options SearchOptions, limit int, direction *pcreDirection) (SearchResult, error) {
+func searchLinePCRE(ctx context.Context, reader io.ReaderAt, size int64, query string, options SearchOptions, limit int, direction *pcreDirection, visit func(Match)) (SearchResult, error) {
 	if err := ctx.Err(); err != nil {
 		return SearchResult{}, err
 	}
@@ -181,6 +181,9 @@ func searchLinePCRE(ctx context.Context, reader io.ReaderAt, size int64, query s
 	}
 	var chunks []chunkRange
 	for offset, idx := int64(0), 0; offset < size; idx++ {
+		if err := ctx.Err(); err != nil {
+			return SearchResult{}, err
+		}
 		end := min(size, offset+pcreChunkBytes)
 		if end < size {
 			// Advance end to the next newline so no line is split across chunks.
@@ -190,6 +193,24 @@ func searchLinePCRE(ctx context.Context, reader io.ReaderAt, size int64, query s
 		offset = end
 	}
 
+	if visit != nil {
+		baseLine := 1
+		for _, ch := range chunks {
+			if err := ctx.Err(); err != nil {
+				return SearchResult{}, err
+			}
+			buf := make([]byte, ch.end-ch.start)
+			if _, err := io.ReadFull(io.NewSectionReader(reader, ch.start, int64(len(buf))), buf); err != nil {
+				return SearchResult{}, err
+			}
+			out := scanPCREChunk(ctx, re, ch.start, buf, limit, nil, func(m Match) { m.Line += baseLine - 1; visit(m) })
+			if out.err != nil {
+				return SearchResult{}, out.err
+			}
+			baseLine += out.lineCount
+		}
+		return SearchResult{}, nil
+	}
 	workers := min(len(chunks), max(1, runtime.NumCPU()))
 	jobs := make(chan chunkRange, len(chunks))
 	for _, c := range chunks {
@@ -229,7 +250,7 @@ func searchLinePCRE(ctx context.Context, reader io.ReaderAt, size int64, query s
 					cancel(io.ErrUnexpectedEOF)
 					return
 				}
-				out := scanPCREChunk(workCtx, re, ch.start, buf, limit, direction)
+				out := scanPCREChunk(workCtx, re, ch.start, buf, limit, direction, nil)
 				out.index = ch.index
 				if out.err != nil {
 					cancel(out.err)
@@ -290,7 +311,7 @@ func alignReaderToNextNewline(reader io.ReaderAt, pos, size int64) int64 {
 	return min(size, pos+pcreMaxLineBytes)
 }
 
-func scanPCREChunk(ctx context.Context, re *regexp2.Regexp, baseOffset int64, buf []byte, limit int, direction *pcreDirection) (out struct {
+func scanPCREChunk(ctx context.Context, re *regexp2.Regexp, baseOffset int64, buf []byte, limit int, direction *pcreDirection, visit func(Match)) (out struct {
 	index     int
 	lineCount int
 	matches   []Match
@@ -340,7 +361,9 @@ func scanPCREChunk(ctx context.Context, re *regexp2.Regexp, baseOffset int64, bu
 					Preview:   preview,
 					lineStart: baseOffset + int64(pos),
 				}
-				if direction != nil {
+				if visit != nil {
+					visit(hit)
+				} else if direction != nil {
 					out.matches = direction.consider(out.matches, hit)
 					if (!direction.backward && hit.Offset >= direction.boundary) || (direction.backward && hit.End > direction.boundary && out.matches[0].End <= direction.boundary) {
 						// Count the remaining lines without running any more regexps.

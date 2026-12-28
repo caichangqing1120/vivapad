@@ -67,7 +67,7 @@ func TestFindAllOpenDocumentsPreservesSplitOwnership(t *testing.T) {
 	}
 }
 
-func TestFindAllOpenDocumentsCapsGloballyAndDropsClosedSource(t *testing.T) {
+func TestFindAllOpenDocumentsKeepsResultsPast2000AndDropsClosedSource(t *testing.T) {
 	state := newModel()
 	first := state.space.Current()
 	first.Editor.Insert(strings.Repeat("x ", 1000))
@@ -82,15 +82,15 @@ func TestFindAllOpenDocumentsCapsGloballyAndDropsClosedSource(t *testing.T) {
 	state.query.Insert("x")
 	clickID(t, driver, menuScope.At(2))
 	clickID(t, driver, searchCommandID(t, "Find All in Open Documents"))
-	if len(state.fileResults.Matches) != 2000 || !state.fileResults.Truncated || state.resultDocuments[0] != first || state.resultDocuments[1999] != second {
-		t.Fatalf("global result cap = %+v", state.fileResults)
+	if len(state.fileResults.Matches) != 2200 || state.fileResults.Truncated || state.resultDocuments[0] != first || state.resultDocuments[2199] != second {
+		t.Fatalf("collected %d matches, truncated=%v", len(state.fileResults.Matches), state.fileResults.Truncated)
 	}
 	clickID(t, driver, tabCloseScope.At(state.tabHitIndex(state.space.Documents[0])))
 	clickID(t, driver, discardID)
-	if !state.resultsOpen || len(state.fileResults.Matches) != 1000 || len(state.resultDocuments) != 1000 {
+	if !state.resultsOpen || len(state.fileResults.Matches) != 1200 || len(state.resultDocuments) != 1200 {
 		t.Fatalf("closed-source results = %+v sources=%d", state.fileResults, len(state.resultDocuments))
 	}
-	if !strings.Contains(state.notice, "1000 matches remain") || !strings.Contains(state.notice, "truncated") {
+	if !strings.Contains(state.notice, "1200 matches remain") || strings.Contains(state.notice, "truncated") {
 		t.Fatalf("closed-source status is stale: %q", state.notice)
 	}
 	for _, source := range state.resultDocuments {

@@ -14,6 +14,7 @@ import (
 )
 
 var (
+	findAllOpenID         = tree.ID(page, "find-all-open")
 	filesHeaderCloseID    = tree.ID(page, "files-header-close")
 	filesSheetID          = tree.ID(page, "files-sheet")
 	searchToggleReplaceID = tree.ID(page, "search-toggle-replace")
@@ -54,11 +55,20 @@ func (state *model) paintSearch(canvas *gfx.Canvas, width, y float32) {
 	if showNLBtn {
 		extraBtnsW = 24
 	}
-	nextW, prevW, allW := float32(64), float32(74), float32(72)
+	nextW, prevW := float32(64), float32(74)
+	allW, openW := float32(116), float32(132)
 	repW, repAllW, repOpenW := float32(70), float32(87), float32(88)
 	compactActions := width < 900
 	if compactActions {
-		nextW, prevW, allW = 28, 28, 28
+		nextW, prevW = 28, 28
+		if width < 600 {
+			allW, openW = 28, 32
+		} else {
+			allW, openW = 82, 104
+			if width < 700 {
+				allW, openW = 58, 80
+			}
+		}
 		repW, repAllW, repOpenW = 28, 28, 28
 	}
 	const labelX, labelW, inputX = float32(36), float32(56), float32(92)
@@ -66,7 +76,7 @@ func (state *model) paintSearch(canvas *gfx.Canvas, width, y float32) {
 	if width < 640 {
 		badgeReserve = 58
 	}
-	row1ButtonsW := nextW + prevW + allW + 15
+	row1ButtonsW := nextW + prevW + allW + openW + 20
 	fieldWidth := min(330, max(108, width-inputX-30-extraBtnsW-row1ButtonsW-badgeReserve-35))
 	fieldTheme := state.uiTheme()
 	fieldTheme.Metrics.ControlHeight, fieldTheme.Metrics.FontSizeM, fieldTheme.Metrics.RadiusControl = 26, 12, 6
@@ -158,10 +168,23 @@ func (state *model) paintSearch(canvas *gfx.Canvas, width, y float32) {
 			}
 		}
 		canvas.RoundedBorder(bounds, 7, 1, borderColor, background)
-		if compactActions {
+		if compactActions && buttonWidth <= 32 {
 			canvas.LabelCenter(glyph, bounds, gfx.TextStyle{Size: 13, Weight: weight, Color: textColor})
 		} else {
-			canvas.LabelCenter(canvas.FitLine(display, 11, weight, bounds.Width-8), bounds, gfx.TextStyle{Size: 11, Weight: weight, Color: textColor})
+			caption := display
+			if id == findAllCurrentID {
+				caption = state.tr("Find in Current", "查找当前文档")
+			}
+			if id == findAllOpenID {
+				caption = state.tr("Find in All Open", "查找所有打开文档")
+			}
+			if width < 700 && id == findAllCurrentID {
+				caption = state.tr("Current", "当前文档")
+			}
+			if width < 700 && id == findAllOpenID {
+				caption = state.tr("All Open", "所有打开文档")
+			}
+			canvas.LabelCenter(canvas.FitLine(caption, 11, weight, bounds.Width-8), bounds, gfx.TextStyle{Size: 11, Weight: weight, Color: textColor})
 		}
 		x += buttonWidth + 5
 		canvas.HitWithOptions(id, bounds, display, gfx.HitOptions{Role: gfx.RoleButton, Hint: display})
@@ -173,12 +196,18 @@ func (state *model) paintSearch(canvas *gfx.Canvas, width, y float32) {
 	if searchAction(findPreviousID, "Previous", 7, prevW, false, "↑") {
 		state.find(true)
 	}
-	if searchAction(findAllCurrentID, "Find All", 7, allW, false, "≡") {
+	if searchAction(findAllCurrentID, "Find All in Current Document", 7, allW, false, "≡") {
 		state.findAllCurrent()
+	}
+	if searchAction(findAllOpenID, "Find All in Open Documents", 7, openW, false, "≡+") {
+		state.findAllOpenDocuments()
 	}
 	if avail := (width - 35) - (x + 6); avail >= 50 {
 		if current, total, ok := state.searchMatchCount(); ok {
 			countText, countColor := state.tr("No results", "无结果"), palette.danger
+			if total == 0 && len(state.space.Documents) > 1 {
+				countText = state.tr("0 in file", "当前文件 0")
+			}
 			if total > 0 {
 				countColor = palette.muted
 				if current > 0 {

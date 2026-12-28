@@ -319,12 +319,12 @@ func TestFindBarCompactHalfScreenControlsAndLayout(t *testing.T) {
 			if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
 				t.Fatalf("find bar %s %dx%d layout: %+v", theme, size[0], size[1], problems)
 			}
-			for _, id := range []gfx.ID{findNextID, findPreviousID, findAllCurrentID, replaceID, replaceAllID, replaceOpenID} {
+			for _, id := range []gfx.ID{findNextID, findPreviousID, findAllCurrentID, findAllOpenID, replaceID, replaceAllID, replaceOpenID} {
 				hit, ok := hitByID(driver, id)
 				if !ok {
 					t.Fatalf("find bar missing %v at %dx%d", id, size[0], size[1])
 				}
-				if size[0] <= 860 && hit.Bounds.Width > 32 {
+				if size[0] <= 860 && id != findAllCurrentID && id != findAllOpenID && hit.Bounds.Width > 32 {
 					t.Fatalf("compact find action %v width = %v at %d, want icon-sized <= 32", id, hit.Bounds.Width, size[0])
 				}
 			}

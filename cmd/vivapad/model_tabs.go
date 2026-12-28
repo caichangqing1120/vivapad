@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -252,6 +253,28 @@ func (state *model) releaseDocument(doc *document.Document) {
 		state.discardFileResults()
 	}
 	if state.resultOpenDocuments {
+		if page := state.openResults; page != nil && page.counts[doc] > 0 {
+			n := page.counts[doc]
+			if page.total > openPageSize {
+				// A canceled worker can still read its old snapshot and counts.
+				sources := slices.DeleteFunc(slices.Clone(page.sources), func(s openSearchSource) bool { return s.snapshot.doc == doc })
+				query := state.resultQuery
+				state.discardFileResults()
+				if len(sources) > 0 && query == state.query.String() && page.options == state.searchOptions {
+					state.startOpenSearch(&openSearchJob{query: query, options: page.options, sources: sources, page: page})
+				}
+				state.fireLaunchWaitersForDoc(doc)
+				return
+			}
+			delete(page.counts, doc)
+			for i, source := range page.sources {
+				if source.snapshot.doc == doc {
+					page.sources = slices.Delete(page.sources, i, i+1)
+					break
+				}
+			}
+			page.total -= n
+		}
 		matches := state.fileResults.Matches[:0]
 		sources := state.resultDocuments[:0]
 		rowIDs := state.resultRowIDs[:0]
