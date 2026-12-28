@@ -14,6 +14,7 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 			state.overviewRulerDragging = false
 		}
 		state.markdownSplit.dragging = false
+		state.resultBarDragging = false
 	}
 	if state.overlayModal() {
 		return gfx.EventResult{}
@@ -56,6 +57,9 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 	}
 	if event.Kind == gfx.PointerDown {
 		state.pointerCompositionAway(event.Target)
+	}
+	if event.Target == resultsScrollbarID && state.fileResultsVisible() {
+		return state.resultScrollbarPointer(event)
 	}
 	if event.Target == markdownPreviewBarID && state.shouldShowMarkdownPreview(state.space.Current()) {
 		return state.markdownScrollbarPointer(event)

@@ -137,7 +137,29 @@ func TestOpenSearchPagesAndStaleEdits(t *testing.T) {
 			}
 		}
 	}
+	// The first page includes a group header, and the short second page
+	// must not inherit the scrollbar position or drag from the first.
+	bar := scrollbarBounds(t, session, resultsScrollbarID)
+	x, bottom := bar.X+bar.Width/2, bar.Y+bar.Height-1
+	if err := driver.Press(x, bar.Y+6, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Move(x, bottom); err != nil {
+		t.Fatal(err)
+	}
+	if err := driver.Release(x, bottom, gfx.PointerButtonPrimary); err != nil {
+		t.Fatal(err)
+	}
+	if state.resultOffset != openPageSize+1-state.resultVisible || !snapshotHasHit(driver.Snapshot(), state.resultRowID(openPageSize-1)) {
+		t.Fatal("grouped scrollbar missed the last row of page one")
+	}
 	clickID(t, driver, resultsNextPageID)
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if state.resultOffset != 0 || state.resultBarDragging || snapshotHasHit(driver.Snapshot(), resultsScrollbarID) {
+		t.Fatal("page two retained the previous scrollbar")
+	}
 	if len(state.fileResults.Matches) != 4 || state.fileResults.Matches[0].Line != openPageSize+1 || state.resultDocuments[3] != second {
 		t.Fatal("wrong page boundary")
 	}

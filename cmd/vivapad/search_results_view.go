@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/vivaui/viva/app"
@@ -17,6 +16,7 @@ import (
 var (
 	resultsPrevPageID       = tree.ID(page, "results-prev-page")
 	resultsNextPageID       = tree.ID(page, "results-next-page")
+	resultsScrollbarID      = tree.ID(page, "results-scrollbar")
 	resultsFilterID         = tree.ID(page, "results-filter-input")
 	resultsGroupToggleID    = tree.ID(page, "results-group-toggle")
 	resultsCopyLinesID      = tree.ID(page, "results-copy-lines")
@@ -320,6 +320,34 @@ func (state *model) paintResultsToolbarExtras(canvas *gfx.Canvas, width, y, expo
 	return width - 34 - rightX
 }
 
+const resultRowHeight = 22
+
+func (state *model) resultScrollbarPointer(event gfx.PointerEvent) gfx.EventResult {
+	bar := state.resultBar
+	if bar.MaxOffsetY <= 0 {
+		return gfx.EventResult{}
+	}
+	if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonPrimary {
+		state.resultBarDragging = true
+		thumb := bar.VerticalThumb
+		state.resultBarGrabY = event.Y - thumb.Y
+		if state.resultBarGrabY >= 0 && state.resultBarGrabY < thumb.Height {
+			return gfx.EventResult{Handled: true}
+		}
+		// A track click centers the thumb at the pointer, like the editor.
+		state.resultBarGrabY = thumb.Height / 2
+	} else if event.Kind != gfx.PointerMove || !event.Captured || !state.resultBarDragging {
+		state.resultBarDragging = false
+		return gfx.EventResult{}
+	}
+	offset := int(bar.VerticalOffsetForThumb(event.Y-state.resultBarGrabY)/resultRowHeight + 0.5)
+	if offset != state.resultOffset {
+		state.resultOffset = offset
+		state.resultScrolled = true
+	}
+	return gfx.EventResult{Handled: true, Repaint: true}
+}
+
 func (state *model) paintFileResults(canvas *gfx.Canvas, width, y, height float32) {
 	palette := state.palette()
 	canvas.Fill(gfx.Rect{Y: y, Width: width, Height: height}, palette.popup)
@@ -372,57 +400,53 @@ func (state *model) paintFileResults(canvas *gfx.Canvas, width, y, height float3
 		return
 	}
 	canvas.HitWithOptions(resultsPaneID, gfx.Rect{Y: y + 29, Width: width, Height: height - 29}, state.preferenceText("Find results"), gfx.HitOptions{Role: gfx.RoleGroup})
-	visible := max(1, int((height-30)/22))
+	body := gfx.Rect{Y: y + 30, Width: width, Height: height - 30}
+	visible := max(1, int(body.Height/resultRowHeight))
 	viewportMoved := visible != state.resultVisible || state.resultScrolled
 	state.resultScrolled = false
 
-	filterActive := state.resultFilter != nil && strings.TrimSpace(state.resultFilter.String()) != ""
-	if !state.resultGroupByFile && !filterActive {
-		if visible < state.resultVisible && state.resultSelected >= state.resultOffset+visible &&
-			state.resultSelected < state.resultOffset+state.resultVisible {
-			state.resultOffset = state.resultSelected - visible + 1
-		}
-		state.resultVisible = visible
-		state.resultOffset = min(state.resultOffset, max(0, len(state.fileResults.Matches)-visible))
-		if focused := canvas.Focused(); viewportMoved && focused.Scope() == resultScope {
-			end := min(state.resultOffset+visible, len(state.fileResults.Matches))
-			if !slices.Contains(state.resultRowIDs[state.resultOffset:end], focused) {
-				canvas.RequestFocusOnce(resultsPaneID)
+	var displayRows []resultDisplayRow
+	total := len(state.fileResults.Matches)
+	if state.resultGroupByFile || (state.resultFilter != nil && strings.TrimSpace(state.resultFilter.String()) != "") {
+		displayRows = state.buildResultDisplayRows()
+		total = len(displayRows)
+		if visible < state.resultVisible && state.resultSelected >= 0 {
+			end := min(len(displayRows), state.resultOffset+state.resultVisible)
+			for i := state.resultOffset + visible; i < end; i++ {
+				if !displayRows[i].isHeader && displayRows[i].matchIdx == state.resultSelected {
+					state.resultOffset = i - visible + 1
+					break
+				}
 			}
 		}
-		for row := 0; row < visible && state.resultOffset+row < len(state.fileResults.Matches); row++ {
-			index := state.resultOffset + row
-			bounds := gfx.Rect{X: 6, Y: y + 30 + float32(row)*22, Width: width - 12, Height: 22}
-			state.paintSingleMatchResultRow(canvas, index, query, bounds, width, false, palette)
-		}
-		return
-	}
-
-	displayRows := state.buildResultDisplayRows()
-	if visible < state.resultVisible && state.resultSelected >= 0 {
-		end := min(len(displayRows), state.resultOffset+state.resultVisible)
-		for i := state.resultOffset + visible; i < end; i++ {
-			if !displayRows[i].isHeader && displayRows[i].matchIdx == state.resultSelected {
-				state.resultOffset = i - visible + 1
-				break
-			}
-		}
+	} else if visible < state.resultVisible && state.resultSelected >= state.resultOffset+visible &&
+		state.resultSelected < state.resultOffset+state.resultVisible {
+		state.resultOffset = state.resultSelected - visible + 1
 	}
 	state.resultVisible = visible
-	state.resultOffset = min(state.resultOffset, max(0, len(displayRows)-visible))
-	if focused := canvas.Focused(); viewportMoved && focused.Scope() == resultScope {
-		end := min(len(displayRows), state.resultOffset+visible)
-		if !slices.ContainsFunc(displayRows[state.resultOffset:end], func(row resultDisplayRow) bool {
-			return !row.isHeader && state.resultRowID(row.matchIdx) == focused
-		}) {
-			canvas.RequestFocusOnce(resultsPaneID)
-		}
-	}
+	state.resultOffset = min(state.resultOffset, max(0, total-visible))
+
+	// Only complete rows are drawn. Keep the unused fraction of a row out of the scroll range.
+	theme := state.uiTheme()
+	theme.Border = palette.muted
+	content := gfx.Size{Height: body.Height + float32(max(0, total-visible)*resultRowHeight)}
+	area := components.BeginScrollArea(canvas, theme, body, content).ReserveScrollbars().
+		Offset(0, float32(state.resultOffset*resultRowHeight)).
+		VerticalScrollbar(resultsScrollbarID, state.tr("Find results scrollbar", "查找结果滚动条"), "")
+	state.resultBar = area.EndContent()
+	width = state.resultBar.Viewport.Width
+
+	focused := canvas.Focused()
+	restoreFocus := viewportMoved && focused.Scope() == resultScope
 	surface := state.settingsColors()
 	var toggleKey string
-	for row := 0; row < visible && state.resultOffset+row < len(displayRows); row++ {
-		item := displayRows[state.resultOffset+row]
-		bounds := gfx.Rect{X: 6, Y: y + 30 + float32(row)*22, Width: width - 12, Height: 22}
+	for row := 0; row < visible && state.resultOffset+row < total; row++ {
+		index := state.resultOffset + row
+		item := resultDisplayRow{matchIdx: index}
+		if displayRows != nil {
+			item = displayRows[index]
+		}
+		bounds := gfx.Rect{X: 6, Y: body.Y + float32(row)*resultRowHeight, Width: width - 12, Height: resultRowHeight}
 		if item.isHeader {
 			hdrID := resultsGroupHeaderScope.At(item.groupIdx & resultRowIndexMask)
 			if canvas.Hovered() == hdrID {
@@ -450,7 +474,13 @@ func (state *model) paintFileResults(canvas *gfx.Canvas, width, y, height float3
 			}
 			continue
 		}
+		if restoreFocus && state.resultRowID(item.matchIdx) == focused {
+			restoreFocus = false
+		}
 		state.paintSingleMatchResultRow(canvas, item.matchIdx, query, bounds, width, state.resultGroupByFile, palette)
+	}
+	if restoreFocus {
+		canvas.RequestFocusOnce(resultsPaneID)
 	}
 	if toggleKey != "" {
 		if state.resultCollapsedGroups == nil {

@@ -180,6 +180,9 @@ type modelSearchReplaceState struct {
 	resultOffset                  int
 	resultVisible                 int
 	resultScrolled                bool
+	resultBar                     components.ScrollAreaGeometry
+	resultBarGrabY                float32
+	resultBarDragging             bool
 	resultGroupByFile             bool
 	resultCollapsedGroups         map[string]bool
 	resultFilter                  *text.Editor
