@@ -64,6 +64,9 @@ func (state *model) handlePointer(event gfx.PointerEvent) gfx.EventResult {
 	if event.Target == markdownPreviewBarID && state.shouldShowMarkdownPreview(state.space.Current()) {
 		return state.markdownScrollbarPointer(event)
 	}
+	if result, handled := state.markdownPreviewPointer(event); handled {
+		return result
+	}
 	if result, handled := state.handleCSVColResizePointer(event); handled {
 		return result
 	}

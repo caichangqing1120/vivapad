@@ -666,6 +666,7 @@ type modelEditorAuxState struct {
 	forceSmoothWheel        bool
 	wheelSmooth             [2]wheelsmooth.Smoother
 	wheelSmoothModifiers    [2]gfx.Modifiers
+	wheelZoomDelta          [2]float32
 	postIt                  postItMode
 	notesDir                string
 	noteWindow              *app.Window

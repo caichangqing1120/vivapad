@@ -205,6 +205,33 @@ func (state *model) applyPreferences(stored preferences.State) {
 	state.onboarding.tipDismissed = stored.OnboardingDismissed
 	state.activeKeymapPreset = stored.KeymapPreset
 	state.onboarding.activeKeymap = stored.KeymapPreset
+	if stored.MarkdownPreviewRatio >= 0.2 && stored.MarkdownPreviewRatio <= 0.8 {
+		state.markdownSplit.ratio = stored.MarkdownPreviewRatio
+	}
+	switch stored.MarkdownPreviewMode {
+	case "split":
+		state.markdownPreviewOpen, state.markdownPreviewOnly = true, false
+	case "only":
+		state.markdownPreviewOpen, state.markdownPreviewOnly = true, true
+	case "edit":
+		state.markdownPreviewOpen, state.markdownPreviewOnly = false, false
+	}
+}
+
+func (state *model) markdownPreviewMode() string {
+	if !state.markdownPreviewOpen {
+		return "edit"
+	}
+	if state.markdownPreviewOnly {
+		return "only"
+	}
+	return "split"
+}
+
+func (state *model) persistMarkdownPreview() {
+	if state.preferencesPath != "" {
+		_ = state.savePreferences()
+	}
 }
 
 func (state *model) savePreferences() error {
@@ -286,6 +313,8 @@ func (state *model) currentPreferences() preferences.State {
 		AutoSaveDelayMs:       state.autoSave.delayMs,
 		OnboardingDismissed:   state.onboarding.tipDismissed,
 		KeymapPreset:          state.activeKeymapPreset,
+		MarkdownPreviewMode:   state.markdownPreviewMode(),
+		MarkdownPreviewRatio:  state.markdownSplit.ratio,
 		Print:                 state.printSettings,
 		WebSearch:             state.webSearch,
 		Redaction:             state.redaction,

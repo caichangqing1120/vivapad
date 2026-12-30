@@ -408,11 +408,13 @@ func (state *model) command(command string) {
 		if state.markdownPreviewOpen && state.splitEnabled {
 			state.toggleSplit()
 		}
+		state.persistMarkdownPreview()
 		state.invalidator.Invalidate()
 	case markdownPreviewOnlyCommand:
 		if state.canShowMarkdownPreview(doc) {
 			state.markdownPreviewOpen = true
 			state.markdownPreviewOnly = !state.markdownPreviewOnly
+			state.persistMarkdownPreview()
 			state.invalidator.Invalidate()
 		}
 	case exportMarkdownHTMLCommand:

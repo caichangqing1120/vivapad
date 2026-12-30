@@ -13,6 +13,120 @@ import (
 	"github.com/vivaui/viva/headless"
 )
 
+func TestEditorControlWheelZoom(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.json")
+	state := newStartupModel(nil, path)
+	state.forceSmoothWheel = true
+	doc := state.space.Current()
+	doc.Editor.Insert(strings.Repeat("VivaPad   ·   Ctrl + Mouse Wheel   ·   缩放字号\n", 150))
+	doc.Editor.MoveTo(0, false)
+	session := openUXSession(t, state, 800, 600)
+	driver := session.Driver()
+	clickID(t, driver, editorID)
+	point := moveToHitCenter(t, driver, editorID)
+	ed := state.codeEditorForPane(0)
+	ed.SetScrollY(200)
+	before, selection := ed.ScrollY(), doc.Editor.Selection()
+	for _, step := range []struct {
+		delta float32
+		want  int
+	}{{-48, 14}, {48, 13}} {
+		if err := driver.Scroll(gfx.ScrollEvent{X: point.X, Y: point.Y, DeltaY: step.delta, Modifiers: gfx.ModifierControl}); err != nil {
+			t.Fatal(err)
+		}
+		if state.fontSize != step.want || ed.ScrollY() != before || state.wheelSmooth[0].Active() || doc.Editor.Selection() != selection {
+			t.Fatalf("delta %g: size=%d, want %d, scroll=%g, want %g, selection=%v", step.delta, state.fontSize, step.want, ed.ScrollY(), before, doc.Editor.Selection())
+		}
+		if got := newStartupModel(nil, path).fontSize; got != step.want {
+			t.Fatalf("restored font size = %d, want %d", got, step.want)
+		}
+		if issues := headless.CheckLayout(driver.Snapshot()); len(issues) != 0 {
+			t.Fatalf("layout: %+v", issues)
+		}
+		saveUXShot(t, session, fmt.Sprintf("wheel-zoom-%d.png", step.want))
+	}
+}
+
+func TestEditorWheelZoomTargetsHoveredSplit(t *testing.T) {
+	state := newModel()
+	state.preferencesPath = filepath.Join(t.TempDir(), "preferences.json")
+	state.space.Current().Editor.Insert(strings.Repeat("VivaPad   ·   Split view   ·   分屏缩放\n", 50))
+	state.toggleSplit()
+	session := openUXSession(t, state, 1280, 800)
+	driver := session.Driver()
+	clickID(t, driver, editorID)
+	point := moveToHitCenter(t, driver, rightEditorID)
+	wheel := gfx.ScrollEvent{X: point.X, Y: point.Y, DeltaY: -48, Modifiers: primary()}
+	if err := driver.Scroll(wheel); err != nil {
+		t.Fatal(err)
+	}
+	if state.activePane != 0 || state.fontSize != 13 || state.subFontSize != 14 {
+		t.Fatalf("active=%d, sizes=%d/%d, want left active and 13/14", state.activePane, state.fontSize, state.subFontSize)
+	}
+	if issues := headless.CheckLayout(driver.Snapshot()); len(issues) != 0 {
+		t.Fatalf("split layout: %+v", issues)
+	}
+	saveUXShot(t, session, "wheel-zoom-split.png")
+	state.command("Synchronize Zoom Across Views")
+	if err := driver.Scroll(wheel); err != nil {
+		t.Fatal(err)
+	}
+	if state.fontSize != 14 || state.subFontSize != 14 {
+		t.Fatalf("synchronized sizes=%d/%d, want 14/14", state.fontSize, state.subFontSize)
+	}
+}
+
+func TestEditorControlWheelZoomLargeFile(t *testing.T) {
+	state, driver, doc := largeInputFixture(t, strings.Repeat("large file\n", 200), false)
+	state.preferencesPath = filepath.Join(t.TempDir(), "preferences.json")
+	point := moveToHitCenter(t, driver, editorID)
+	view := state.largeView(doc, 0)
+	top := view.top
+	if err := driver.Scroll(gfx.ScrollEvent{X: point.X, Y: point.Y, DeltaY: 48, Modifiers: gfx.ModifierControl}); err != nil {
+		t.Fatal(err)
+	}
+	if state.fontSize != 12 || view.top != top || view.fraction != 0 {
+		t.Fatalf("large file size=%d, top=%d+%g, want 12 and top=%d", state.fontSize, view.top, view.fraction, top)
+	}
+}
+
+func TestEditorWheelZoomLimitsAndMomentum(t *testing.T) {
+	state := newModel()
+	state.preferencesPath = filepath.Join(t.TempDir(), "preferences.json")
+	state.wheelSmooth[0].Push(120)
+	for _, test := range []struct {
+		size    int
+		delta   float32
+		precise bool
+		want    int
+	}{
+		{24, -48, false, 24},
+		{9, 48, false, 9},
+		{13, 24, true, 13},
+		{13, -24, true, 13},
+		{13, -24, true, 14},
+	} {
+		state.fontSize = test.size
+		result := state.handleScroll(gfx.ScrollEvent{Target: editorID, Modifiers: gfx.ModifierControl, DeltaY: test.delta, Precise: test.precise})
+		if !result.Handled || state.wheelSmooth[0].Active() || state.fontSize != test.want {
+			t.Fatalf("%+v: handled=%v, momentum=%v, size=%d", test, result.Handled, state.wheelSmooth[0].Active(), state.fontSize)
+		}
+	}
+}
+
+func TestEditorPreciseWheelZoomKeepsOvershoot(t *testing.T) {
+	state := newModel()
+	state.preferencesPath = filepath.Join(t.TempDir(), "preferences.json")
+	result := state.handleScroll(gfx.ScrollEvent{Target: editorID, Modifiers: gfx.ModifierControl, DeltaY: 60, Precise: true})
+	if !result.Handled || state.fontSize != 12 || state.wheelZoomDelta[0] != 12 {
+		t.Fatalf("first precise zoom: handled=%v size=%d remainder=%g", result.Handled, state.fontSize, state.wheelZoomDelta[0])
+	}
+	result = state.handleScroll(gfx.ScrollEvent{Target: editorID, Modifiers: gfx.ModifierControl, DeltaY: 36, Precise: true})
+	if !result.Handled || state.fontSize != 11 || state.wheelZoomDelta[0] != 0 {
+		t.Fatalf("second precise zoom: handled=%v size=%d remainder=%g", result.Handled, state.fontSize, state.wheelZoomDelta[0])
+	}
+}
+
 func TestEditorWheelPreservesPixelDistance(t *testing.T) {
 	for _, theme := range []string{"Classic Light", "Modern Dark"} {
 		for _, size := range []gfx.Size{{Width: 800, Height: 600}, {Width: 1280, Height: 800}} {

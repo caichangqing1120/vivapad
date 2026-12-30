@@ -170,7 +170,8 @@ func open(path string, selected *Encoding, maxBytes int64) (*Document, error) {
 	// Build the final editor first: there is no empty editor to replace and
 	// therefore no chance that a throwaway editor becomes the history source.
 	doc := newDocument(filepath.Base(file.path), text.NewEditor(value))
-	doc.lightweight = int64(len(file.data)) >= LightweightThreshold
+	doc.lightweight = int64(len(file.data)) >= LightweightThreshold ||
+		(int64(len(file.data)) >= LongLineThreshold && !strings.Contains(value, "\n"))
 	doc.Path, doc.newline, doc.encoding = file.path, newline, file.encoding
 	labels := bytes.Repeat([]byte{lineEndingCode(newline)}, strings.Count(value, "\n"))
 	for index, ending := range breaks {

@@ -15,7 +15,10 @@ import (
 )
 
 var (
-	LightweightThreshold     int64 = 16 << 20
+	LightweightThreshold int64 = 16 << 20
+	// LongLineThreshold routes a single very long line through the lightweight
+	// editor path before it reaches the platform text engine's full caret table.
+	LongLineThreshold        int64 = 4 << 20
 	LargeFileThreshold       int64 = 64 << 20
 	ErrLargeFileReadOnly           = errors.New("Large File (Read-Only): editing and saving are unavailable")
 	ErrOverlaySaveInProgress       = errors.New("large-file save is already in progress")
