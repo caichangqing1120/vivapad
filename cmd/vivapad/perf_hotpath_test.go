@@ -117,6 +117,32 @@ func TestPerfHotpathMultilineHighlightPreservedUpToLightweightThreshold(t *testi
 	}
 }
 
+func TestPerfHotpathLightweightDocumentsSkipExpensiveIndentMeasurement(t *testing.T) {
+	state, driver := startDriver(t)
+	state.showIndentGuides = true
+	oldThreshold := document.LightweightThreshold
+	document.LightweightThreshold = 1024
+	t.Cleanup(func() { document.LightweightThreshold = oldThreshold })
+	path := filepath.Join(t.TempDir(), "lightweight-indent.txt")
+	if err := os.WriteFile(path, []byte(strings.Repeat("    value = 1\n", 200)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !state.openDocumentPaths([]string{path}) {
+		t.Fatalf("openDocumentPaths failed: %s", state.notice)
+	}
+	doc := state.space.Current()
+	if !doc.Lightweight() {
+		t.Fatal("fixture must be lightweight")
+	}
+	state.invalidator.Invalidate()
+	if err := driver.Pump(); err != nil {
+		t.Fatal(err)
+	}
+	if state.showIndentGuides != true {
+		t.Fatal("lightweight paint changed the user preference")
+	}
+}
+
 func TestPerfHotpathStickyScrollCache(t *testing.T) {
 	state, _ := startDriver(t)
 	var b strings.Builder
