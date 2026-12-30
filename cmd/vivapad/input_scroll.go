@@ -364,6 +364,11 @@ func (state *model) handleScroll(event gfx.ScrollEvent) gfx.EventResult {
 	if pane < 0 || pane == 1 && !state.splitEnabled {
 		return gfx.EventResult{}
 	}
+	if event.Phase == gfx.ScrollPhaseWheel && event.DeltaY != 0 &&
+		(event.Modifiers == gfx.ModifierControl || event.Modifiers == primary()) {
+		return state.zoomWheel(pane, event)
+	}
+	state.wheelZoomDelta[pane] = 0
 	if doc := state.paneDocument(pane); doc.LargeFile() != nil {
 		return state.scrollLarge(pane, doc, event)
 	}

@@ -90,20 +90,22 @@ type State struct {
 	// existing callers, but it is never serialized into settings.json. Use
 	// Local()/SetLocal() and LoadLocal()/SaveLocal() to persist it under the
 	// machine-local state directory.
-	PrefsWidth          int               `json:"-"`
-	PrefsHeight         int               `json:"-"`
-	LeftDockWidth       int               `json:"-"`
-	ResultPanelHeight   int               `json:"-"`
-	FindHistory         []string          `json:"-"`
-	ReplaceHistory      []string          `json:"-"`
-	OnboardingDismissed bool              `json:"-"`
-	PipelineHistory     []string          `json:"pipeline_history,omitempty"`
-	AutoSaveMode        string            `json:"auto_save_mode,omitempty"`
-	AutoSaveDelayMs     int               `json:"auto_save_delay_ms,omitempty"`
-	KeymapPreset        string            `json:"keymap_preset,omitempty"`
-	Print               printing.Settings `json:"print_settings"`
-	WebSearch           websearch.Config  `json:"web_search,omitzero"`
-	Redaction           RedactionConfig   `json:"redaction"`
+	PrefsWidth           int               `json:"-"`
+	PrefsHeight          int               `json:"-"`
+	LeftDockWidth        int               `json:"-"`
+	ResultPanelHeight    int               `json:"-"`
+	FindHistory          []string          `json:"-"`
+	ReplaceHistory       []string          `json:"-"`
+	OnboardingDismissed  bool              `json:"-"`
+	PipelineHistory      []string          `json:"pipeline_history,omitempty"`
+	AutoSaveMode         string            `json:"auto_save_mode,omitempty"`
+	AutoSaveDelayMs      int               `json:"auto_save_delay_ms,omitempty"`
+	KeymapPreset         string            `json:"keymap_preset,omitempty"`
+	MarkdownPreviewMode  string            `json:"markdown_preview_mode,omitempty"`
+	MarkdownPreviewRatio float32           `json:"markdown_preview_ratio,omitempty"`
+	Print                printing.Settings `json:"print_settings"`
+	WebSearch            websearch.Config  `json:"web_search,omitzero"`
+	Redaction            RedactionConfig   `json:"redaction"`
 
 	// extra preserves unknown fields from supported settings versions so they
 	// survive a load/save round trip.
@@ -246,6 +248,14 @@ func (state State) validate() error {
 	case "", "notepad++", "vscode", "sublime", "jetbrains":
 	default:
 		return fmt.Errorf("invalid keymap preset %q", state.KeymapPreset)
+	}
+	switch state.MarkdownPreviewMode {
+	case "", "edit", "split", "only":
+	default:
+		return fmt.Errorf("invalid markdown preview mode %q", state.MarkdownPreviewMode)
+	}
+	if state.MarkdownPreviewRatio != 0 && (state.MarkdownPreviewRatio < 0.2 || state.MarkdownPreviewRatio > 0.8) {
+		return fmt.Errorf("invalid markdown preview ratio %g", state.MarkdownPreviewRatio)
 	}
 	if err := state.Print.Validate(); err != nil {
 		return err

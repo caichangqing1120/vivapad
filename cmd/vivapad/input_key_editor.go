@@ -340,6 +340,11 @@ func (state *model) handleEditorAndDialogBodyKey(event gfx.KeyEvent) gfx.EventRe
 	if res, ok := state.handleSearchHistoryKey(event); ok {
 		return res
 	}
+	if event.Target == markdownPreviewID && event.Modifiers&primary() != 0 && !event.Release && (event.Text == "c" || event.Text == "C") {
+		if state.copyMarkdownPreviewSelection() {
+			return gfx.EventResult{Handled: true, Repaint: true}
+		}
+	}
 	if result := state.dispatchShortcut(event); result.Handled {
 		return result
 	}

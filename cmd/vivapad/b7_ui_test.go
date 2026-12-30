@@ -262,7 +262,7 @@ func TestMarkdownPreviewRelativeLinksAndAnchors(t *testing.T) {
 	}
 	for _, theme := range []string{"Theme: Classic Light", "Theme: Modern Dark"} {
 		t.Run(theme, func(t *testing.T) {
-			state := newStartupModel([]string{main}, filepath.Join(dir, "session.json"))
+			state := newStartupModel([]string{main}, filepath.Join(t.TempDir(), "session.json"))
 			state.command(theme)
 			doc := state.space.Current()
 			state.command(markdownPreviewCommand)

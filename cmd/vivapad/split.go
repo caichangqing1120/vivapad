@@ -399,6 +399,7 @@ func (state *model) splitKey(event gfx.KeyEvent, width float32) gfx.EventResult 
 		ratio, handled := state.markdownSplitter(nil).FractionForKey(event.Key)
 		if handled && !event.Release {
 			state.markdownSplit.ratio = ratio
+			state.persistMarkdownPreview()
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 		return gfx.EventResult{Handled: handled}

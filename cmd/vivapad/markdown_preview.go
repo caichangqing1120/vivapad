@@ -51,6 +51,7 @@ type markdownPreviewState struct {
 	markdownHeadingAnchors map[string]float32
 	markdownPendingAnchor  string
 	markdownAnchorDoc      *document.Document
+	markdownSelection      markdownPreviewSelection
 }
 
 func (state *model) canShowMarkdownPreview(doc *document.Document) bool {
@@ -99,7 +100,12 @@ func (state *model) markdownSplitPointer(event gfx.PointerEvent) gfx.EventResult
 	case gfx.PointerMove, gfx.PointerUp:
 		if split.dragging && event.Captured {
 			split.ratio = state.markdownSplitter(nil).FractionAt(event.X - split.grabOffset)
-			split.dragging = event.Kind == gfx.PointerMove
+			if event.Kind == gfx.PointerUp {
+				split.dragging = false
+				state.persistMarkdownPreview()
+			} else {
+				split.dragging = true
+			}
 			return gfx.EventResult{Handled: true, Repaint: true}
 		}
 	}
@@ -116,6 +122,9 @@ func (state *model) markdownScrollArea(canvas *gfx.Canvas) components.ScrollArea
 
 func (state *model) scrollMarkdownPreviewTo(y float32) gfx.EventResult {
 	state.markdownScrollY = min(max(0, y), state.markdownMaxScroll)
+	if !state.markdownSelection.dragging {
+		state.clearMarkdownPreviewSelection()
+	}
 	if !state.markdownPreviewOnly {
 		state.syncEditorFromPreview(state.codeEditorForPane(0), state.space.Current())
 	}
@@ -265,6 +274,7 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 	}
 
 	body := gfx.Rect{X: bounds.X, Y: bounds.Y + header.Height, Width: bounds.Width, Height: max(0, bounds.Height-header.Height)}
+	state.beginMarkdownPreviewSelection(doc, doc.Editor.TrackEdits(), body.Width)
 	// One source line can wrap across many screens. Keep the position within
 	// its block before the new width replaces the preview's layout anchors.
 	reflow := body.Width != state.markdownBody.Width && state.markdownScrollY > 0
@@ -321,7 +331,15 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 		}
 		lines := wrapRichMarkdownSpans(canvas, spans, baseSize, baseWeight, monoCellW, availW)
 		for _, ln := range lines {
+			lineText := ""
+			lineWidth := float32(0)
+			for _, fragment := range ln.frags {
+				lineText += fragment.text
+				lineWidth += fragment.width
+			}
+			lineStart, lineEnd := state.appendMarkdownPreviewSelectionLine(lineText, startX, body.Y+curY, min(availW, lineWidth), lineH)
 			if middle := curY + lineH/2; middle >= 0 && middle <= body.Height {
+				state.paintMarkdownSelection(canvas, lineStart, lineEnd, startX, body.Y+curY, min(availW, lineWidth), lineH)
 				x := startX
 				for _, f := range ln.frags {
 					if f.text == "" {
@@ -434,11 +452,13 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 				fenceMode := syntax.NormalizeFenceLanguage(b.Language)
 				y := box.Y + headH + 7
 				for _, cl := range codeLines {
+					lineRect := gfx.Rect{X: box.X + 10, Y: y, Width: max(16, contentW-20), Height: lineH}
+					lineStart, lineEnd := state.appendMarkdownPreviewSelectionLine(cl, lineRect.X, lineRect.Y, lineRect.Width, lineRect.Height)
 					if y+lineH < body.Y+4 || y+6 > body.Y+body.Height {
 						y += lineH
 						continue
 					}
-					lineRect := gfx.Rect{X: box.X + 10, Y: y, Width: max(16, contentW-20), Height: lineH}
+					state.paintMarkdownSelection(canvas, lineStart, lineEnd, lineRect.X, lineRect.Y, lineRect.Width, lineRect.Height)
 					if fenceMode != "" && len(cl) <= 512 {
 						runs := state.syntax.Highlight(fenceMode, cl, nil)
 						if len(runs) > 0 {
@@ -506,6 +526,8 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 				canvas.RoundedBorder(tableOuter, 6, 1, palette.border, palette.editorBackground)
 				for rIdx, row := range b.Rows {
 					ry := body.Y + curY + float32(rIdx)*rowH
+					rowText := strings.Join(row, "\t")
+					rowStart, rowEnd := state.appendMarkdownPreviewSelectionLine(rowText, body.X+padX, ry, contentW, rowH)
 					w := gfx.WeightRegular
 					if rIdx == 0 {
 						canvas.Fill(gfx.Rect{X: body.X + padX + 1, Y: ry + 1, Width: contentW - 2, Height: rowH - 1}, palette.tabs)
@@ -518,6 +540,7 @@ func (state *model) paintMarkdownPreview(canvas *gfx.Canvas, bounds gfx.Rect, do
 					if rIdx > 0 {
 						canvas.Fill(gfx.Rect{X: body.X + padX, Y: ry, Width: contentW, Height: 1}, palette.border)
 					}
+					state.paintMarkdownSelection(canvas, rowStart, rowEnd, body.X+padX, ry, contentW, rowH)
 					for cIdx := 0; cIdx < cols && cIdx < len(row); cIdx++ {
 						if cIdx > 0 {
 							canvas.Fill(gfx.Rect{X: body.X + padX + float32(cIdx)*colW, Y: ry, Width: 1, Height: rowH}, palette.border)
