@@ -243,7 +243,7 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 		SelectionStart: doc.Editor.ByteOffset(selection.Start), SelectionEnd: doc.Editor.ByteOffset(selection.End),
 		FontSize: float32(fontSize), TabWidth: state.tabWidth, Wrap: state.wrap, LineNumbers: state.showLineNumbers,
 		CurrentLine: !showEmptyLaunchpad, MatchBrackets: true,
-		ShowWhitespace: state.showWhitespace, ShowEOL: state.showEOL, ShowIndentGuides: state.showIndentGuides, ShowWrapSymbol: state.showWrapSymbol, InvisibleColor: palette.invisible,
+		ShowWhitespace: state.showWhitespace, ShowEOL: state.showEOL, ShowIndentGuides: state.showIndentGuides && !doc.Lightweight(), ShowWrapSymbol: state.showWrapSymbol, InvisibleColor: palette.invisible,
 		Representations: representations,
 		MonoFace:        state.editorMonoFace(),
 		ScrollbarID:     barID, HorizontalScrollbarID: horizontalID,
