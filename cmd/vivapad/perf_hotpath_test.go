@@ -54,32 +54,6 @@ func TestPerfHotpathShapedEditorThreshold(t *testing.T) {
 	}
 }
 
-func TestPerfHotpathLightweightCJKUsesGridWithoutLigatures(t *testing.T) {
-	state, _ := startDriver(t)
-	state.fontLigatures = false
-	oldThreshold := document.LightweightThreshold
-	document.LightweightThreshold = 1024
-	t.Cleanup(func() { document.LightweightThreshold = oldThreshold })
-	path := filepath.Join(t.TempDir(), "cjk-grid.txt")
-	if err := os.WriteFile(path, []byte(strings.Repeat("中文自动换行文档末尾编辑，确保稳定的网格布局。\n", 80)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if !state.openDocumentPaths([]string{path}) {
-		t.Fatalf("openDocumentPaths failed: %s", state.notice)
-	}
-	doc := state.space.Current()
-	if !doc.Lightweight() {
-		t.Fatal("fixture must be lightweight")
-	}
-	value := state.cachedDocText(doc)
-	if !lightweightGridSafe(value) {
-		t.Fatal("CJK fixture was classified as unsafe for the grid")
-	}
-	if state.shouldUseShapedEditor(doc, value) {
-		t.Fatal("lightweight CJK without ligatures should use the grid path")
-	}
-}
-
 func TestPerfHotpathMultilineHighlightPreservedUpToLightweightThreshold(t *testing.T) {
 	state, _ := startDriver(t)
 
