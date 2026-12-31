@@ -3,6 +3,7 @@ package document
 import (
 	"math"
 	"sort"
+	"strings"
 )
 
 // lineIndexChunkLines bounds how many line starts a single chunk holds. Chunks
@@ -27,11 +28,13 @@ type lineIndex struct {
 func buildLineIndex(value string) *lineIndex {
 	idx := &lineIndex{totalLines: 1}
 	idx.chunks = []lineIndexChunk{{base: 0, offsets: []int32{0}, lineBase: 0}}
-	for i := 0; i < len(value); i++ {
-		if value[i] != '\n' {
-			continue
+	for start := 0; ; {
+		i := strings.IndexByte(value[start:], '\n')
+		if i < 0 {
+			break
 		}
-		idx.appendLineStart(int64(i + 1))
+		start += i + 1
+		idx.appendLineStart(int64(start))
 	}
 	return idx
 }
@@ -46,10 +49,17 @@ func (idx *lineIndex) appendLineStart(offset int64) {
 	}
 	idx.chunks = append(idx.chunks, lineIndexChunk{
 		base:     offset,
-		offsets:  []int32{0},
+		offsets:  make([]int32, 1, lineIndexChunkLines),
 		lineBase: idx.totalLines,
 	})
 	idx.totalLines++
+}
+
+// startOf returns the byte offset of a valid zero-based line ordinal.
+func (idx *lineIndex) startOf(ordinal int) int {
+	ci := sort.Search(len(idx.chunks), func(i int) bool { return idx.chunks[i].lineBase > ordinal }) - 1
+	ch := &idx.chunks[ci]
+	return int(ch.base) + int(ch.offsets[ordinal-ch.lineBase])
 }
 
 // lineAtByte returns the 0-based line ordinal containing byte offset and that

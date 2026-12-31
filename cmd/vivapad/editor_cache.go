@@ -30,11 +30,6 @@ var (
 	largeModePopupDismissID = tree.ID(page, "large-mode-popup-dismiss")
 )
 
-type docTextCacheEntry struct {
-	revision uint64
-	value    string
-}
-
 const (
 	asyncFoldDebounce = 120 * time.Millisecond
 	asyncFoldMaxBytes = 8 << 20
@@ -61,28 +56,16 @@ type asyncFoldEntry struct {
 	foldTracked    bool
 }
 
-// cachedDocText returns doc.Editor.String() cached by doc.Editor.TrackEdits()
-// so multiple subsystems painting the same frame never re-materialize a multi-MB string.
+// Viva owns the immutable snapshot and refreshes it after each mutation.
+// Journals start at zero for each editor, even when a tab reuses its Document.
 func (state *model) cachedDocText(doc *document.Document) string {
 	if doc == nil || doc.Editor == nil {
 		return ""
 	}
-	rev := doc.Editor.TrackEdits()
-	if s := state.docSession(doc); s != nil && s.hasDocText && s.docText.revision == rev {
-		return s.docText.value
-	}
-	value := doc.Editor.String()
-	s := state.ensureDocSession(doc)
-	s.docText = docTextCacheEntry{revision: rev, value: value}
-	s.hasDocText = true
-	return value
+	return doc.Editor.String()
 }
 
 func (state *model) dropDocPerfCaches(doc *document.Document) {
-	if s := state.docSession(doc); s != nil {
-		s.docText = docTextCacheEntry{}
-		s.hasDocText = false
-	}
 	if entry := state.asyncFoldCache[doc]; entry != nil {
 		entry.mu.Lock()
 		entry.closed = true

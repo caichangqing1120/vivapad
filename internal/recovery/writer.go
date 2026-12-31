@@ -1,6 +1,7 @@
 package recovery
 
 import (
+	"bytes"
 	"errors"
 	"slices"
 	"sync"
@@ -55,11 +56,14 @@ func (writer *Writer) startLocked() {
 }
 
 func (writer *Writer) flush() {
+	// Coalesced submissions share one encoding buffer. Release it as soon
+	// as this burst drains, including on failure.
+	var buf bytes.Buffer
 	for {
 		writer.mutex.Lock()
 		state, generation := writer.latest, writer.generation
 		writer.mutex.Unlock()
-		err := Save(writer.path, state)
+		err := save(writer.path, state, &buf)
 		writer.mutex.Lock()
 		if generation == writer.generation {
 			writer.lastError = err

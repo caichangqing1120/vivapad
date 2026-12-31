@@ -78,6 +78,10 @@ type tabShard struct {
 }
 
 func Save(path string, state State) error {
+	return save(path, state, new(bytes.Buffer))
+}
+
+func save(path string, state State, shardBuf *bytes.Buffer) error {
 	if err := validateLayout(state); err != nil {
 		return err
 	}
@@ -120,10 +124,9 @@ func Save(path string, state State) error {
 		}
 	}()
 
-	var shardBuf bytes.Buffer
 	for _, tab := range state.Tabs {
 		shardBuf.Reset()
-		enc := json.NewEncoder(&shardBuf)
+		enc := json.NewEncoder(shardBuf)
 		if err := enc.Encode(tabShard{Version: version, Tab: tab}); err != nil {
 			return err
 		}
@@ -151,7 +154,6 @@ func Save(path string, state State) error {
 		}
 		createdShardPaths = append(createdShardPaths, shardPath)
 	}
-	shardBuf = bytes.Buffer{}
 
 	manifestBytes, err := json.Marshal(manifest)
 	if err != nil {
@@ -263,24 +265,28 @@ func encodedContentsFit(tabs []Tab, limit int) bool {
 	if size > limit {
 		return false
 	}
+	// A byte expands by at most five more bytes. Once all remaining
+	// bytes fit even at that rate, no more scanning is necessary.
+	left := size - 2*len(tabs)
 	for _, tab := range tabs {
-		for _, r := range tab.Content {
-			switch r {
-			case '"', '\\', '\b', '\f', '\n', '\r', '\t':
+		for i := 0; i < len(tab.Content); i++ {
+			c := tab.Content[i]
+			switch {
+			case c == '"' || c == '\\' || c == '\b' || c == '\f' || c == '\n' || c == '\r' || c == '\t':
 				size++
-			case '<', '>', '&':
+			case c < ' ' || c == '<' || c == '>' || c == '&':
 				size += 5
-			case '\u2028', '\u2029':
-				size += 3
-			default:
-				if r < ' ' {
-					size += 5
-				}
+			case c == 0xe2 && i+2 < len(tab.Content) && tab.Content[i+1] == 0x80 && (tab.Content[i+2] == 0xa8 || tab.Content[i+2] == 0xa9):
+				size += 3 // JSON escapes U+2028 and U+2029 even with HTML escaping off.
 			}
 			if size > limit {
 				return false
 			}
+			if i&4095 == 4095 && left-i-1 <= (limit-size)/5 {
+				return true
+			}
 		}
+		left -= len(tab.Content)
 	}
 	return true
 }
@@ -559,9 +565,13 @@ func validateTabFields(tab Tab, split bool) error {
 	if len(tab.FoldedHeaders) > 4096 {
 		return fmt.Errorf("recovery tab has too many folds")
 	}
-	previous, lines := -1, strings.Count(tab.Content, "\n")+1
+	newlines := 0
+	if len(tab.FoldedHeaders) != 0 || tab.LineEndings != "" {
+		newlines = strings.Count(tab.Content, "\n")
+	}
+	previous := -1
 	for _, line := range tab.FoldedHeaders {
-		if line <= previous || line >= lines {
+		if line <= previous || line > newlines {
 			return fmt.Errorf("recovery tab has invalid fold header %d", line)
 		}
 		previous = line
@@ -576,12 +586,15 @@ func validateTabFields(tab Tab, split bool) error {
 	} else if tab.DiskDigest != "" {
 		return fmt.Errorf("untitled recovery tab has a disk digest")
 	}
+	// A valid UTF-8 string holds at least ceil(bytes/UTFMax) runes.
+	// Only a selection past that lower bound needs an exact count.
+	end := max(tab.SelectionStart, tab.SelectionEnd)
 	if !tab.Encoding.Valid() || !tab.DiskEncoding.Valid() || tab.LineEnding > document.CR || tab.SelectionStart < 0 || tab.SelectionEnd < 0 ||
-		tab.SelectionStart > utf8.RuneCountInString(tab.Content) || tab.SelectionEnd > utf8.RuneCountInString(tab.Content) {
+		end > len(tab.Content)/utf8.UTFMax && end > utf8.RuneCountInString(tab.Content) {
 		return fmt.Errorf("recovery tab has invalid editor state")
 	}
 	if tab.LineEndings != "" {
-		if len(tab.LineEndings) != strings.Count(tab.Content, "\n") || strings.IndexFunc(tab.LineEndings, func(code rune) bool { return code != 'W' && code != 'L' && code != 'M' }) >= 0 {
+		if len(tab.LineEndings) != newlines || strings.IndexFunc(tab.LineEndings, func(code rune) bool { return code != 'W' && code != 'L' && code != 'M' }) >= 0 {
 			return fmt.Errorf("recovery tab has invalid EOL sequence")
 		}
 	}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"math"
-	"sort"
 
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
@@ -17,55 +16,11 @@ var (
 	rightOverviewRulerID = tree.ID(page, "overview-ruler-right")
 )
 
-func (state *model) overviewRulerLines(doc *document.Document, value string) ([]int, int) {
-	if doc == nil || doc.Editor == nil {
-		return nil, 1
-	}
-	rev := doc.Editor.TrackEdits()
-	s := state.ensureDocSession(doc)
-	if s.hasOverviewRuler && s.overviewRuler.revision == rev && len(s.overviewRuler.lineStarts) > 0 {
-		return s.overviewRuler.lineStarts, s.overviewRuler.totalLines
-	}
-	starts := append(s.overviewRuler.lineStarts[:0], 0)
-	for i := 0; i < len(value); i++ {
-		if value[i] == '\n' {
-			starts = append(starts, i+1)
-		}
-	}
-	total := max(1, len(starts))
-	s.overviewRuler = overviewRulerCache{
-		revision:   rev,
-		lineStarts: starts,
-		totalLines: total,
-	}
-	s.hasOverviewRuler = true
-	return starts, total
-}
-
-func offsetToOverviewLine(lineStarts []int, byteOffset int) int {
-	if len(lineStarts) == 0 {
-		return 0
-	}
-	if byteOffset <= 0 {
-		return 0
-	}
-	idx := sort.SearchInts(lineStarts, byteOffset+1) - 1
-	if idx < 0 {
-		return 0
-	}
-	if idx >= len(lineStarts) {
-		return len(lineStarts) - 1
-	}
-	return idx
-}
-
 func (state *model) paintOverviewRuler(
 	canvas *gfx.Canvas,
 	bounds gfx.Rect,
 	pane int,
 	doc *document.Document,
-	value string,
-	ed *components.CodeEditor,
 	snapshot components.CodeEditorSnapshot,
 	bookmarks []int,
 ) {
@@ -105,7 +60,6 @@ func (state *model) paintOverviewRuler(
 		searchSpans = state.markedSpans
 	}
 
-	const exactLineScanLimit = 512 * 1024
 	totalLines := max(1, doc.LineCount())
 	denom := float32(totalLines)
 	yForLine := func(line int) float32 {
@@ -141,21 +95,9 @@ func (state *model) paintOverviewRuler(
 	if len(searchSpans) > 0 {
 		col := palette.accent
 		step := max(1, (len(searchSpans)+255)/256)
-		if len(value) <= exactLineScanLimit {
-			lineStarts, _ := state.overviewRulerLines(doc, value)
-			for i := 0; i < len(searchSpans); i += step {
-				ln := offsetToOverviewLine(lineStarts, searchSpans[i].Start)
-				y := yForLine(ln)
-				canvas.Fill(gfx.Rect{X: bounds.X + 3, Y: y, Width: max(2, bounds.Width-4), Height: 2.5}, col)
-			}
-		} else {
-			byteDenom := float32(max(1, len(value)))
-			spanH := max(1, bounds.Height-3)
-			for i := 0; i < len(searchSpans); i += step {
-				off := min(max(0, searchSpans[i].Start), len(value))
-				y := bounds.Y + (float32(off)/byteDenom)*spanH
-				canvas.Fill(gfx.Rect{X: bounds.X + 3, Y: y, Width: max(2, bounds.Width-4), Height: 2.5}, col)
-			}
+		for i := 0; i < len(searchSpans); i += step {
+			y := yForLine(doc.LineAtByte(searchSpans[i].Start) - 1)
+			canvas.Fill(gfx.Rect{X: bounds.X + 3, Y: y, Width: max(2, bounds.Width-4), Height: 2.5}, col)
 		}
 	}
 

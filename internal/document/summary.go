@@ -21,7 +21,7 @@ func (doc *Document) SummaryCounts(startRune, endRune int) SummaryCounts {
 // indices. Selections may be supplied in editor order rather than text order.
 func (doc *Document) SummaryCountsForRanges(ranges []text.Range) SummaryCounts {
 	value := doc.Editor.String()
-	breaks := doc.currentLineEndings()
+	labels, _ := doc.currentLFLabels()
 	defaultExtra := len(doc.newline) - 1
 	counts := SummaryCounts{Characters: doc.Editor.RuneCount(), Lines: 1, Bytes: len(value)}
 	var single [1]text.Span
@@ -46,8 +46,8 @@ func (doc *Document) SummaryCountsForRanges(ranges []text.Range) SummaryCounts {
 		case '\n':
 			counts.Characters--
 			extra := defaultExtra
-			if line := counts.Lines - 1; line < len(breaks) {
-				extra = len(breaks[line]) - 1
+			if line := counts.Lines - 1; line < len(labels) {
+				extra = len(lineEndingFromCode(labels[line])) - 1
 			}
 			counts.Bytes += extra
 			for len(spans) > 0 && spans[0].End <= index {

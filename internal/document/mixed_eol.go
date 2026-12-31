@@ -16,58 +16,49 @@ func normalizeLineEndings(value string) (string, string, []string) {
 	}
 	var normalized strings.Builder
 	normalized.Grow(len(value))
-	breaks := make([]string, 0, strings.Count(value, "\n")+strings.Count(value, "\r"))
+	var breaks []string
 	defaultNewline := "\n"
-	for index := 0; index < len(value); index++ {
-		ending := ""
-		switch value[index] {
+	start, count := 0, 0
+	for i := 0; i < len(value); i++ {
+		ending := "\n"
+		switch value[i] {
 		case '\r':
-			ending = "\r"
-			if index+1 < len(value) && value[index+1] == '\n' {
-				ending = "\r\n"
-				index++
-			}
-		case '\n':
-			ending = "\n"
-		}
-		if ending != "" {
-			if len(breaks) == 0 {
-				defaultNewline = ending
-			}
-			breaks = append(breaks, ending)
+			normalized.WriteString(value[start:i])
 			normalized.WriteByte('\n')
-		} else {
-			normalized.WriteByte(value[index])
+			ending = "\r"
+			if i+1 < len(value) && value[i+1] == '\n' {
+				ending = "\r\n"
+				i++
+			}
+			start = i + 1
+		case '\n':
+		default:
+			continue
 		}
+		if count == 0 {
+			defaultNewline = ending
+		} else if ending != defaultNewline && breaks == nil {
+			// Only mixed files need one entry per line. Reconstruct the
+			// uniform prefix when the first different separator appears.
+			rest := value[i+1:]
+			remaining := strings.Count(rest, "\r") + strings.Count(rest, "\n") - strings.Count(rest, "\r\n")
+			breaks = make([]string, count, count+1+remaining)
+			for j := range breaks {
+				breaks[j] = defaultNewline
+			}
+		}
+		if breaks != nil {
+			breaks = append(breaks, ending)
+		}
+		count++
 	}
-	if !hasMixedBreaks(breaks) {
-		breaks = nil
-	}
+	normalized.WriteString(value[start:])
 	return normalized.String(), defaultNewline, breaks
 }
 
-func hasMixedBreaks(breaks []string) bool {
-	if len(breaks) < 2 {
-		return false
-	}
-	for _, ending := range breaks[1:] {
-		if ending != breaks[0] {
-			return true
-		}
-	}
-	return false
-}
-
 func (doc *Document) MixedLineEndings() bool {
-	return hasMixedBreaks(doc.currentLineEndings())
-}
-
-func (doc *Document) currentLineEndings() []string {
-	_, err := doc.currentLFLabels()
-	if err != nil || doc.eolUniform {
-		return nil
-	}
-	return doc.eolCache
+	labels, err := doc.currentLFLabels()
+	return err == nil && !doc.eolUniform && len(labels) > 1 && !uniformLFLabels(labels[1:], labels[0])
 }
 
 func (doc *Document) currentLFLabels() ([]byte, error) {
@@ -82,14 +73,6 @@ func (doc *Document) currentLFLabels() ([]byte, error) {
 		doc.eolLabels, _ = doc.Editor.LFLabels(doc.eolLabels[:0])
 		if cap(doc.eolLabels) > 64 && len(doc.eolLabels) < cap(doc.eolLabels)/4 {
 			doc.eolLabels = append([]byte(nil), doc.eolLabels...)
-		}
-		if cap(doc.eolCache) < len(doc.eolLabels) || cap(doc.eolCache) > 64 && len(doc.eolLabels) < cap(doc.eolCache)/4 {
-			doc.eolCache = make([]string, len(doc.eolLabels))
-		} else {
-			doc.eolCache = doc.eolCache[:len(doc.eolLabels)]
-		}
-		for index, code := range doc.eolLabels {
-			doc.eolCache[index] = lineEndingFromCode(code)
 		}
 		doc.eolRevision, doc.eolCacheValid = revision, true
 		doc.eolCacheEOL, doc.eolUniform = doc.newline, uniformLFLabels(doc.eolLabels, lineEndingCode(doc.newline))
@@ -180,19 +163,23 @@ func mapLFLineEndings(change text.LFLabelReplacement) []byte {
 }
 
 func (doc *Document) LineEndingAt(line int) string {
-	if breaks := doc.currentLineEndings(); line >= 0 && line < len(breaks) {
-		return breaks[line]
+	if labels, err := doc.currentLFLabels(); err == nil && line >= 0 && line < len(labels) {
+		return lineEndingFromCode(labels[line])
 	}
 	return doc.newline
 }
 
 func (doc *Document) EOLLabels(dst []string) []string {
 	dst = dst[:0]
-	for _, ending := range doc.currentLineEndings() {
-		switch ending {
-		case "\r\n":
+	labels, err := doc.currentLFLabels()
+	if err != nil || doc.eolUniform {
+		return dst
+	}
+	for _, code := range labels {
+		switch code {
+		case 'W':
 			dst = append(dst, "CRLF")
-		case "\r":
+		case 'M':
 			dst = append(dst, "CR")
 		default:
 			dst = append(dst, "LF")
@@ -283,7 +270,7 @@ func (doc *Document) TextRangeWithLineEndings(selection text.Range) (string, err
 	if doc.eolUniform {
 		return strings.ReplaceAll(selected, "\n", doc.newline), nil
 	}
-	line := strings.Count(value[:startByte], "\n")
+	line := doc.LineAtByte(startByte) - 1
 	var physical strings.Builder
 	physical.Grow(len(selected))
 	for next := firstBreak; next >= 0; next = strings.IndexByte(selected, '\n') {
@@ -310,17 +297,16 @@ func (doc *Document) physicalValue(value string) (string, error) {
 	if doc.eolUniform {
 		return strings.ReplaceAll(value, "\n", doc.newline), nil
 	}
-	breaks := lineEndingsFromLabels(labels)
 	var physical strings.Builder
-	physical.Grow(len(value) + len(breaks))
+	physical.Grow(len(value) + len(labels))
 	line, start := 0, 0
 	for index := 0; index < len(value); index++ {
 		if value[index] == '\n' {
-			if index == start && line > 0 && breaks[line-1] == "\r" && breaks[line] == "\n" {
+			if index == start && line > 0 && labels[line-1] == 'M' && labels[line] == 'L' {
 				return "", fmt.Errorf("adjacent CR and LF would merge; convert line endings before saving")
 			}
 			physical.WriteString(value[start:index])
-			physical.WriteString(breaks[line])
+			physical.WriteString(lineEndingFromCode(labels[line]))
 			line++
 			start = index + 1
 		}

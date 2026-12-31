@@ -108,54 +108,84 @@ func (state *model) paintTabDragSplitOverlay(canvas *gfx.Canvas, bounds gfx.Rect
 	canvas.LabelCenter(label, pill, gfx.TextStyle{Size: 12.5, Weight: gfx.WeightSemibold, Color: palette.text})
 }
 
-func singleEditPlainASCII(editor *text.Editor, cursor, revision uint64, value string) (bool, bool) {
-	edits, next, complete := editor.EditsSince(cursor, nil)
+// Only a single primitive edit addresses the inserted bytes in the final
+// snapshot directly. Earlier edits of a batch may have moved or disappeared.
+func singleEditBytes(editor *text.Editor, cursor, revision uint64, value string) (string, bool) {
+	if revision != cursor+1 {
+		return "", false
+	}
+	var scratch [1]text.Edit
+	edits, next, complete := editor.EditsSince(cursor, scratch[:0])
 	if !complete || next != revision || len(edits) != 1 {
-		return false, false
+		return "", false
 	}
 	edit := edits[0]
 	if edit.Start < 0 || edit.Inserted < 0 || edit.Start > len(value) || edit.Inserted > len(value)-edit.Start {
-		return false, false
+		return "", false
 	}
-	return lightweightPlainASCII(value[edit.Start : edit.Start+edit.Inserted]), true
+	return value[edit.Start : edit.Start+edit.Inserted], true
 }
 
-func (state *model) cachedLightweightPlainASCII(doc *document.Document, value string) bool {
-	if doc == nil || doc.Editor == nil {
-		return lightweightPlainASCII(value)
+// Look for characters in the control table independently of bidi shaping.
+// Most non-ASCII text needs its original glyphs, not control substitutions.
+func hasEditorControls(value string) bool {
+	for _, r := range value {
+		if r > controlUnicodeCharacters[len(controlUnicodeCharacters)-1].character || r >= ' ' && r < 0x7f {
+			continue
+		}
+		if _, ok := abbreviationOf(controlUnicodeCharacters[:], r); ok {
+			return true
+		}
 	}
-	revision := doc.Editor.TrackEdits()
-	_, composing := doc.Editor.Composition()
-	if composing || state.provisional.doc == doc {
+	return false
+}
+
+func (state *model) editorTextFlags(doc *document.Document, value string) lightweightPlainCacheEntry {
+	editor := doc.Editor
+	revision := editor.TrackEdits()
+	_, composing := editor.Composition()
+	provisional := composing || state.provisional.doc == doc
+	check := value
+	if provisional {
 		delete(state.lightweightPlainCache, doc)
-		return lightweightPlainASCII(value)
+	} else if cached, ok := state.lightweightPlainCache[doc]; ok && cached.editor == editor {
+		if cached.revision == revision {
+			return cached
+		}
+		if !cached.controls {
+			if inserted, usable := singleEditBytes(editor, cached.revision, revision, value); usable {
+				check = inserted
+			}
+		}
 	}
-	cached, ok := state.lightweightPlainCache[doc]
-	if ok && cached.editor == doc.Editor && cached.revision == revision {
-		return cached.plain
+	// Viva normalizes invalid UTF-8. Equal rune and byte counts therefore
+	// prove ASCII, including after deleting the final non-ASCII character.
+	ascii := editor.RuneCount() == len(value)
+	var controls bool
+	if ascii {
+		controls = !lightweightPlainASCII(check)
+	} else {
+		controls = hasEditorControls(check)
 	}
-	plain, usable := false, false
-	if ok && cached.editor == doc.Editor && cached.plain {
-		plain, usable = singleEditPlainASCII(doc.Editor, cached.revision, revision, value)
-	}
-	if !usable {
-		plain = lightweightPlainASCII(value)
+	flags := lightweightPlainCacheEntry{editor: editor, revision: revision, plain: ascii && !controls, controls: controls}
+	if provisional {
+		return flags
 	}
 	if state.lightweightPlainCache == nil {
 		state.lightweightPlainCache = make(map[*document.Document]lightweightPlainCacheEntry)
 	}
-	state.lightweightPlainCache[doc] = lightweightPlainCacheEntry{editor: doc.Editor, revision: revision, plain: plain}
-	return plain
+	state.lightweightPlainCache[doc] = flags
+	return flags
 }
 
-func (state *model) shouldUseShapedEditor(doc *document.Document, value string) bool {
-	if doc == nil || doc.RTL {
-		return true
+func (state *model) editorPresentation(doc *document.Document, value string) (bool, []components.CodeRepresentation) {
+	flags := state.editorTextFlags(doc, value)
+	var reps []components.CodeRepresentation
+	if flags.controls || state.showNonPrinting && !flags.plain {
+		reps = state.codeRepresentations()
 	}
-	if (doc.Lightweight() || !state.fontLigatures || len(value) >= plainASCIICacheThresholdBytes) && state.cachedLightweightPlainASCII(doc, value) {
-		return false
-	}
-	return true
+	shape := doc.RTL || !flags.plain || state.fontLigatures && !doc.Lightweight() && len(value) < plainASCIICacheThresholdBytes
+	return shape, reps
 }
 
 func (state *model) advanceSmoothWheel(canvas *gfx.Canvas, pane int) {
@@ -224,17 +254,14 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 	if pane == 1 {
 		id, barID, horizontalID = rightEditorID, rightScrollbarID, rightHorizontalID
 	}
-	representations := state.codeRepresentations()
-	if (doc.Lightweight() || len(value) >= plainASCIICacheThresholdBytes) && state.cachedLightweightPlainASCII(doc, value) {
-		representations = nil
-	}
+	shaped, representations := state.editorPresentation(doc, value)
 	state.advanceSmoothWheel(canvas, pane)
 	showEmptyLaunchpad := !state.splitEnabled && !state.distractionFree && !state.postIt.active &&
 		len(state.space.Documents) == 1 && state.space.IsSoleBlankUntitled() && doc.Editor.RuneCount() == 0 &&
 		!state.editorCommandFocusBlocked() && state.commandPalette == nil
 	snapshot := components.CodeEditorSnapshot{
 		ID: id, Label: "Text editor", Value: value,
-		ShapedBidi: state.shouldUseShapedEditor(doc, value), Direction: editorDirection(doc),
+		ShapedBidi: shaped, Direction: editorDirection(doc),
 		ReadOnly:       paneReadOnly,
 		MarkerGutter:   true,
 		ShowCaret:      selection.Start == selection.End,
@@ -437,7 +464,7 @@ func (state *model) paintPane(canvas *gfx.Canvas, bounds gfx.Rect, pane int, doc
 	ed := state.codeEditorForPane(pane)
 	ed.Paint(canvas, theme, editorBounds, snapshot)
 	if showOverviewRuler {
-		state.paintOverviewRuler(canvas, rulerBounds, pane, doc, value, ed, snapshot, bookmarks)
+		state.paintOverviewRuler(canvas, rulerBounds, pane, doc, snapshot, bookmarks)
 	}
 	if s := state.docSession(doc); s != nil && s.pendingFollowBottom {
 		s.pendingFollowBottom = false

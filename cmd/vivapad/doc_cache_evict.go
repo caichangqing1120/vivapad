@@ -124,8 +124,6 @@ func (state *model) evictDocDerivedCaches(doc *document.Document) {
 	delete(state.udlHighlights, doc)
 	state.dropDocPerfCaches(doc)
 	if s := state.docSession(doc); s != nil {
-		s.overviewRuler = overviewRulerCache{}
-		s.hasOverviewRuler = false
 		s.logTimeline = logTimelineCacheEntry{}
 		s.hasLogTimeline = false
 		s.markdownAST = markdownASTCache{}

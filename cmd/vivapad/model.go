@@ -391,6 +391,7 @@ type lightweightPlainCacheEntry struct {
 	editor   *text.Editor
 	revision uint64
 	plain    bool
+	controls bool
 }
 
 type model struct {

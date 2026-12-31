@@ -77,7 +77,7 @@ func TestLightweightPlainCacheDoesNotStoreCompositionPreedit(t *testing.T) {
 		t.Fatal("fixture did not start provisional composition")
 	}
 	paintLightweightForTest(state, doc, canvas)
-	if state.cachedLightweightPlainASCII(doc, doc.Editor.String()) {
+	if state.editorTextFlags(doc, doc.Editor.String()).plain {
 		t.Fatal("provisional control character reused the committed plain cache")
 	}
 	if _, cached := state.lightweightPlainCache[doc]; cached {
@@ -91,7 +91,7 @@ func TestLightweightPlainCacheDoesNotStoreCompositionPreedit(t *testing.T) {
 	}
 	sendComposition(t, input, text.CompositionUpdate, "\x7f")
 	paintLightweightForTest(state, doc, canvas)
-	if state.cachedLightweightPlainASCII(doc, doc.Editor.String()) {
+	if state.editorTextFlags(doc, doc.Editor.String()).plain {
 		t.Fatal("second preedit reused stale committed classification")
 	}
 	sendComposition(t, input, text.CompositionResult, "\x7f")
@@ -116,7 +116,7 @@ func TestLightweightPlainCacheDoesNotStoreLegacyMarkedText(t *testing.T) {
 		t.Fatal("fixture did not start legacy marked text")
 	}
 	paintLightweightForTest(state, doc, canvas)
-	if state.cachedLightweightPlainASCII(doc, doc.Editor.String()) {
+	if state.editorTextFlags(doc, doc.Editor.String()).plain {
 		t.Fatal("legacy marked control character reused committed cache")
 	}
 	if _, cached := state.lightweightPlainCache[doc]; cached {
@@ -149,8 +149,8 @@ func TestSingleEditPlainASCIIUsesFinalInsertedBytesOnly(t *testing.T) {
 			editor := text.NewEditor("abc")
 			cursor := editor.TrackEdits()
 			scenario.change(editor)
-			plain, usable := singleEditPlainASCII(editor, cursor, editor.TrackEdits(), editor.String())
-			if !usable || plain != scenario.plain {
+			inserted, usable := singleEditBytes(editor, cursor, editor.TrackEdits(), editor.String())
+			if plain := lightweightPlainASCII(inserted); !usable || plain != scenario.plain {
 				t.Fatalf("classification = %t, usable = %t, want %t, true", plain, usable, scenario.plain)
 			}
 		})
@@ -163,8 +163,8 @@ func TestSingleEditPlainASCIIUsesFinalInsertedBytesOnly(t *testing.T) {
 	if !editor.Undo() {
 		t.Fatal("single ASCII edit was not undoable")
 	}
-	if plain, usable := singleEditPlainASCII(editor, cursor, editor.TrackEdits(), editor.String()); !usable || !plain {
-		t.Fatalf("Undo deletion = %t, usable = %t", plain, usable)
+	if inserted, usable := singleEditBytes(editor, cursor, editor.TrackEdits(), editor.String()); !usable || !lightweightPlainASCII(inserted) {
+		t.Fatalf("Undo deletion = %q, usable = %t", inserted, usable)
 	}
 }
 
@@ -177,16 +177,16 @@ func TestSingleEditPlainASCIIRejectsMultipleChanges(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if plain, usable := singleEditPlainASCII(editor, cursor, editor.TrackEdits(), editor.String()); usable {
-		t.Fatalf("multi-selection edit used single-edit path: plain = %t", plain)
+	if inserted, usable := singleEditBytes(editor, cursor, editor.TrackEdits(), editor.String()); usable {
+		t.Fatalf("multi-selection edit used single-edit path: inserted = %q", inserted)
 	}
 
 	editor = text.NewEditor("abc")
 	cursor = editor.TrackEdits()
 	editor.Insert("x")
 	editor.Insert("\x01")
-	if plain, usable := singleEditPlainASCII(editor, cursor, editor.TrackEdits(), editor.String()); usable {
-		t.Fatalf("two unpainted edits used single-edit path: plain = %t", plain)
+	if inserted, usable := singleEditBytes(editor, cursor, editor.TrackEdits(), editor.String()); usable {
+		t.Fatalf("two unpainted edits used single-edit path: inserted = %q", inserted)
 	}
 
 	editor = text.NewEditor("abc")
@@ -194,8 +194,8 @@ func TestSingleEditPlainASCIIRejectsMultipleChanges(t *testing.T) {
 	for range text.EditJournalLimit + 1 {
 		editor.Insert("x")
 	}
-	if plain, usable := singleEditPlainASCII(editor, cursor, editor.TrackEdits(), editor.String()); usable {
-		t.Fatalf("expired edit journal used single-edit path: plain = %t", plain)
+	if inserted, usable := singleEditBytes(editor, cursor, editor.TrackEdits(), editor.String()); usable {
+		t.Fatalf("expired edit journal used single-edit path: inserted = %q", inserted)
 	}
 }
 
