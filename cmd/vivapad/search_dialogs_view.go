@@ -295,6 +295,14 @@ func (state *model) paintSearch(canvas *gfx.Canvas, width, y float32) {
 	}
 }
 
+func (state *model) submitGoTo() gfx.ID {
+	state.goToLine()
+	if state.goToOpen {
+		return goToFieldID
+	}
+	return state.commandEditorFocusID()
+}
+
 func (state *model) paintGoTo(canvas *gfx.Canvas, width, y float32) {
 	palette := state.palette()
 	canvas.Fill(gfx.Rect{Y: y, Width: width, Height: goToHeight}, palette.menuBar)
@@ -309,12 +317,13 @@ func (state *model) paintGoTo(canvas *gfx.Canvas, width, y float32) {
 	canvas.RoundedBorder(button, 6, 1, palette.border, palette.toolbar)
 	canvas.LabelCenter(state.preferenceText("Go"), button, gfx.TextStyle{Size: 12, Color: palette.text})
 	if hitButton(canvas, goToButtonID, button, state.preferenceText("Go to line")) {
-		state.goToLine()
+		canvas.RequestFocus(state.submitGoTo())
 	}
 	closeBounds := gfx.Rect{X: width - 29, Y: y + 9, Width: 22, Height: 22}
 	canvas.DrawIcon(closeIcon, controlIconBounds(closeBounds), palette.muted)
 	if hitButton(canvas, goToCloseID, closeBounds, state.preferenceText("Close go to line")) {
 		state.goToOpen = false
+		canvas.RequestFocus(state.commandEditorFocusID())
 	}
 }
 

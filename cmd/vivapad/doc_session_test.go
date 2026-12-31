@@ -79,8 +79,7 @@ func TestAllDocumentKeyedMapsCleanedOnRelease(t *testing.T) {
 	s.stickyScroll.storeTotalLines(doc.Editor, 1, 31, 10)
 	s.scratchTitle = scratchTitleCacheEntry{revision: 1, title: "draft"}
 	s.hasScratchTitle = true
-	s.docText = docTextCacheEntry{revision: 1, value: "architecture leak guard payload"}
-	s.hasDocText = true
+	s.statusSel = statusSelectionCache{chars: 1, lines: 1, summary: "architecture leak guard payload"}
 	s.hasLogTimeline = true
 	s.pendingFollowBottom = true
 

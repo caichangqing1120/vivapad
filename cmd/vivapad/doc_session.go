@@ -9,12 +9,6 @@ import (
 	"vivapad/internal/outline"
 )
 
-type overviewRulerCache struct {
-	revision   uint64
-	lineStarts []int
-	totalLines int
-}
-
 type markdownASTCache struct {
 	revision uint64
 	blocks   []markdown.Block
@@ -43,12 +37,9 @@ type outlineSessionCache struct {
 }
 
 type statusSelectionCache struct {
-	revision  uint64
-	start     int
-	end       int
-	chineseUI bool
-	summary   string
-	valid     bool
+	chars, lines int
+	chineseUI    bool
+	summary      string
 }
 
 // docSession aggregates per-document auxiliary caches and lightweight UI state
@@ -66,12 +57,8 @@ type docSession struct {
 	stickyScroll               stickyScrollSessionCache
 	scratchTitle               scratchTitleCacheEntry
 	hasScratchTitle            bool
-	docText                    docTextCacheEntry
-	hasDocText                 bool
 	logTimeline                logTimelineCacheEntry
 	hasLogTimeline             bool
-	overviewRuler              overviewRulerCache
-	hasOverviewRuler           bool
 	markdownAST                markdownASTCache
 	hasMarkdownAST             bool
 	outline                    outlineSessionCache

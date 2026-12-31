@@ -22,10 +22,9 @@ func TestPruneBackgroundDocCachesKeepsVisibleAndEvictsLRU(t *testing.T) {
 		state.asyncHighlighters[doc] = syntax.NewAsyncLineHighlighter(".go", &shared, func() {})
 		state.foldCache[doc] = foldCache{value: doc.Editor.String()}
 		session := state.ensureDocSession(doc)
-		session.docText = docTextCacheEntry{revision: doc.Editor.TrackEdits(), value: doc.Editor.String()}
-		session.hasDocText = true
-		session.overviewRuler = overviewRulerCache{totalLines: 2, lineStarts: []int{0, 20}}
-		session.hasOverviewRuler = true
+		session.logTimeline = logTimelineCacheEntry{rev: doc.Editor.TrackEdits(), size: 42}
+		session.hasLogTimeline = true
+		session.statusSel = statusSelectionCache{chars: 8, lines: 2, summary: "Sel: 8 (2L)"}
 	}
 	// User fold intent, document text, undo history and caret must survive cache eviction.
 	state.folded[docs[0]] = map[int]bool{1: true}
@@ -72,7 +71,7 @@ func TestPruneBackgroundDocCachesKeepsVisibleAndEvictsLRU(t *testing.T) {
 	if _, ok := state.udlHighlights[docs[0]]; ok {
 		t.Fatal("oldest background tab kept its UDL highlight cache")
 	}
-	if session := state.docSession(docs[0]); session.hasDocText || session.hasOverviewRuler {
+	if session := state.docSession(docs[0]); session.hasLogTimeline || session.statusSel.summary != "" {
 		t.Fatal("oldest background tab kept derived session caches")
 	}
 	if got := docs[0].Editor.String(); got != textBefore {

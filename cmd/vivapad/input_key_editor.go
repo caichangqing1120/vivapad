@@ -437,8 +437,7 @@ func (state *model) handleEditorAndDialogBodyKey(event gfx.KeyEvent) gfx.EventRe
 		return gfx.EventResult{Handled: true, Repaint: true}
 	}
 	if event.Target == goToFieldID && event.Key == gfx.KeyEnter {
-		state.goToLine()
-		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.commandEditorFocusID()}
+		return gfx.EventResult{Handled: true, Repaint: true, Focus: state.submitGoTo()}
 	}
 	if state.incrementOpen && event.Target == incrementQueryID && event.Key == gfx.KeyEnter {
 		state.findIncremental(event.Modifiers&gfx.ModifierShift != 0, true)

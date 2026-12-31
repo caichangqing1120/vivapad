@@ -51,20 +51,12 @@ type Document struct {
 	eolCacheEOL      string
 	eolUniform       bool
 	eolLabels        []byte
-	eolCache         []string
 	uniformEOL       bool
 
 	savedMatchValid  bool
 	savedMatchEditor *text.Editor
 	savedMatchRev    uint64
 	savedMatches     bool
-
-	lineCountValid  bool
-	lineCountEditor *text.Editor
-	lineCountRev    uint64
-	lineCountCursor uint64
-	lineCountVal    int
-	lineCountBuf    []text.LineEdit
 
 	posCacheValid  bool
 	posCacheEditor *text.Editor
@@ -74,9 +66,8 @@ type Document struct {
 	posCacheCol    int
 
 	lineIndex        *lineIndex
-	lineIndexValid   bool
+	initialLineCount int
 	lineIndexEditor  *text.Editor
-	lineIndexRev     uint64
 	lineIndexCursor  uint64
 	lineIndexBuf     []text.LineEdit
 	lineIndexOffsets []int64
@@ -113,19 +104,31 @@ func New(name string) *Document {
 // producer yet. Callers that own a final editor enable it with
 // bindChangeHistory once the editor can no longer be replaced.
 func newDocument(name string, editor *text.Editor) *Document {
-	doc := &Document{Name: name, Editor: editor, newline: "\n", savedNewline: "\n"}
-	lfCount := strings.Count(editor.String(), "\n")
-	labels := bytes.Repeat([]byte{'L'}, lfCount)
-	if editor.TrackLFLabels(labels, 'L', mapLFLineEndings) {
+	return newDocumentWithEndings(name, editor, "\n", nil)
+}
+
+// Install labels once, before enabling any undoable operations.
+func newDocumentWithEndings(name string, editor *text.Editor, newline string, breaks []string) *Document {
+	doc := &Document{Name: name, Editor: editor, newline: newline, savedNewline: newline}
+	lfCount := len(breaks)
+	if lfCount == 0 {
+		lfCount = strings.Count(editor.String(), "\n")
+	}
+	code := lineEndingCode(newline)
+	labels := bytes.Repeat([]byte{code}, lfCount)
+	for i, ending := range breaks {
+		labels[i] = lineEndingCode(ending)
+	}
+	if editor.TrackLFLabels(labels, code, mapLFLineEndings) {
 		doc.eolEditor = editor
+		if len(breaks) != 0 {
+			doc.savedEOL = string(labels)
+		}
 	}
 	editor.SetSavePoint()
-	cursor := editor.TrackLineEdits()
-	doc.lineCountValid = true
-	doc.lineCountEditor = editor
-	doc.lineCountRev = cursor
-	doc.lineCountCursor = cursor
-	doc.lineCountVal = lfCount + 1
+	doc.lineIndexCursor = editor.TrackLineEdits()
+	doc.lineIndexEditor = editor
+	doc.initialLineCount = lfCount + 1
 	return doc
 }
 
@@ -169,28 +172,19 @@ func open(path string, selected *Encoding, maxBytes int64) (*Document, error) {
 	value, newline, breaks := normalizeLineEndings(file.value)
 	// Build the final editor first: there is no empty editor to replace and
 	// therefore no chance that a throwaway editor becomes the history source.
-	doc := newDocument(filepath.Base(file.path), text.NewEditor(value))
+	doc := newDocumentWithEndings(filepath.Base(file.path), text.NewEditor(value), newline, breaks)
 	doc.lightweight = int64(len(file.data)) >= LightweightThreshold ||
-		(int64(len(file.data)) >= LongLineThreshold && !strings.Contains(value, "\n"))
-	doc.Path, doc.newline, doc.encoding = file.path, newline, file.encoding
-	labels := bytes.Repeat([]byte{lineEndingCode(newline)}, strings.Count(value, "\n"))
-	for index, ending := range breaks {
-		labels[index] = lineEndingCode(ending)
-	}
-	if !doc.Editor.SetLFLabels(labels, lineEndingCode(newline)) {
+		(int64(len(file.data)) >= LongLineThreshold && doc.initialLineCount == 1)
+	doc.Path, doc.encoding = file.path, file.encoding
+	if doc.eolEditor == nil {
 		return nil, fmt.Errorf("%s: cannot initialize EOL labels", file.path)
 	}
-	if len(breaks) != 0 {
-		doc.savedEOL = string(labels)
-	}
 	doc.Editor.MoveTo(0, false)
-	doc.Editor.SetSavePoint()
-	doc.Editor.TrackLineEdits()
 	// A plain UTF-8 file without CR bytes decodes and normalizes to the exact
 	// same bytes as the disk snapshot, so one SHA-256 covers both digests.
 	sameBytes := file.encoding == UTF8 && bytes.IndexByte(file.data, '\r') < 0
 	doc.setSavedSnapshot(value, file.data, sameBytes)
-	doc.savedNewline, doc.savedEncoding = newline, file.encoding
+	doc.savedEncoding = file.encoding
 	// Bind only after the editor is final and before the first undoable edit.
 	if !doc.lightweight {
 		doc.bindChangeHistory()
@@ -832,15 +826,7 @@ func (doc *Document) Position() (line, column int) {
 	if doc.posCacheValid && doc.posCacheEditor == editor && doc.posCacheRev == rev && doc.posCacheCaret == caret {
 		return doc.posCacheLine, doc.posCacheCol
 	}
-	if doc.lineIndex == nil || doc.lineIndexEditor != editor || !doc.lineIndexValid {
-		doc.rebuildLineIndex(editor, rev)
-	} else if doc.lineIndexRev != rev {
-		if !doc.syncLineIndex(editor, rev) {
-			doc.rebuildLineIndex(editor, rev)
-		}
-	}
-	byteOffset := int64(editor.ByteOffset(caret))
-	ordinal, lineStart := doc.lineIndex.lineAtByte(byteOffset)
+	ordinal, lineStart := doc.currentLineIndex().lineAtByte(int64(editor.ByteOffset(caret)))
 	lineStartRune := editor.RuneIndex(int(lineStart))
 	line = ordinal + 1
 	column = caret - lineStartRune + 1
@@ -856,21 +842,24 @@ func (doc *Document) Position() (line, column int) {
 	return line, column
 }
 
-func (doc *Document) rebuildLineIndex(editor *text.Editor, rev uint64) {
-	doc.lineIndex = buildLineIndex(editor.String())
-	doc.lineIndexValid = true
-	doc.lineIndexEditor = editor
-	doc.lineIndexRev = rev
-	doc.lineIndexCursor = editor.TrackLineEdits()
+// LineAtByte returns the one-based logical line containing a UTF-8 offset
+// in the editable text. Offsets outside the text clamp to its first/last line.
+func (doc *Document) LineAtByte(offset int) int {
+	ordinal, _ := doc.currentLineIndex().lineAtByte(int64(offset))
+	return ordinal + 1
 }
 
-func (doc *Document) syncLineIndex(editor *text.Editor, rev uint64) bool {
-	if doc.lineIndex == nil || !doc.lineIndexValid || doc.lineIndexEditor != editor {
-		return false
+func (doc *Document) currentLineIndex() *lineIndex {
+	editor := doc.Editor
+	if doc.lineIndex == nil || doc.lineIndexEditor != editor || (doc.lineIndexCursor != editor.TrackEdits() && !doc.syncLineIndex(editor)) {
+		doc.lineIndex = buildLineIndex(editor.String())
+		doc.lineIndexEditor = editor
+		doc.lineIndexCursor = editor.TrackLineEdits()
 	}
-	if doc.lineIndexRev == rev {
-		return true
-	}
+	return doc.lineIndex
+}
+
+func (doc *Document) syncLineIndex(editor *text.Editor) bool {
 	edits, next, complete := editor.LineEditsSince(doc.lineIndexCursor, doc.lineIndexBuf[:0])
 	doc.lineIndexBuf = edits[:0]
 	if !complete {
@@ -878,7 +867,6 @@ func (doc *Document) syncLineIndex(editor *text.Editor, rev uint64) bool {
 	}
 	if len(edits) == 0 {
 		doc.lineIndexCursor = next
-		doc.lineIndexRev = rev
 		return true
 	}
 	hasInsertedNewline := false
@@ -932,7 +920,6 @@ func (doc *Document) syncLineIndex(editor *text.Editor, rev uint64) bool {
 		}
 	}
 	doc.lineIndexCursor = next
-	doc.lineIndexRev = rev
 	return true
 }
 
@@ -940,31 +927,10 @@ func (doc *Document) LineCount() int {
 	if doc.large != nil {
 		return doc.LargeLineCount()
 	}
-	rev := doc.Editor.TrackEdits()
-	if doc.lineCountValid && doc.lineCountEditor == doc.Editor {
-		if doc.lineCountRev == rev {
-			return doc.lineCountVal
-		}
-		edits, next, complete := doc.Editor.LineEditsSince(doc.lineCountCursor, doc.lineCountBuf[:0])
-		doc.lineCountBuf = edits[:0]
-		if complete {
-			for _, edit := range edits {
-				doc.lineCountVal += edit.InsertedLines - edit.RemovedLines
-			}
-			if doc.lineCountVal < 1 {
-				doc.lineCountVal = 1
-			}
-			doc.lineCountCursor = next
-			doc.lineCountRev = rev
-			return doc.lineCountVal
-		}
+	// A newly opened, inactive tab already counted LF labels. Build the
+	// positional index lazily and maintain just one journal cursor thereafter.
+	if doc.lineIndex == nil && doc.lineIndexEditor == doc.Editor && doc.initialLineCount > 0 && doc.lineIndexCursor == doc.Editor.TrackEdits() {
+		return doc.initialLineCount
 	}
-	cursor := doc.Editor.TrackLineEdits()
-	count := strings.Count(doc.Editor.String(), "\n") + 1
-	doc.lineCountValid = true
-	doc.lineCountEditor = doc.Editor
-	doc.lineCountRev = rev
-	doc.lineCountCursor = cursor
-	doc.lineCountVal = count
-	return count
+	return doc.currentLineIndex().totalLines
 }

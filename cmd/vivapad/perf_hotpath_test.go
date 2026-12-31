@@ -20,7 +20,7 @@ func TestPerfHotpathShapedEditorThreshold(t *testing.T) {
 	// Small ASCII document (< 256 KiB) keeps ShapedBidi enabled for ligatures.
 	smallDoc := state.space.NewDocument()
 	smallDoc.Editor.Insert("func small(a, b int) bool { return a != b && a >= b }\n")
-	if !state.shouldUseShapedEditor(smallDoc, smallDoc.Editor.String()) {
+	if shaped, _ := state.editorPresentation(smallDoc, smallDoc.Editor.String()); !shaped {
 		t.Fatal("small ASCII doc with fontLigatures=true should keep ShapedBidi enabled")
 	}
 
@@ -31,17 +31,17 @@ func TestPerfHotpathShapedEditorThreshold(t *testing.T) {
 	}
 	largeDoc := state.space.NewDocument()
 	largeDoc.Editor.Insert(largeASCII)
-	if state.shouldUseShapedEditor(largeDoc, state.cachedDocText(largeDoc)) {
+	if shaped, _ := state.editorPresentation(largeDoc, state.cachedDocText(largeDoc)); shaped {
 		t.Fatal("medium/large pure-ASCII doc (>= 256 KiB) should bypass ShapedBidi fast path")
 	}
 
 	// Single-edit ASCII insertion keeps fast path; inserting non-ASCII re-enables ShapedBidi.
 	largeDoc.Editor.Insert("// plain ascii comment\n")
-	if state.shouldUseShapedEditor(largeDoc, state.cachedDocText(largeDoc)) {
+	if shaped, _ := state.editorPresentation(largeDoc, state.cachedDocText(largeDoc)); shaped {
 		t.Fatal("pure-ASCII edit on large doc should remain on non-ShapedBidi fast path")
 	}
 	largeDoc.Editor.Insert("// 中文注释\n")
-	if !state.shouldUseShapedEditor(largeDoc, state.cachedDocText(largeDoc)) {
+	if shaped, _ := state.editorPresentation(largeDoc, state.cachedDocText(largeDoc)); !shaped {
 		t.Fatal("large doc containing non-ASCII text must re-enable ShapedBidi")
 	}
 
@@ -49,7 +49,7 @@ func TestPerfHotpathShapedEditorThreshold(t *testing.T) {
 	rtlDoc := state.space.NewDocument()
 	rtlDoc.Editor.Insert(largeASCII)
 	rtlDoc.RTL = true
-	if !state.shouldUseShapedEditor(rtlDoc, state.cachedDocText(rtlDoc)) {
+	if shaped, _ := state.editorPresentation(rtlDoc, state.cachedDocText(rtlDoc)); !shaped {
 		t.Fatal("RTL document must always use ShapedBidi")
 	}
 }

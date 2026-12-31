@@ -2,8 +2,6 @@ package main
 
 import (
 	"fmt"
-	"strings"
-	"unicode/utf8"
 
 	"github.com/vivaui/viva/gfx"
 	"vivapad/internal/document"
@@ -22,22 +20,16 @@ func (state *model) statusSelectionSummary(doc *document.Document) string {
 	if sel.Start == sel.End {
 		return ""
 	}
-	rev := doc.Editor.TrackEdits()
-	if s := state.docSession(doc); s != nil && s.statusSel.valid && s.statusSel.revision == rev &&
-		s.statusSel.start == sel.Start && s.statusSel.end == sel.End && s.statusSel.chineseUI == state.chineseUI {
-		return s.statusSel.summary
-	}
-	start, end := doc.Editor.ByteOffset(sel.Start), doc.Editor.ByteOffset(sel.End)
-	raw := state.cachedDocText(doc)
-	if start < 0 || start >= end || end > len(raw) {
-		return ""
-	}
-	selected := raw[start:end]
-	chars := utf8.RuneCountInString(selected)
-	lines := strings.Count(selected, "\n") + 1
-	summary := fmt.Sprintf(state.tr("Sel: %d (%dL)", "选中：%d字 (%d行)"), chars, lines)
+	// Selection is already in runes. Count the selected LF boundaries with
+	// the same line index the ruler and the caret use.
+	chars := sel.End - sel.Start
+	lines := doc.LineAtByte(doc.Editor.ByteOffset(sel.End)) - doc.LineAtByte(doc.Editor.ByteOffset(sel.Start)) + 1
 	s := state.ensureDocSession(doc)
-	s.statusSel = statusSelectionCache{revision: rev, start: sel.Start, end: sel.End, chineseUI: state.chineseUI, summary: summary, valid: true}
+	if cached := s.statusSel; cached.chars == chars && cached.lines == lines && cached.chineseUI == state.chineseUI {
+		return cached.summary
+	}
+	summary := fmt.Sprintf(state.tr("Sel: %d (%dL)", "选中：%d字 (%d行)"), chars, lines)
+	s.statusSel = statusSelectionCache{chars: chars, lines: lines, chineseUI: state.chineseUI, summary: summary}
 	return summary
 }
 

@@ -584,11 +584,11 @@ func TestNextTiersSmoothWheelAndLigaturesE2E(t *testing.T) {
 	// while normal code documents use ShapedBidi when fontLigatures is enabled.
 	codeDoc := state.space.Current()
 	codeDoc.Editor.Insert("if a != b && c >= d {}\n")
-	if !state.shouldUseShapedEditor(codeDoc, codeDoc.Editor.String()) {
+	if shaped, _ := state.editorPresentation(codeDoc, codeDoc.Editor.String()); !shaped {
 		t.Fatal("expected normal code doc with fontLigatures=true to enable ShapedBidi")
 	}
 	state.fontLigatures = false
-	if state.shouldUseShapedEditor(codeDoc, codeDoc.Editor.String()) {
+	if shaped, _ := state.editorPresentation(codeDoc, codeDoc.Editor.String()); shaped {
 		t.Fatal("expected pure-ASCII doc with fontLigatures=false to disable ShapedBidi")
 	}
 	state.fontLigatures = true
@@ -605,7 +605,7 @@ func TestNextTiersSmoothWheelAndLigaturesE2E(t *testing.T) {
 	}
 	lightDoc := state.space.Current()
 	state.showInActivePane(lightDoc)
-	if state.shouldUseShapedEditor(lightDoc, state.cachedDocText(lightDoc)) {
+	if shaped, _ := state.editorPresentation(lightDoc, state.cachedDocText(lightDoc)); shaped {
 		t.Fatal("expected pure-ASCII Lightweight document to bypass ShapedBidi for fast grid rendering")
 	}
 

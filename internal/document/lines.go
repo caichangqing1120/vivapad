@@ -17,18 +17,12 @@ func (doc *Document) GoToLine(line int) bool {
 		doc.Editor.MoveTo(0, false)
 		return true
 	}
-	current, offset := 1, 0
-	for _, character := range doc.Editor.String() {
-		offset++
-		if character == '\n' {
-			current++
-			if current == line {
-				doc.Editor.MoveTo(offset, false)
-				return true
-			}
-		}
+	if doc.large != nil {
+		return false
 	}
-	return false
+	offset := doc.currentLineIndex().startOf(line - 1)
+	doc.Editor.MoveTo(doc.Editor.RuneIndex(offset), false)
+	return true
 }
 
 func (doc *Document) DuplicateLine() { doc.Editor.DuplicateLines(false) }
