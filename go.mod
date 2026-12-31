@@ -14,14 +14,13 @@ require (
 	github.com/rivo/uniseg v0.4.7
 	github.com/tc-hib/winres v0.3.1
 	github.com/vivaui/viva v0.7.4
-	golang.org/x/image v0.48.0
+	golang.org/x/image v0.49.0
 	golang.org/x/sys v0.51.0
-	golang.org/x/text v0.44.0
+	golang.org/x/text v0.45.0
 )
 
 require (
 	github.com/dsnet/compress v0.0.0-20171208185109-cc9eb1d7ad76 // indirect
-	github.com/gabstv/go-bsdiff v1.0.5 // indirect
 	github.com/nfnt/resize v0.0.0-20180221191011-83c6a9932646 // indirect
 	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
 )
