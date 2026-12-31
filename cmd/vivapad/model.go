@@ -388,9 +388,11 @@ var (
 )
 
 type lightweightPlainCacheEntry struct {
-	editor   *text.Editor
-	revision uint64
-	plain    bool
+	editor      *text.Editor
+	revision    uint64
+	plain       bool
+	gridSafe    bool
+	hasGridSafe bool
 }
 
 type model struct {

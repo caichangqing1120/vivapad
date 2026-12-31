@@ -144,13 +144,70 @@ func (state *model) cachedLightweightPlainASCII(doc *document.Document, value st
 	if state.lightweightPlainCache == nil {
 		state.lightweightPlainCache = make(map[*document.Document]lightweightPlainCacheEntry)
 	}
-	state.lightweightPlainCache[doc] = lightweightPlainCacheEntry{editor: doc.Editor, revision: revision, plain: plain}
+	entry := lightweightPlainCacheEntry{editor: doc.Editor, revision: revision, plain: plain}
+	if cached.editor == doc.Editor && cached.revision == revision && cached.hasGridSafe {
+		entry.gridSafe, entry.hasGridSafe = cached.gridSafe, true
+	}
+	state.lightweightPlainCache[doc] = entry
 	return plain
+}
+
+// lightweightGridSafe reports whether a document can use the monospace grid
+// without native bidi shaping. CJK, Hangul, Kana and their punctuation have
+// stable cell widths. Combining, emoji, RTL and other scripts stay on the
+// shaped path for correct clusters and directionality.
+func lightweightGridSafe(value string) bool {
+	for _, r := range value {
+		switch {
+		case r == '\t' || r == '\n' || r == '\r' || r >= 0x20 && r <= 0x7e:
+			continue
+		case r >= 0x3000 && r <= 0x303f,
+			r >= 0x3040 && r <= 0x30ff,
+			r >= 0x3100 && r <= 0x312f,
+			r >= 0x3130 && r <= 0x318f,
+			r >= 0x3400 && r <= 0x4dbf,
+			r >= 0x4e00 && r <= 0x9fff,
+			r >= 0xac00 && r <= 0xd7af,
+			r >= 0xf900 && r <= 0xfaff,
+			r >= 0xff00 && r <= 0xffef,
+			r >= 0x20000 && r <= 0x2ffff:
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func (state *model) cachedLightweightGridSafe(doc *document.Document, value string) bool {
+	if doc == nil || doc.Editor == nil {
+		return lightweightGridSafe(value)
+	}
+	revision := doc.Editor.TrackEdits()
+	_, composing := doc.Editor.Composition()
+	if composing || state.provisional.doc == doc {
+		delete(state.lightweightPlainCache, doc)
+		return lightweightGridSafe(value)
+	}
+	cached, ok := state.lightweightPlainCache[doc]
+	if ok && cached.editor == doc.Editor && cached.revision == revision && cached.hasGridSafe {
+		return cached.gridSafe
+	}
+	gridSafe := cached.plain || lightweightGridSafe(value)
+	if state.lightweightPlainCache == nil {
+		state.lightweightPlainCache = make(map[*document.Document]lightweightPlainCacheEntry)
+	}
+	cached.editor, cached.revision, cached.gridSafe, cached.hasGridSafe = doc.Editor, revision, gridSafe, true
+	state.lightweightPlainCache[doc] = cached
+	return gridSafe
 }
 
 func (state *model) shouldUseShapedEditor(doc *document.Document, value string) bool {
 	if doc == nil || doc.RTL {
 		return true
+	}
+	if doc.Lightweight() && !state.fontLigatures && state.cachedLightweightGridSafe(doc, value) {
+		return false
 	}
 	if (doc.Lightweight() || !state.fontLigatures || len(value) >= plainASCIICacheThresholdBytes) && state.cachedLightweightPlainASCII(doc, value) {
 		return false
