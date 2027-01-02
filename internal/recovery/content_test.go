@@ -36,6 +36,31 @@ func FuzzRecoveryContentLimits(f *testing.F) {
 	})
 }
 
+func FuzzRecoveryShardEncoding(f *testing.F) {
+	f.Add("draft", "猫🙂\n\t<&>\u2028\u2029\u0001")
+	f.Add("field: \"content\":\"\"", "")
+	f.Add("draft", strings.Repeat("x", (64<<10)-1)+"🙂中\u2029\n\\\"")
+	f.Add("中文", strings.Repeat("\r\n", 32768)+"🚀")
+	f.Fuzz(func(t *testing.T, name, content string) {
+		if len(name)+len(content) > 256<<10 || !utf8.ValidString(content) {
+			return
+		}
+		tab := Tab{Name: name, Content: content, FoldedHeaders: []int{0}, Pinned: true}
+		want, err := json.Marshal(tabShard{Version: version, Tab: tab})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		buf.WriteString("old draft")
+		if err := encodeTabShard(&buf, tab); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(buf.Bytes(), want) {
+			t.Fatalf("encoded bytes differ from version %d JSON for %d bytes of text", version, len(content))
+		}
+	})
+}
+
 func TestInvalidRecoverySelectionPreservesDraft(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "recovery.json")
 	valid := Tab{Name: "draft", Content: "猫🙂\nabc", FoldedHeaders: []int{1}, LineEndings: "W", SelectionStart: 6, SelectionEnd: 1}
