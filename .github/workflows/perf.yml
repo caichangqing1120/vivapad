@@ -12,13 +12,6 @@ on:
       - 'go.sum'
   push:
     branches: [main]
-    paths:
-      - 'cmd/**'
-      - 'internal/**'
-      - 'tools/perfbench/**'
-      - '.github/workflows/perf.yml'
-      - 'go.mod'
-      - 'go.sum'
   workflow_dispatch:
     inputs:
       mode:
@@ -36,7 +29,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: perf-${{ github.workflow }}-${{ github.ref }}-${{ inputs.mode || 'quick' }}
+  group: perf-${{ github.event_name }}-${{ github.ref }}-${{ inputs.mode || 'quick' }}
   cancel-in-progress: true
 
 jobs:

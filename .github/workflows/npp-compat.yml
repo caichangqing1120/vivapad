@@ -1,6 +1,17 @@
 name: Windows Desktop Regression & Notepad++ Compatibility
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'cmd/**'
+      - 'internal/**'
+      - 'tools/windows/**'
+      - '.github/workflows/npp-compat.yml'
+      - 'go.mod'
+      - 'go.sum'
+  push:
+    branches: [main]
   schedule:
     - cron: '0 3 * * *'
   workflow_dispatch:
@@ -9,7 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: npp-compat-${{ github.ref }}
+  group: npp-compat-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:

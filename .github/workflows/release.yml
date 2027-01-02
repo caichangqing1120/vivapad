@@ -24,7 +24,7 @@ env:
 
 jobs:
   verify:
-    name: Require successful main CI at this commit
+    name: Require successful main checks at this commit
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -42,11 +42,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             [[ "$GITHUB_REF" == refs/heads/main ]]
           fi
-          run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&head_sha=$GITHUB_SHA&per_page=20" \
-            --jq '.workflow_runs[] | select(.conclusion == "success") | .id' | head -n1)
-          [[ "$run_id" =~ ^[0-9]+$ ]]
-          [[ $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq .head_sha) == "$GITHUB_SHA" ]]
-          [[ $(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq .head_branch) == main ]]
+          node tools/github/release-checks.cjs
 
   packages:
     name: Package ${{ matrix.target }}/${{ matrix.arch }}
@@ -265,6 +261,7 @@ jobs:
     needs: [packages]
     timeout-minutes: 25
     permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -382,6 +379,7 @@ jobs:
         run: |
           announcement="$RUNNER_TEMP/group-announcement.txt"
           node tools/github/group-notes.cjs "$GITHUB_REF_NAME" "release-notes/$GITHUB_REF_NAME.md" > "$announcement"
+          node tools/github/release-checks.cjs
           gh release create "$GITHUB_REF_NAME" build/release/current/* --verify-tag --draft \
             --notes-file "release-notes/$GITHUB_REF_NAME.md"
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest
