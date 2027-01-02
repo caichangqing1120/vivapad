@@ -314,47 +314,15 @@ func main() {
 			fatal("build base headless driver: %v", err)
 		}
 
-		// Warmup rounds (discarded) for both binaries before interleaved measurement.
-		for w := 0; w < numWarmup; w++ {
-			if _, err := runPerfRound(baseBin, tmpRoot, fmt.Sprintf("warmup-base-%d", w), mode, false); err != nil {
-				fatal("base warmup %d failed: %v", w+1, err)
-			}
-			if _, err := runPerfRound(headBin, tmpRoot, fmt.Sprintf("warmup-head-%d", w), mode, true); err != nil {
-				fatal("head warmup %d failed: %v", w+1, err)
-			}
+		binaries := [2]string{baseBin, headBin}
+		collected, err := collectAB(numRounds, numWarmup, func(side int, cold bool) (map[string]float64, error) {
+			return runPerfRound(binaries[side], tmpRoot, mode, cold)
+		})
+		if err != nil {
+			fatal("interleaved A/B: %v", err)
 		}
-
-		baseCollected := make(map[string][]float64)
-		headCollected := make(map[string][]float64)
-		for r := 0; r < numRounds; r++ {
-			// Alternate order every round (B->H, H->B, B->H, ...) to cancel temporal drift.
-			if r%2 == 0 {
-				sampleB, err := runPerfRound(baseBin, tmpRoot, fmt.Sprintf("base-round-%d", r), mode, false)
-				if err != nil {
-					fatal("base round %d failed: %v", r+1, err)
-				}
-				appendSample(baseCollected, sampleB)
-				sampleH, err := runPerfRound(headBin, tmpRoot, fmt.Sprintf("head-round-%d", r), mode, true)
-				if err != nil {
-					fatal("head round %d failed: %v", r+1, err)
-				}
-				appendSample(headCollected, sampleH)
-			} else {
-				sampleH, err := runPerfRound(headBin, tmpRoot, fmt.Sprintf("head-round-%d", r), mode, true)
-				if err != nil {
-					fatal("head round %d failed: %v", r+1, err)
-				}
-				appendSample(headCollected, sampleH)
-				sampleB, err := runPerfRound(baseBin, tmpRoot, fmt.Sprintf("base-round-%d", r), mode, false)
-				if err != nil {
-					fatal("base round %d failed: %v", r+1, err)
-				}
-				appendSample(baseCollected, sampleB)
-			}
-		}
-
-		baseReport := buildReport(mode, numRounds, numWarmup, true, baseCollected)
-		headReport := buildReport(mode, numRounds, numWarmup, true, headCollected)
+		baseReport := buildReport(mode, numRounds, numWarmup, true, collected[0])
+		headReport := buildReport(mode, numRounds, numWarmup, true, collected[1])
 		if *baseOutPath != "" {
 			if err := writeReport(*baseOutPath, baseReport); err != nil {
 				fatal("write base out: %v", err)
@@ -375,14 +343,14 @@ func main() {
 	}
 
 	for w := 0; w < numWarmup; w++ {
-		if _, err := runPerfRound(binPath, tmpRoot, fmt.Sprintf("warmup-%d", w), mode, true); err != nil {
+		if _, err := runPerfRound(binPath, tmpRoot, mode, false); err != nil {
 			fatal("warmup round %d failed: %v", w+1, err)
 		}
 	}
 
 	collected := make(map[string][]float64)
 	for r := 0; r < numRounds; r++ {
-		sample, err := runPerfRound(binPath, tmpRoot, fmt.Sprintf("round-%d", r), mode, true)
+		sample, err := runPerfRound(binPath, tmpRoot, mode, false)
 		if err != nil {
 			fatal("round %d failed: %v", r+1, err)
 		}
@@ -462,9 +430,63 @@ func buildPerfTestBinary(repoDir, binPath, tmpRoot string) error {
 	return nil
 }
 
-func runPerfRound(binPath, tmpRoot, tag, mode string, requireAll bool) (map[string]float64, error) {
-	roundDir := filepath.Join(tmpRoot, "run-"+tag)
-	if err := os.MkdirAll(roundDir, 0o755); err != nil {
+// Each complete suite already includes a startup. Add two ABBA blocks
+// next to it so that most cold starts are separated by one process launch,
+// not an entire suite of large-file reads and writes. Keep all measurements.
+func collectAB(rounds, warmup int, run func(side int, cold bool) (map[string]float64, error)) ([2]map[string][]float64, error) {
+	collected := [2]map[string][]float64{{}, {}}
+	for r := -warmup; r < rounds; r++ {
+		var peak [2]float64
+		pairs := 5
+		if r < 0 {
+			pairs = 1 // A warmup runs each complete suite once.
+		}
+		for pair := 0; pair < pairs; pair++ {
+			cold := pair < pairs-1
+			for turn := range 2 {
+				side := (max(r, 0) + pair + turn) % 2
+				sample, err := run(side, cold)
+				if err != nil {
+					return collected, fmt.Errorf("%s round %d pair %d: %w", [2]string{"base", "head"}[side], r+1, pair+1, err)
+				}
+				if r < 0 {
+					continue
+				}
+				peak[side] = max(peak[side], sample["peak_rss_mb"])
+				if cold {
+					// Only one maximum per suite, including the extra processes.
+					for _, key := range []string{"cold_start_ms", "idle_rss_mb"} {
+						collected[side][key] = append(collected[side][key], sample[key])
+					}
+				} else {
+					sample["peak_rss_mb"] = peak[side]
+					appendSample(collected[side], sample)
+				}
+			}
+		}
+	}
+	return collected, nil
+}
+
+func decodeColdStart(raw []byte) (map[string]float64, error) {
+	// A single case uses the same envelope as a child of TestPerfBenchSuite.
+	var result struct {
+		Metrics map[string]float64 `json:"metrics"`
+		Peak    float64            `json:"peak_rss_mb"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("parse cold start: %w", err)
+	}
+	if result.Metrics["cold_start_ms"] <= 0 || result.Metrics["idle_rss_mb"] <= 0 || result.Peak <= 0 {
+		return nil, fmt.Errorf("missing or invalid cold start time or RSS")
+	}
+	result.Metrics["peak_rss_mb"] = result.Peak
+	return result.Metrics, nil
+}
+
+func runPerfRound(binPath, tmpRoot, mode string, cold bool) (map[string]float64, error) {
+	roundDir, err := os.MkdirTemp(tmpRoot, "run-")
+	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(roundDir)
@@ -475,7 +497,12 @@ func runPerfRound(binPath, tmpRoot, tag, mode string, requireAll bool) (map[stri
 		timeout = "600s"
 	}
 	runCmd := exec.Command(binPath, "-test.run=^TestPerfBenchSuite$", "-test.count=1", "-test.timeout="+timeout)
+	caseName := ""
+	if cold {
+		caseName = "cold_start"
+	}
 	runCmd.Env = append(os.Environ(),
+		"VIVAPAD_PERFBENCH_CASE="+caseName,
 		"TMPDIR="+roundDir,
 		"TEMP="+roundDir,
 		"TMP="+roundDir,
@@ -492,14 +519,15 @@ func runPerfRound(binPath, tmpRoot, tag, mode string, requireAll bool) (map[stri
 	if err != nil {
 		return nil, fmt.Errorf("read output: %w", err)
 	}
+	if cold {
+		return decodeColdStart(raw)
+	}
 	var sample map[string]float64
 	if err := json.Unmarshal(raw, &sample); err != nil {
 		return nil, fmt.Errorf("parse output: %w", err)
 	}
-	if requireAll {
-		if err := validateSample(sample); err != nil {
-			return nil, err
-		}
+	if err := validateSample(sample); err != nil {
+		return nil, err
 	}
 	return sample, nil
 }
@@ -673,6 +701,9 @@ func formatReportTable(r Report) string {
 		}
 		fmt.Fprintf(&b, "> Sampling: %s, %d measured round(s), %d warmup round(s) discarded\n", sampling, r.Rounds, r.WarmupRounds)
 	}
+	if n := len(r.Metrics["cold_start_ms"].Values); n > r.Rounds {
+		fmt.Fprintf(&b, "> %d cold starts per version, each in a fresh process\n", n)
+	}
 	b.WriteString("\n| Metric | Median | P95 | P99 | Target |\n")
 	b.WriteString("| :--- | ---: | ---: | ---: | ---: |\n")
 	for _, spec := range metricOrder {
@@ -825,6 +856,9 @@ func formatComparison(base, head Report, threshold float64) (string, bool) {
 			sampling = "interleaved A/B"
 		}
 		fmt.Fprintf(&b, "> Sampling: %s, %d measured round(s), %d warmup round(s) discarded\n", sampling, head.Rounds, head.WarmupRounds)
+	}
+	if n := len(head.Metrics["cold_start_ms"].Values); n > head.Rounds {
+		fmt.Fprintf(&b, "> %d cold starts per version, each in a fresh process\n", n)
 	}
 	b.WriteString("\n| Metric | Base | Head | Delta | Abs Drift | Target | Status |\n")
 	b.WriteString("| :--- | ---: | ---: | ---: | ---: | ---: | :--- |\n")

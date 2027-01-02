@@ -415,3 +415,68 @@ func TestComparisonRejectsIncompatibleMeasurements(t *testing.T) {
 		})
 	}
 }
+
+// A pair of complete suites can be minutes apart on a shared runner.
+// The extra startup measurements must be adjacent and reverse order,
+// regardless of which binary starts a given round.
+func TestPairedColdStarts(t *testing.T) {
+	var order string
+	got, err := collectAB(2, 1, func(side int, cold bool) (map[string]float64, error) {
+		if cold {
+			order += string("bh"[side])
+			return map[string]float64{"cold_start_ms": 30 + float64(side), "idle_rss_mb": 50, "peak_rss_mb": 123}, nil
+		}
+		order += string("BH"[side])
+		sample := map[string]float64{"cold_start_ms": 44, "idle_rss_mb": 48, "peak_rss_mb": 100, "scroll_1m_p95_ms": 1}
+		if len(order) <= 2 {
+			sample["cold_start_ms"] = 9999
+		}
+		return sample, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if order != "BHbhhbbhhbBHhbbhhbbhHB" {
+		t.Fatalf("unbalanced startup/suite order %q", order)
+	}
+	for side, samples := range got {
+		report := buildReport("quick", 2, 1, true, samples)
+		cold := report.Metrics["cold_start_ms"]
+		if len(cold.Values) != 10 || cold.Median != 30+float64(side) || cold.P99 != 44 || len(samples["idle_rss_mb"]) != 10 {
+			t.Fatalf("side %d lost samples, mixed binaries or counted warmup: %+v", side, cold)
+		}
+		if len(samples["scroll_1m_p95_ms"]) != 2 || len(samples["peak_rss_mb"]) != 2 || report.Metrics["peak_rss_mb"].Median != 123 {
+			t.Fatalf("unexpected metric counts or lost peak: %v", samples)
+		}
+	}
+}
+
+func TestColdStartComparisonStillRejectsRegressions(t *testing.T) {
+	for _, ms := range []float64{45.18, 301} {
+		base, head := makeFullCollected(nil), makeFullCollected(nil)
+		base["cold_start_ms"], head["cold_start_ms"] = nil, nil
+		for i := range 35 {
+			base["cold_start_ms"] = append(base["cold_start_ms"], 34.36)
+			head["cold_start_ms"] = append(head["cold_start_ms"], ms)
+			if i == 0 {
+				head["cold_start_ms"][0] = 1
+			}
+		}
+		table, failed := formatComparison(buildReport("quick", 7, 1, true, base), buildReport("quick", 7, 1, true, head), 0.15)
+		if !failed || !strings.Contains(table, "35 cold starts") {
+			t.Fatal(table)
+		}
+	}
+}
+
+func TestColdStartRejectsMissingMeasurements(t *testing.T) {
+	for _, raw := range []string{
+		"{}", `{"metrics":{"cold_start_ms":24},"peak_rss_mb":64}`,
+		`{"metrics":{"cold_start_ms":-1,"idle_rss_mb":47},"peak_rss_mb":64}`,
+		`{"metrics":{"cold_start_ms":22,"idle_rss_mb":47},"peak_rss_mb":0}`,
+	} {
+		if _, err := decodeColdStart([]byte(raw)); err == nil {
+			t.Fatalf("accepted %s", raw)
+		}
+	}
+}
