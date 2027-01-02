@@ -23,7 +23,7 @@ func (doc *Document) FindIncremental(query string, matchCase, backward, advance 
 	} else if advance {
 		position++
 	}
-	boundary := byteAtRune(value, position)
+	boundary := doc.Editor.ByteOffset(position)
 	var first, last, chosen [2]int
 	found, chosenInDirection := false, false
 	complete := walkIncrementalMatches(value, expression, func(start, end int) {
@@ -50,13 +50,7 @@ func (doc *Document) FindIncremental(query string, matchCase, backward, advance 
 			chosen = first
 		}
 	}
-	from := utf8.RuneCountInString(value[:chosen[0]])
-	to := from + utf8.RuneCountInString(value[chosen[0]:chosen[1]])
-	if backward {
-		doc.Editor.SetSelection(text.Range{Start: to, End: from})
-	} else {
-		doc.Editor.SetSelection(text.Range{Start: from, End: to})
-	}
+	doc.selectSearchMatch(chosen[0], chosen[1], backward)
 	return true, wrapped
 }
 

@@ -217,19 +217,6 @@ func scanLiteralRegion(value, query string, start, end int, options SearchOption
 	})
 }
 
-func byteAtRune(value string, offset int) int {
-	if offset <= 0 {
-		return 0
-	}
-	for index := range value {
-		if offset == 0 {
-			return index
-		}
-		offset--
-	}
-	return len(value)
-}
-
 func (doc *Document) FindWith(query string, options SearchOptions, backward bool) (bool, error) {
 	if err := doc.checkDocumentSearch(query, options); err != nil {
 		return false, err
@@ -250,7 +237,7 @@ func (doc *Document) FindWith(query string, options SearchOptions, backward bool
 			start = selection.End
 		}
 	}
-	byteStart := byteAtRune(value, start)
+	byteStart := doc.Editor.ByteOffset(start)
 	var match text.Span
 	if options.Regex {
 		matches, err := searchMatchesContext(ctx, value, expression, options)
@@ -267,14 +254,18 @@ func (doc *Document) FindWith(query string, options SearchOptions, backward bool
 	if match.End == 0 {
 		return false, nil
 	}
-	from := utf8.RuneCountInString(value[:match.Start])
-	to := from + utf8.RuneCountInString(value[match.Start:match.End])
-	if backward {
-		doc.Editor.SetSelection(text.Range{Start: to, End: from})
-	} else {
-		doc.Editor.SetSelection(text.Range{Start: from, End: to})
-	}
+	doc.selectSearchMatch(match.Start, match.End, backward)
 	return true, nil
+}
+
+// Searches return byte offsets in the editor's current UTF-8 snapshot.
+// Use the editor index for both ends, including after an edit near EOF.
+func (doc *Document) selectSearchMatch(start, end int, backward bool) {
+	from, to := doc.Editor.RuneIndex(start), doc.Editor.RuneIndex(end)
+	if backward {
+		from, to = to, from
+	}
+	doc.Editor.SetSelection(text.Range{Start: from, End: to})
 }
 
 func findRegexSpan(matches [][]int, byteStart int, backward bool) text.Span {
