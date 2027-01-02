@@ -417,37 +417,60 @@ func TestComparisonRejectsIncompatibleMeasurements(t *testing.T) {
 }
 
 // A pair of complete suites can be minutes apart on a shared runner.
-// The extra startup measurements must be adjacent and reverse order,
-// regardless of which binary starts a given round.
-func TestPairedColdStarts(t *testing.T) {
+// Compare each scenario in adjacent processes, flipping the order each round.
+// A slow next scenario must not separate a measurement from its counterpart.
+func TestPairedCases(t *testing.T) {
 	var order string
-	got, err := collectAB(2, 1, func(side int, cold bool) (map[string]float64, error) {
-		if cold {
+	cases := []string{"cold_start", "scroll", "rest"}
+	got, err := collectAB(2, 1, cases, func(side int, name string) (map[string]float64, error) {
+		switch name {
+		case "cold_start":
 			order += string("bh"[side])
-			return map[string]float64{"cold_start_ms": 30 + float64(side), "idle_rss_mb": 50, "peak_rss_mb": 123}, nil
+			cold := 30 + float64(side)
+			if len(order) <= 2 {
+				cold = 9999 // warmup
+			}
+			return map[string]float64{"cold_start_ms": cold, "idle_rss_mb": 50, "peak_rss_mb": 123}, nil
+		case "scroll":
+			order += string("sS"[side])
+			return map[string]float64{"scroll_1m_p95_ms": 1, "peak_rss_mb": 100}, nil
+		default:
+			order += string("rR"[side])
+			sample := make(map[string]float64)
+			for key, values := range makeFullCollected(nil) {
+				sample[key] = values[0]
+			}
+			delete(sample, "scroll_1m_p95_ms")
+			delete(sample, "cold_start_ms")
+			delete(sample, "idle_rss_mb")
+			sample["peak_rss_mb"] = 80
+			return sample, nil
 		}
-		order += string("BH"[side])
-		sample := map[string]float64{"cold_start_ms": 44, "idle_rss_mb": 48, "peak_rss_mb": 100, "scroll_1m_p95_ms": 1}
-		if len(order) <= 2 {
-			sample["cold_start_ms"] = 9999
-		}
-		return sample, nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if order != "BHbhhbbhhbBHhbbhhbbhHB" {
-		t.Fatalf("unbalanced startup/suite order %q", order)
+	if order != "bhSsrR"+"bhhbbhhbbhSsrR"+"hbbhhbbhhbsSRr" {
+		t.Fatalf("unbalanced case order %q", order)
 	}
 	for side, samples := range got {
 		report := buildReport("quick", 2, 1, true, samples)
 		cold := report.Metrics["cold_start_ms"]
-		if len(cold.Values) != 10 || cold.Median != 30+float64(side) || cold.P99 != 44 || len(samples["idle_rss_mb"]) != 10 {
+		if len(cold.Values) != 10 || cold.Median != 30+float64(side) || cold.P99 != cold.Median || len(samples["idle_rss_mb"]) != 10 {
 			t.Fatalf("side %d lost samples, mixed binaries or counted warmup: %+v", side, cold)
 		}
 		if len(samples["scroll_1m_p95_ms"]) != 2 || len(samples["peak_rss_mb"]) != 2 || report.Metrics["peak_rss_mb"].Median != 123 {
 			t.Fatalf("unexpected metric counts or lost peak: %v", samples)
 		}
+	}
+}
+
+func TestPairedCasesRejectIncompleteRound(t *testing.T) {
+	_, err := collectAB(1, 0, []string{"cold_start"}, func(side int, name string) (map[string]float64, error) {
+		return map[string]float64{"cold_start_ms": 18, "idle_rss_mb": 50, "peak_rss_mb": 123}, nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "missing required metric") {
+		t.Fatalf("incomplete round returned %v", err)
 	}
 }
 
@@ -475,7 +498,7 @@ func TestColdStartRejectsMissingMeasurements(t *testing.T) {
 		`{"metrics":{"cold_start_ms":-1,"idle_rss_mb":47},"peak_rss_mb":64}`,
 		`{"metrics":{"cold_start_ms":22,"idle_rss_mb":47},"peak_rss_mb":0}`,
 	} {
-		if _, err := decodeColdStart([]byte(raw)); err == nil {
+		if _, err := decodeCase("cold_start", []byte(raw)); err == nil {
 			t.Fatalf("accepted %s", raw)
 		}
 	}
