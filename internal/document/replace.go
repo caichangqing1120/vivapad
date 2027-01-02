@@ -86,8 +86,7 @@ func (doc *Document) ReplaceCurrentWithEdit(query, replacement string, options S
 	if selection.Start == selection.End {
 		return false, ReplacementEdit{}, nil
 	}
-	selStart, selEnd := min(selection.Start, selection.End), max(selection.Start, selection.End)
-	from, to := byteAtRune(value, selStart), byteAtRune(value, selEnd)
+	from, to := doc.Editor.ByteOffset(selection.Start), doc.Editor.ByteOffset(selection.End)
 	if !options.Regex {
 		var matched bool
 		scanLiteralRegion(value, query, from, to, options, func(match text.Span) literalMatchDecision {
@@ -322,7 +321,7 @@ func (doc *Document) PreviewReplacement(query, replacement string, options Searc
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 	defer cancel()
-	anchor := byteAtRune(value, doc.Editor.Selection().Start)
+	anchor := doc.Editor.ByteOffset(doc.Editor.Selection().Start)
 
 	if !options.Regex {
 		var picked text.Span

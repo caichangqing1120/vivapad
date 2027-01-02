@@ -81,6 +81,7 @@ type File struct {
 	stampSampleErr error
 	progress       Progress
 	checkpoints    []checkpoint
+	indexScratch   []checkpoint // One page of unpublished checkpoints, owned by the index worker.
 	lineStart      int64
 	trailingCR     bool
 	wake           func()
@@ -151,6 +152,7 @@ func (file *File) Close() error {
 		file.cacheMu.Unlock()
 		file.mu.Lock()
 		file.checkpoints = nil
+		file.indexScratch = nil
 		file.mu.Unlock()
 	})
 	return file.err
@@ -205,8 +207,14 @@ func (file *File) index(buffer []byte) {
 }
 
 func (file *File) indexPage(buffer []byte) (bool, error) {
-	progress := file.Progress()
-	offset, size := progress.IndexedBytes, progress.Size
+	// Only the index worker advances the cursor. Keep the last checkpoint
+	// and build the next page privately so scrolling never waits on a scan.
+	file.mu.RLock()
+	offset, size := file.progress.IndexedBytes, file.progress.Size
+	idx := streamLineIndexer{offset: offset, lines: file.progress.Lines, lineStart: file.lineStart}
+	last := file.checkpoints[len(file.checkpoints)-1]
+	trailingCR := file.trailingCR
+	file.mu.RUnlock()
 	if offset >= size {
 		file.mu.Lock()
 		file.progress.Done = file.progress.IndexedBytes == file.progress.Size
@@ -218,47 +226,35 @@ func (file *File) indexPage(buffer []byte) (bool, error) {
 	if _, err := file.handle.ReadAt(buffer[:length], offset); err != nil {
 		return false, err
 	}
-	file.mu.Lock()
-	defer file.mu.Unlock()
+	idx.checkpoints = append(file.indexScratch[:0], last)
+	// Keep a split CRLF in one page, including a LF appended after EOF.
 	limit := min(pageSize, length)
+	if limit < length && buffer[limit-1] == '\r' && buffer[limit] == '\n' {
+		limit++
+	}
 	start := 0
-	if file.trailingCR && buffer[0] == '\n' {
+	if trailingCR && buffer[0] == '\n' {
 		start = 1
-		file.lineStart++
-		last := &file.checkpoints[len(file.checkpoints)-1]
-		if last.line == file.progress.Lines {
-			last.offset++
+		idx.offset++
+		idx.lineStart++
+		if last.line == idx.lines {
+			idx.checkpoints[0].offset++
 		}
 	}
-	file.trailingCR = false
-	for start < limit {
-		end := bytes.IndexAny(buffer[start:limit], "\r\n")
-		if end < 0 {
-			break
-		}
-		end += start
-		start = end + 1
-		if buffer[end] == '\r' {
-			if start < length && buffer[start] == '\n' {
-				start++
-			} else if start == length && offset+int64(start) == size {
-				file.trailingCR = true
-			}
-		}
-		next := offset + int64(start)
-		last := file.checkpoints[len(file.checkpoints)-1]
-		if next-file.lineStart >= pageSize && last.line != file.progress.Lines {
-			file.checkpoints = append(file.checkpoints, checkpoint{file.progress.Lines, file.lineStart})
-		}
-		file.progress.Lines++
-		file.lineStart = next
-		if file.progress.Lines-last.line >= lineStride || next-last.offset >= pageSize {
-			file.checkpoints = append(file.checkpoints, checkpoint{file.progress.Lines, next})
-		}
-	}
-	file.progress.IndexedBytes = offset + int64(max(start, limit))
-	file.progress.Done = file.progress.IndexedBytes == file.progress.Size
-	return file.progress.Done, nil
+	_, _ = idx.Write(buffer[start:limit])
+	idx.finish()
+	file.indexScratch = idx.checkpoints
+
+	// Refresh can extend the file during I/O. Publish only the page's
+	// index fields and compare with the current size under the same lock.
+	file.mu.Lock()
+	file.checkpoints = append(file.checkpoints[:len(file.checkpoints)-1], idx.checkpoints...)
+	file.lineStart, file.trailingCR = idx.lineStart, idx.trailingCR
+	file.progress.Lines, file.progress.IndexedBytes = idx.lines, idx.offset
+	file.progress.Done = idx.offset == file.progress.Size
+	done := file.progress.Done
+	file.mu.Unlock()
+	return done, nil
 }
 
 func (file *File) Refresh() (bool, error) {

@@ -81,6 +81,56 @@ func Save(path string, state State) error {
 	return save(path, state, new(bytes.Buffer))
 }
 
+// encodeTabShard keeps the v10 wire bytes (and hence shard IDs) identical to
+// json.Marshal. Encoding the whole tab at once would also build a second
+// document-sized copy in encoding/json's temporary buffer.
+func encodeTabShard(dst *bytes.Buffer, tab Tab) error {
+	content := tab.Content
+	tab.Content = ""
+	metadata, err := json.Marshal(tabShard{Version: version, Tab: tab})
+	if err != nil {
+		return err
+	}
+	// An embedded quote in a metadata value is escaped, so only the field
+	// itself can contain the following sequence.
+	const field = `,"content":"`
+	before, after, ok := bytes.Cut(metadata, []byte(field+`"`))
+	if !ok {
+		return errors.New("missing recovery content field")
+	}
+	dst.Reset()
+	dst.Grow(min(maxBytes, len(metadata)+len(content)+strings.Count(content, "\n")))
+	dst.Write(before)
+	dst.WriteString(field)
+	// The caller has validated UTF-8. Split only at rune boundaries, so
+	// escaping each part independently gives exactly the same JSON string.
+	var piece bytes.Buffer
+	enc := json.NewEncoder(&piece)
+	// Reuse one string header when passing each piece through Encode's
+	// interface. The encoder consumes it synchronously.
+	var part string
+	for len(content) > 0 {
+		n := min(len(content), 64<<10)
+		for n > 0 && n < len(content) && !utf8.RuneStart(content[n]) {
+			n--
+		}
+		if n == 0 {
+			return errors.New("invalid recovery content")
+		}
+		piece.Reset()
+		part = content[:n]
+		if err := enc.Encode(&part); err != nil {
+			return err
+		}
+		// Encode surrounds the string with quotes and appends a newline.
+		dst.Write(piece.Bytes()[1 : piece.Len()-2])
+		content = content[n:]
+	}
+	dst.WriteByte('"')
+	dst.Write(after)
+	return nil
+}
+
 func save(path string, state State, shardBuf *bytes.Buffer) error {
 	if err := validateLayout(state); err != nil {
 		return err
@@ -125,12 +175,10 @@ func save(path string, state State, shardBuf *bytes.Buffer) error {
 	}()
 
 	for _, tab := range state.Tabs {
-		shardBuf.Reset()
-		enc := json.NewEncoder(shardBuf)
-		if err := enc.Encode(tabShard{Version: version, Tab: tab}); err != nil {
+		if err := encodeTabShard(shardBuf, tab); err != nil {
 			return err
 		}
-		shardBytes := bytes.TrimSuffix(shardBuf.Bytes(), []byte{'\n'})
+		shardBytes := shardBuf.Bytes()
 		if len(shardBytes) > maxBytes {
 			return fmt.Errorf("recovery backup exceeds 32 MiB")
 		}

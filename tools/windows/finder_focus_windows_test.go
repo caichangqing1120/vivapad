@@ -159,7 +159,7 @@ func TestVivaPadWindowsFinderFocusRoundTrip(t *testing.T) {
 			for _, letter := range "HIT" {
 				editor.keys(t, uintptr(letter))
 			}
-			helpClick(t, editor, "Find All")
+			helpClick(t, editor, "Find All in Current Document")
 			helpWait(t, editor, "search results", func(nodes []helpNode) bool {
 				_, found := helpFind(nodes, "Find results")
 				return found

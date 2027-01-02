@@ -7,9 +7,65 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/vivaui/viva/text"
 )
+
+func TestFindIndexedSelectionAfterUnicodeEdits(t *testing.T) {
+	const needle = "猫🦊"
+	prefix, between := strings.Repeat("文🙂", 921), strings.Repeat("e\u0301", 1400)
+	first, width := utf8.RuneCountInString(prefix), utf8.RuneCountInString(needle)
+	second := first + width + utf8.RuneCountInString(between)
+	for _, regex := range []bool{false, true} {
+		doc := New("multibyte")
+		doc.Editor.Insert(needle + between + needle)
+		doc.Editor.MoveTo(0, false)
+		doc.Editor.Insert(prefix)
+		doc.Editor.MoveTo(0, false)
+		opts := SearchOptions{MatchCase: true, Regex: regex}
+		query := needle
+		if regex {
+			query = "猫."
+		}
+		for _, step := range []struct {
+			backward bool
+			start    int
+		}{{false, first}, {false, second}, {false, first}, {true, second}, {true, first}, {true, second}} {
+			found, err := doc.FindWith(query, opts, step.backward)
+			want := text.Range{Start: step.start, End: step.start + width}
+			caret := want.End
+			if step.backward {
+				caret = want.Start
+			}
+			if !found || err != nil || doc.Editor.Selection() != want || doc.Editor.Caret() != caret {
+				t.Fatalf("regex=%v backward=%v: selection=%+v caret=%d found=%v err=%v, want %+v caret=%d", regex, step.backward, doc.Editor.Selection(), doc.Editor.Caret(), found, err, want, caret)
+			}
+		}
+		if before, after, ok, err := doc.PreviewReplacement(query, "Y", opts); err != nil || !ok || before != needle || after != "Y" {
+			t.Fatalf("preview = %q -> %q, %v, %v", before, after, ok, err)
+		}
+		replaced, edit, err := doc.ReplaceCurrentWithEdit(query, "Y", opts)
+		offset := len(prefix) + len(needle) + len(between)
+		if err != nil || !replaced || edit.Start != offset || edit.End != offset+len(needle) || doc.Editor.String() != prefix+needle+between+"Y" {
+			t.Fatalf("replacement = %+v, %v, %v", edit, replaced, err)
+		}
+	}
+}
+
+func BenchmarkFindNearEOF(b *testing.B) {
+	const needle = "target"
+	value := strings.Repeat("a", 10<<20) + needle
+	doc := newDocument("long", text.NewEditor(value))
+	options := SearchOptions{MatchCase: true}
+	b.ReportAllocs()
+	for b.Loop() {
+		doc.Editor.MoveTo(len(value)-64, false)
+		if found, err := doc.FindWith(needle, options, false); !found || err != nil || doc.Editor.Caret() != len(value) {
+			b.Fatalf("FindWith = %v, %v, caret=%d", found, err, doc.Editor.Caret())
+		}
+	}
+}
 
 func TestReplaceAllReportsOriginalByteEditsWithRegexCaptures(t *testing.T) {
 	doc := New("new 1")

@@ -57,7 +57,11 @@ func TestPerfBenchSuite(t *testing.T) {
 		mode = "quick"
 	}
 	if caseName := os.Getenv("VIVAPAD_PERFBENCH_CASE"); caseName != "" {
-		res := runPerfBenchCase(t, caseName, mode)
+		// Let the A/B driver pair identical isolated cases in this order.
+		var res any = perfBenchCaseOrder
+		if caseName != "list" {
+			res = runPerfBenchCase(t, caseName, mode)
+		}
 		encoded, err := json.Marshal(res)
 		if err != nil {
 			t.Fatal(err)

@@ -3,9 +3,6 @@ name: Package Check
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - '**.md'
-      - 'release-notes/**'
   workflow_dispatch:
     inputs:
       upload:

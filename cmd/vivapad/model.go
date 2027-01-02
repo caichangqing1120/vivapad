@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/components"
 	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/text"
@@ -408,6 +409,7 @@ type model struct {
 	modelDocCacheState
 
 	// Direct core/literal-initialized fields.
+	startupIcon            func() app.WindowIcon
 	sessions               map[*document.Document]*docSession
 	udlHighlights          map[*document.Document]udlHighlightCache
 	projects               projectPanel

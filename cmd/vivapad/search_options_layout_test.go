@@ -69,3 +69,63 @@ func TestCompactFindBarFitsLinuxRegexWithBothScopes(t *testing.T) {
 	}
 	t.Fatal("missing IPv4 expression")
 }
+
+// Windows UI Automation uses the full accessible name, even when the
+// narrow Find bar paints a shorter caption. The two scopes must be distinct.
+func TestFindBarScopeNamesAndFocus(t *testing.T) {
+	for _, view := range []struct {
+		name string
+		w, h int
+	}{{"compact", 640, 400}, {"desktop", 960, 600}} {
+		t.Run(view.name, func(t *testing.T) {
+			state := newModel()
+			state.space.Current().Editor.Insert("hit in another tab")
+			doc := state.space.NewDocument()
+			doc.Editor.Insert("anchor\nhit one\nhit two\n")
+			state.showInActivePane(doc)
+			session := openUXSession(t, state, view.w, view.h)
+			driver := session.Driver()
+			clickID(t, driver, searchID)
+			clickID(t, driver, queryID)
+			if err := driver.Type("hit"); err != nil {
+				t.Fatal(err)
+			}
+			for id, name := range map[gfx.ID]string{
+				findAllCurrentID: "Find All in Current Document",
+				findAllOpenID:    "Find All in Open Documents",
+			} {
+				hit, ok := hitByID(driver, id)
+				if !ok || hit.Label != name || hit.Role != gfx.RoleButton || hit.Disabled {
+					t.Fatalf("expected an enabled %q button, found %q", name, hit.Label)
+				}
+			}
+			if problems := headless.CheckLayout(driver.Snapshot()); len(problems) != 0 {
+				t.Fatalf("Find bar layout: %v", problems)
+			}
+			saveUXShot(t, session, "find-scopes-"+view.name+".png")
+			clickID(t, driver, findAllCurrentID)
+			if state.resultDocument != doc || len(state.fileResults.Matches) != 2 || !state.resultsOpen {
+				t.Fatal("current-document search included another tab or lost a match")
+			}
+			clickID(t, driver, editorID)
+			before := doc.Editor.Selection()
+			for _, key := range []gfx.Key{gfx.KeyF7, gfx.KeyDown, gfx.KeyF7} {
+				if err := driver.Key(key, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if driver.Snapshot().Focused != editorID || doc.Editor.Selection() != before || state.resultSelected != 0 {
+				t.Fatal("F7 did not return to the unchanged selection after moving to the first result")
+			}
+			for _, key := range []gfx.Key{gfx.KeyF7, gfx.KeyDown, gfx.KeyEnter} {
+				if err := driver.Key(key, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if line, _ := doc.Position(); line != 3 || driver.Snapshot().Focused != editorID {
+				t.Fatal("Enter did not open the second match in the editor")
+			}
+			saveUXShot(t, session, "find-results-"+view.name+".png")
+		})
+	}
+}

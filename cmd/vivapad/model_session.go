@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"sync"
 
+	"vivapad/assets"
 	"vivapad/internal/document"
 	"vivapad/internal/macro"
 	"vivapad/internal/preferences"
@@ -33,7 +35,12 @@ func newStartupModelMode(paths []string, sessionPath string, independent bool) *
 // storage layout. sessionPath is passed separately so tests and embedders can
 // keep custom session file names.
 func newStartupModelLayout(paths []string, layout sharepack.Paths, sessionPath string, independent bool) *model {
+	// Decode the embedded PNG while loading preferences, files and recovery.
+	// Only the first window needs this result. Avoid a process-wide pixel cache.
+	icon := sync.OnceValue(assets.WindowIcon)
+	go icon()
 	state := newModel()
+	state.startupIcon = icon
 	state.storage = layout
 	state.sessionPath = sessionPath
 	state.resolveNotesDir()

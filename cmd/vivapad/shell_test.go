@@ -607,6 +607,22 @@ func TestDirtyCloseDialogBlocksEditingAndShortcuts(t *testing.T) {
 	}
 }
 
+func TestStartupTransfersWindowIconOnce(t *testing.T) {
+	state := newStartupModel(nil, "")
+	if state.startupIcon == nil {
+		t.Fatal("startup did not start preparing the window icon")
+	}
+	prepared := state.startupIcon()
+	first := newConfig(state).Icon
+	if len(first.RGBA) == 0 || first.Size != prepared.Size || &first.RGBA[0] != &prepared.RGBA[0] || state.startupIcon != nil {
+		t.Fatal("first window did not take ownership of the prepared icon")
+	}
+	second := newConfig(state).Icon
+	if !bytes.Equal(first.RGBA, second.RGBA) || &first.RGBA[0] == &second.RGBA[0] {
+		t.Fatal("subsequent window needs the same pixels in independent storage")
+	}
+}
+
 func TestStartupOpensFileArgument(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "startup.txt")
 	if err := os.WriteFile(path, []byte("from argument"), 0644); err != nil {

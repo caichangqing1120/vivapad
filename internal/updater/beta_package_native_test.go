@@ -188,20 +188,67 @@ func exerciseNativeBetaInstall(t *testing.T, payload, newRoot string) {
 	defer cancel()
 	command := exec.CommandContext(context, executable, "-test.run=^TestNativeBetaInstallChild$", "-test.v")
 	command.Env = append(os.Environ(), "VIVAPAD_BETA_INSTALL_PAYLOAD="+payload)
+	var helperDir string
+	if runtime.GOOS == "windows" {
+		// The Windows helper owns a temporary payload until it has either
+		// committed the replacement or rolled it back. Observe only this test.
+		helperDir = t.TempDir()
+		command.Env = append(command.Env, "TMP="+helperDir, "TEMP="+helperDir)
+	}
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("start native beta installer: %v\n%s", err, output)
 	}
 	want := betaBinaryDigest(t, newRoot)
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
+		if helperDir != "" {
+			// An ordinary read handle can block the helper's rename on Windows.
+			done, err := betaHelperDone(helperDir)
+			if err != nil {
+				t.Fatalf("native update helper: %v", err)
+			}
+			if !done {
+				time.Sleep(200 * time.Millisecond)
+				continue
+			}
+		}
 		data, err := os.ReadFile(executable)
 		if err == nil && sha256.Sum256(data) == want {
 			time.Sleep(2 * time.Second)
+			data, err = os.ReadFile(executable)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sha256.Sum256(data) != want {
+				t.Fatal("native update rolled back the replacement")
+			}
 			return
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
 	t.Fatal("native update helper did not replace the temporary application")
+}
+
+func betaHelperDone(dir string) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	done := true
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() && strings.HasPrefix(name, "viva-update-payload-") {
+			done = false
+		}
+		if strings.HasPrefix(name, "viva-update-error-") && strings.HasSuffix(name, ".log") {
+			data, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				return false, err
+			}
+			return false, errors.New(strings.TrimSpace(string(data)))
+		}
+	}
+	return done, nil
 }
 
 func absoluteBetaArchive(t *testing.T, path string) string {
@@ -336,4 +383,29 @@ func betaBinaryDigest(t *testing.T, root string) [32]byte {
 		t.Fatal(err)
 	}
 	return sha256.Sum256(data)
+}
+
+// A staged payload remains until the Windows helper has launched the new
+// program or rolled it back. Never inspect the live executable in that window.
+func TestNativeBetaHelperState(t *testing.T) {
+	dir := t.TempDir()
+	stage := filepath.Join(dir, "viva-update-payload-42")
+	if err := os.Mkdir(stage, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := betaHelperDone(dir); err != nil || done {
+		t.Fatalf("still staging: done=%v err=%v", done, err)
+	}
+	if err := os.Remove(stage); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := betaHelperDone(dir); err != nil || !done {
+		t.Fatalf("completed: done=%v err=%v", done, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "viva-update-error-12.log"), []byte("rename denied"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := betaHelperDone(dir); err == nil || done || !strings.Contains(err.Error(), "rename denied") {
+		t.Fatalf("lost installer diagnostic: done=%v err=%v", done, err)
+	}
 }

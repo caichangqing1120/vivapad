@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -79,6 +80,50 @@ func TestMixedEndingsAcrossPagesAndAppend(t *testing.T) {
 	lines, err := file.Window(2, 4, 0, 0)
 	if err != nil || len(lines) != 4 || lines[0].Text != "second" || lines[0].Offset != pageSize+1 || lines[3].Text != "last" || lines[3].Offset != int64(len(prefix+"\r\nsecond\rthird\nfourth\r\n")) {
 		t.Fatalf("window = %+v, %v", lines, err)
+	}
+}
+
+func TestPageIndexAfterSplitCRAtCheckpoint(t *testing.T) {
+	// The last line starts exactly at a checkpoint. Extending its CR to
+	// CRLF must advance that checkpoint without counting an extra line.
+	prefix := strings.Repeat("a\n", lineStride-1) + "b\r"
+	path := fixture(t, prefix)
+	file, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if p := indexed(t, file); p.Lines != lineStride+1 {
+		t.Fatalf("initial index %+v", p)
+	}
+	tail := "\n" + strings.Repeat("x", pageSize-2) + "\r\n" + strings.Repeat("\n", pageSize+1) + "end"
+	writer, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = writer.WriteString(tail)
+	if closeErr := writer.Close(); err != nil || closeErr != nil {
+		t.Fatalf("append %v, close %v", err, closeErr)
+	}
+	if changed, err := file.Refresh(); !changed || err != nil {
+		t.Fatalf("refresh %v, %v", changed, err)
+	}
+	for i := 0; i < 100; i++ {
+		lines, err := file.Window(1, 3, 0, 0)
+		if err != nil || len(lines) != 3 || lines[2].Offset != 4 || lines[2].Text != "a" {
+			t.Fatalf("concurrent window %+v, %v", lines, err)
+		}
+	}
+	p := indexed(t, file)
+	want := newStreamLineIndexer()
+	_, _ = want.Write([]byte(prefix + tail))
+	want.finish()
+	file.mu.RLock()
+	defer file.mu.RUnlock()
+	if p.Lines != want.lines || p.IndexedBytes != want.offset || p.Size != want.offset || p.Revision != 1 ||
+		file.lineStart != want.lineStart || file.trailingCR != want.trailingCR || !slices.Equal(file.checkpoints, want.checkpoints) {
+		t.Fatalf("after append %+v, line start %d, checkpoints %d, want %d lines, start %d and %d checkpoints",
+			p, file.lineStart, len(file.checkpoints), want.lines, want.lineStart, len(want.checkpoints))
 	}
 }
 
