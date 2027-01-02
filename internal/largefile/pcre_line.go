@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"vivapad/internal/fastsearch"
 
 	"github.com/dlclark/regexp2/v2"
+	"github.com/dlclark/regexp2/v2/syntax"
 )
 
 const (
@@ -174,6 +176,7 @@ func searchLinePCRE(ctx context.Context, reader io.ReaderAt, size int64, query s
 		return SearchResult{}, nil
 	}
 
+	required := requiredPCRELiteral(pattern, flags)
 	type chunkRange struct {
 		index int
 		start int64
@@ -203,7 +206,7 @@ func searchLinePCRE(ctx context.Context, reader io.ReaderAt, size int64, query s
 			if _, err := io.ReadFull(io.NewSectionReader(reader, ch.start, int64(len(buf))), buf); err != nil {
 				return SearchResult{}, err
 			}
-			out := scanPCREChunk(ctx, re, ch.start, buf, limit, nil, func(m Match) { m.Line += baseLine - 1; visit(m) })
+			out := scanPCREChunk(ctx, re, required, ch.start, buf, limit, nil, func(m Match) { m.Line += baseLine - 1; visit(m) })
 			if out.err != nil {
 				return SearchResult{}, out.err
 			}
@@ -250,7 +253,7 @@ func searchLinePCRE(ctx context.Context, reader io.ReaderAt, size int64, query s
 					cancel(io.ErrUnexpectedEOF)
 					return
 				}
-				out := scanPCREChunk(workCtx, re, ch.start, buf, limit, direction, nil)
+				out := scanPCREChunk(workCtx, re, required, ch.start, buf, limit, direction, nil)
 				out.index = ch.index
 				if out.err != nil {
 					cancel(out.err)
@@ -311,13 +314,46 @@ func alignReaderToNextNewline(reader io.ReaderAt, pos, size int64) int64 {
 	return min(size, pos+pcreMaxLineBytes)
 }
 
-func scanPCREChunk(ctx context.Context, re *regexp2.Regexp, baseOffset int64, buf []byte, limit int, direction *pcreDirection, visit func(Match)) (out struct {
+// A positive assertion may require text outside the match (e.g. a lookbehind).
+// Only follow unconditional nodes in regexp2's own syntax tree. Alternatives,
+// negative assertions and optional groups cannot establish a required literal.
+func requiredPCRELiteral(pattern string, flags regexp2.RegexOptions) []byte {
+	tree, err := syntax.Parse(pattern, syntax.ParseOptions{RegexOptions: syntax.RegexOptions(flags)})
+	if err != nil {
+		return nil
+	}
+	var longest []rune
+	var walk func(*syntax.RegexNode)
+	walk = func(n *syntax.RegexNode) {
+		switch n.T {
+		case syntax.NtMulti:
+			// Invalid UTF-8 also decodes to RuneError and has no unique byte form.
+			if n.Options&syntax.IgnoreCase == 0 && len(n.Str) > len(longest) && !slices.Contains(n.Str, utf8.RuneError) {
+				longest = n.Str
+			}
+		case syntax.NtCapture, syntax.NtGroup, syntax.NtConcatenate, syntax.NtPosLook, syntax.NtAtomic:
+			for _, child := range n.Children {
+				walk(child)
+			}
+		}
+	}
+	walk(tree.Root)
+	return []byte(string(longest))
+}
+
+func scanPCREChunk(ctx context.Context, re *regexp2.Regexp, required []byte, baseOffset int64, buf []byte, limit int, direction *pcreDirection, visit func(Match)) (out struct {
 	index     int
 	lineCount int
 	matches   []Match
 	truncated bool
 	err       error
 }) {
+	if len(required) != 0 && !bytes.Contains(buf, required) {
+		out.lineCount = bytes.Count(buf, []byte{'\n'})
+		out.err = ctx.Err()
+		return out
+	}
+	var runes []rune
 	pos := 0
 	relLine := 1
 	for pos < len(buf) {
@@ -336,26 +372,38 @@ func scanPCREChunk(ctx context.Context, re *regexp2.Regexp, baseOffset int64, bu
 			lineBytes = buf[pos:]
 		}
 		trimmed := bytes.TrimSuffix(lineBytes, []byte{'\r'})
-		if len(trimmed) <= pcreMaxLineBytes && len(out.matches) < limit {
-			lineStr := string(trimmed)
-			m, err := re.FindStringMatch(lineStr)
+		if len(trimmed) <= pcreMaxLineBytes && len(out.matches) < limit && (len(required) == 0 || bytes.Contains(trimmed, required)) {
+			// Reuse one input buffer per chunk. MatchView borrows engine
+			// storage, so keep only coordinates and one bounded preview per line.
+			runes = slices.Grow(runes[:0], len(trimmed))
+			for rest := trimmed; len(rest) > 0; {
+				r, width := rune(rest[0]), 1
+				if r >= utf8.RuneSelf {
+					r, width = utf8.DecodeRune(rest)
+				}
+				runes = append(runes, r)
+				rest = rest[width:]
+			}
+			var preview string
 			previousRune, previousByte := 0, 0
-			for m != nil && err == nil {
-				if err := ctx.Err(); err != nil {
-					out.err = err
-					return out
+			stopChunk := false
+			err := re.FindRunesMatches(runes, 0, func(m regexp2.MatchView) bool {
+				if ctx.Err() != nil {
+					return false
 				}
-				if m.RuneLength == 0 {
-					m, err = re.FindNextMatch(m)
-					continue
+				index, length, _ := m.GroupRange(0)
+				if length == 0 {
+					return true
 				}
-				byteStart := previousByte + runeOffsetToByte(lineStr[previousByte:], m.RuneIndex-previousRune)
-				byteEnd := byteStart + runeOffsetToByte(lineStr[byteStart:], m.RuneLength)
-				previousRune, previousByte = m.RuneIndex+m.RuneLength, byteEnd
-				preview := truncateUTF8String(lineStr, 200)
+				byteStart := previousByte + runeOffsetToByte(trimmed[previousByte:], index-previousRune)
+				byteEnd := byteStart + runeOffsetToByte(trimmed[byteStart:], length)
+				previousRune, previousByte = index+length, byteEnd
+				if preview == "" {
+					preview = pcreLinePreview(trimmed, 200)
+				}
 				hit := Match{
 					Line:      relLine,
-					Column:    m.RuneIndex + 1,
+					Column:    index + 1,
 					Offset:    baseOffset + int64(pos) + int64(byteStart),
 					End:       baseOffset + int64(pos) + int64(byteEnd),
 					Preview:   preview,
@@ -366,22 +414,32 @@ func scanPCREChunk(ctx context.Context, re *regexp2.Regexp, baseOffset int64, bu
 				} else if direction != nil {
 					out.matches = direction.consider(out.matches, hit)
 					if (!direction.backward && hit.Offset >= direction.boundary) || (direction.backward && hit.End > direction.boundary && out.matches[0].End <= direction.boundary) {
-						// Count the remaining lines without running any more regexps.
-						out.lineCount += bytes.Count(buf[nextPos:], []byte{'\n'})
-						return out
+						stopChunk = true
+						return false
 					}
 				} else {
 					out.matches = append(out.matches, hit)
 				}
 				if len(out.matches) >= limit {
 					out.truncated = true
-					break
+					stopChunk = true
+					return false
 				}
-				m, err = re.FindNextMatch(m)
+				return true
+			})
+			if out.err = ctx.Err(); out.err != nil {
+				return out
 			}
 			if err != nil {
-				// Never pass regexp2 raw error (which includes Runtext) to callers.
+				// Do not pass input or pattern data through engine errors.
 				out.err = ErrPCRELineTimeout
+				if !errors.Is(err, regexp2.ErrMatchTimeout) {
+					out.err = errors.New("PCRE line search failed")
+				}
+				return out
+			}
+			if stopChunk {
+				out.lineCount += bytes.Count(buf[nextPos:], []byte{'\n'})
 				return out
 			}
 		}
@@ -391,25 +449,25 @@ func scanPCREChunk(ctx context.Context, re *regexp2.Regexp, baseOffset int64, bu
 	return out
 }
 
-func runeOffsetToByte(s string, runeIdx int) int {
+func runeOffsetToByte(s []byte, runeIdx int) int {
 	if runeIdx <= 0 {
 		return 0
 	}
 	b := 0
 	for r := 0; r < runeIdx && b < len(s); r++ {
-		_, size := utf8.DecodeRuneInString(s[b:])
+		_, size := utf8.DecodeRune(s[b:])
 		b += size
 	}
 	return b
 }
 
-func truncateUTF8String(s string, maxBytes int) string {
+func pcreLinePreview(s []byte, maxBytes int) string {
 	if len(s) <= maxBytes {
-		return s
+		return string(s)
 	}
 	cut := maxBytes
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return s[:cut]
+	return string(s[:cut])
 }

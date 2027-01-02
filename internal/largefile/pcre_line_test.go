@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"github.com/dlclark/regexp2/v2"
 )
 
 func TestIsLineScopedPCRE(t *testing.T) {
@@ -116,4 +119,108 @@ func TestPCRERejectsTruncatedSnapshot(t *testing.T) {
 	if !errors.Is(err, io.ErrUnexpectedEOF) || len(got.Matches) != 0 {
 		t.Fatalf("partial snapshot returned %v, %v", got, err)
 	}
+}
+
+func TestPCRESparseLookbehindSkipsUnrelatedLines(t *testing.T) {
+	const query = `(?<=alpha)(\d+)-\1`
+	allocs := func(lines int) float64 {
+		data := strings.Repeat("2026-12-20T00:00:00Z INFO service=gateway token=tokA42\r\n", lines) + "中文 alpha7-7"
+		return testing.AllocsPerRun(5, func() {
+			res, err := SearchLinePCREReaderAt(context.Background(), strings.NewReader(data), int64(len(data)), query, SearchOptions{MatchCase: true}, 5)
+			if err != nil || len(res.Matches) != 1 || res.Matches[0].Line != lines+1 || res.Matches[0].Column != 9 || res.Matches[0].Offset != int64(len(data)-3) {
+				t.Fatalf("wrong sparse result: %+v, %v", res, err)
+			}
+		})
+	}
+	// Both inputs fit in one chunk. Unrelated rows must not allocate per row.
+	if short, long := allocs(16), allocs(2048); long > short+64 {
+		t.Fatalf("unrelated lines added allocations: 16 lines %.0f, 2048 lines %.0f", short, long)
+	}
+}
+
+func BenchmarkPCRESparseLog(b *testing.B) {
+	body := strings.Repeat("2026-12-20T00:00:00Z INFO service=gateway token=tokA42 payload=abcdefghijklmnop\n", 65536) + "suffix alpha7-7 occurrence\n"
+	for _, pattern := range []string{`(?<=alpha)(\d+)-\1`, `(?<=a)(\d+)-\1`} {
+		b.Run(pattern, func(b *testing.B) {
+			b.SetBytes(int64(len(body)))
+			b.ReportAllocs()
+			for b.Loop() {
+				m, ok, err := findLinePCRE(b.Context(), strings.NewReader(body), int64(len(body)), pattern, SearchOptions{MatchCase: true}, 0, false)
+				if err != nil || !ok || m.Line != 65537 {
+					b.Fatalf("%+v, %v, %v", m, ok, err)
+				}
+			}
+		})
+	}
+}
+
+func TestPCRETimeoutAndCancellation(t *testing.T) {
+	body := strings.Repeat("a", 128) + "private data"
+	_, err := SearchLinePCREReaderAt(t.Context(), strings.NewReader(body), int64(len(body)), "^(a+)+$", SearchOptions{MatchCase: true}, 5)
+	if err != ErrPCRELineTimeout {
+		t.Fatalf("want sanitized timeout, got %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	calls := 0
+	_, err = searchLinePCRE(ctx, strings.NewReader(body), int64(len(body)), "a(?=a)", SearchOptions{}, 5, nil, func(Match) {
+		calls++
+		cancel()
+	})
+	if !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatalf("canceled scan called visitor %d times, returned %v", calls, err)
+	}
+}
+
+func FuzzPCRELineMatchesUnfiltered(f *testing.F) {
+	patterns := []string{
+		"(?<=alpha)(\\d+)-\\1", "(?i:alpha)(?=7)", "(?:alpha|beta)(?=7)",
+		"(?<!alpha)7", "(?:alpha)?7", "(?=a)|7", "(?<=文🙂)猫", "�a(?=7)",
+		"(?<=a)(\\d+)-\\1", "(?=abc)ab", "(?<=ab(cd))ef", "(?>foo|bar)7",
+	}
+	for i := range patterns {
+		for _, fold := range []bool{false, true} {
+			f.Add("alpha7-7 ALPHA7 beta7 7 文🙂猫 \xffa7 a11-11 abcdef bar7", uint8(i), fold)
+		}
+	}
+	f.Fuzz(func(t *testing.T, input string, index uint8, fold bool) {
+		if len(input) > 1024 || strings.ContainsAny(input, "\r\n") {
+			t.Skip()
+		}
+		query := patterns[int(index)%len(patterns)]
+		opts := SearchOptions{MatchCase: !fold}
+		got, err := SearchLinePCREReaderAt(t.Context(), strings.NewReader(input), int64(len(input)), query, opts, MaxMatches)
+		if err != nil {
+			t.Fatal(err)
+		}
+		flags := regexp2.RegexOptions(regexp2.None)
+		if fold {
+			flags |= regexp2.IgnoreCase
+		}
+		re := regexp2.MustCompile(query, flags)
+		offsets := make([]int, 0, len(input)+1)
+		for at := range input {
+			offsets = append(offsets, at)
+		}
+		offsets = append(offsets, len(input))
+		var want SearchResult
+		m, err := re.FindStringMatch(input)
+		for m != nil && err == nil {
+			if m.RuneLength > 0 {
+				end := min(len(input), 200)
+				for end < len(input) && end > 0 && !utf8.RuneStart(input[end]) {
+					end--
+				}
+				want.Matches = append(want.Matches, Match{
+					Line: 1, Column: m.RuneIndex + 1, Offset: int64(offsets[m.RuneIndex]),
+					End: int64(offsets[m.RuneIndex+m.RuneLength]), Preview: input[:end],
+				})
+			}
+			m, err = re.FindNextMatch(m)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		compareSearchResults(t, query, got, want)
+	})
 }
