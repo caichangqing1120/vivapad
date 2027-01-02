@@ -19,14 +19,12 @@ func primary() gfx.Modifiers {
 }
 
 func newConfig(state *model) app.Config {
-	if state != nil {
-		state.customTitlebar = true
-	}
-	clearColor := classicPalette.editorBackground
-	var controls func() app.WindowControlsStyle
-	if state != nil {
-		clearColor = state.effectivePalette().editorBackground
-		controls = state.windowControlsStyle
+	state.customTitlebar = true
+	clearColor := state.effectivePalette().editorBackground
+	icon := state.startupIcon
+	state.startupIcon = nil
+	if icon == nil {
+		icon = assets.WindowIcon
 	}
 	config := app.Config{
 		Tree: &tree, Title: "VivaPad", Width: 1280, Height: 800,
@@ -37,10 +35,10 @@ func newConfig(state *model) app.Config {
 			Red: float64(clearColor.Red), Green: float64(clearColor.Green),
 			Blue: float64(clearColor.Blue), Alpha: float64(clearColor.Alpha),
 		},
-		WindowControls: controls,
+		WindowControls: state.windowControlsStyle,
 		Invalidator:    &state.invalidator,
 		Delivery:       &state.delivery,
-		Icon:           assets.WindowIcon(),
+		Icon:           icon(),
 	}
 	config.Paint = func(canvas *gfx.Canvas, size gfx.Size) {
 		// Numbered tabs, tab cycling and split-tab clicks can update paneDocs
